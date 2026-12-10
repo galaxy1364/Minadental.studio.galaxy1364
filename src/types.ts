@@ -29,6 +29,9 @@ export interface Patient {
   firstName: string;
   lastName: string;
   mobile: string;
+  secondaryPhone?: string;
+  address?: string;
+  medications?: string;
   birthDate?: string;
   gender?: 'MALE' | 'FEMALE' | 'OTHER';
   medicalHistory?: string;
@@ -58,7 +61,17 @@ export interface WaitlistItem {
 export interface Appointment {
   id: string;
   patientId?: string;
-  tempPatient?: { firstName: string; lastName: string; mobile: string };
+  tempPatient?: {
+    firstName: string;
+    lastName: string;
+    mobile: string;
+    secondaryPhone?: string;
+    nationalId?: string;
+    address?: string;
+    medications?: string;
+    allergies?: string;
+    notes?: string;
+  };
   doctorId: string;
   unitId: string;
   date: string;
@@ -66,6 +79,7 @@ export interface Appointment {
   status: PatientJourneyStatus;
   type: string;
   notes?: string;
+  smsReminderEnabled?: boolean;
   trackingCode?: string;
   idempotencyKey?: string;
   createdAt: string;

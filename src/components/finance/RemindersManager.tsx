@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BellRing,
@@ -9,21 +9,25 @@ import {
   FileCheck2,
   Phone,
   Plus,
+  Printer,
   Settings2,
   ShieldCheck,
   Trash2,
   X,
   AlertTriangle,
 } from 'lucide-react';
+import { format } from 'date-fns-jalali';
 import { useAppStore } from '../../store';
 import { CustomReminder } from '../../types';
 import { cn, toPersianDigits, triggerHaptic } from '../../utils';
 import {
   buildLiveReminders,
   formatJalaliShort,
+  isFinancialReminderItem,
   LiveReminderItem,
   LiveReminderKind,
 } from '../../utils/financeEngine';
+import { printOfficialClinicReport } from '../../utils/exportPrint';
 
 interface RemindersManagerProps {
   searchQuery?: string;
@@ -41,6 +45,8 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
     inventoryItems,
     personalFinance,
     reminderSettings,
+    canViewFinance,
+    currentUser,
     updateReminderSettings,
     addCustomReminder,
     toggleCustomReminderDone,
@@ -53,6 +59,8 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
   const [showSettings, setShowSettings] = useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [notifStatusMsg, setNotifStatusMsg] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
+  const busyIdsRef = useRef<Set<string>>(new Set());
 
   const [form, setForm] = useState({
     title: '',
@@ -64,21 +72,9 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
     priority: 'HIGH' as CustomReminder['priority'],
   });
 
-  const liveReminders = useMemo(
-    () =>
-      buildLiveReminders({
-        cheques,
-        installmentPlans,
-        appointments,
-        customReminders,
-        patients,
-        labOrders,
-        implantCases,
-        inventoryItems,
-        personalFinance,
-        settings: reminderSettings,
-      }),
-    [
+  // Strict RBAC financial isolation: filter out all financial reminders for roles without canViewFinance
+  const liveReminders = useMemo(() => {
+    const all = buildLiveReminders({
       cheques,
       installmentPlans,
       appointments,
@@ -88,9 +84,29 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
       implantCases,
       inventoryItems,
       personalFinance,
-      reminderSettings,
-    ]
-  );
+      settings: reminderSettings,
+    });
+    if (canViewFinance) return all;
+    return all.filter((r) => !isFinancialReminderItem(r));
+  }, [
+    cheques,
+    installmentPlans,
+    appointments,
+    customReminders,
+    patients,
+    labOrders,
+    implantCases,
+    inventoryItems,
+    personalFinance,
+    reminderSettings,
+    canViewFinance,
+  ]);
+
+  useEffect(() => {
+    if (!canViewFinance && (filterKind === 'CLEARING_CHEQUE' || filterKind === 'INSTALLMENT')) {
+      setFilterKind('ALL');
+    }
+  }, [canViewFinance, filterKind]);
 
   const filteredReminders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -122,10 +138,12 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
 
   const counts = useMemo(() => {
     const urgent = liveReminders.filter((r) => r.severity === 'URGENT').length;
-    const chequesCount = liveReminders.filter(
-      (r) => r.kind === 'CLEARING_CHEQUE' || r.kind === 'GUARANTEE_CHEQUE'
-    ).length;
-    const instCount = liveReminders.filter((r) => r.kind === 'INSTALLMENT').length;
+    const chequesCount = canViewFinance
+      ? liveReminders.filter((r) => r.kind === 'CLEARING_CHEQUE' || r.kind === 'GUARANTEE_CHEQUE').length
+      : 0;
+    const instCount = canViewFinance
+      ? liveReminders.filter((r) => r.kind === 'INSTALLMENT').length
+      : 0;
     const apptCount = liveReminders.filter((r) => r.kind === 'APPOINTMENT').length;
     const customCount = liveReminders.filter((r) => r.kind === 'CUSTOM').length;
     const clinicCount = liveReminders.filter(
@@ -133,15 +151,38 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
         r.kind === 'LAB' ||
         r.kind === 'IMPLANT' ||
         r.kind === 'INVENTORY' ||
-        r.kind === 'PERSONAL_FINANCE'
+        (canViewFinance && r.kind === 'PERSONAL_FINANCE')
     ).length;
     return { urgent, chequesCount, instCount, apptCount, customCount, clinicCount };
-  }, [liveReminders]);
+  }, [liveReminders, canViewFinance]);
 
   const completedCustom = useMemo(
-    () => customReminders.filter((r) => r.isDone),
-    [customReminders]
+    () =>
+      customReminders.filter(
+        (r) =>
+          r.isDone &&
+          (canViewFinance || (r.category !== 'CHEQUE' && r.category !== 'INSTALLMENT' && r.category !== 'DEBT'))
+      ),
+    [customReminders, canViewFinance]
   );
+
+  const filterChips = useMemo(() => {
+    const chips: Array<{ id: 'ALL' | 'CLINIC' | LiveReminderKind; label: string }> = [
+      { id: 'ALL', label: `همه (${toPersianDigits(liveReminders.length)})` },
+    ];
+    if (canViewFinance) {
+      chips.push(
+        { id: 'CLEARING_CHEQUE', label: `چک‌ها (${toPersianDigits(counts.chequesCount)})` },
+        { id: 'INSTALLMENT', label: `اقساط (${toPersianDigits(counts.instCount)})` }
+      );
+    }
+    chips.push(
+      { id: 'CLINIC', label: `کلینیک و انبار (${toPersianDigits(counts.clinicCount)})` },
+      { id: 'APPOINTMENT', label: `نوبت امروز (${toPersianDigits(counts.apptCount)})` },
+      { id: 'CUSTOM', label: `سفارشی (${toPersianDigits(counts.customCount)})` }
+    );
+    return chips;
+  }, [liveReminders.length, canViewFinance, counts]);
 
   const handleToggleBrowserNotifications = async () => {
     triggerHaptic('light');
@@ -175,7 +216,7 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
       updateReminderSettings({ browserNotificationsEnabled: true });
       setNotifStatusMsg('اعلان هوشمند مرورگر با موفقیت فعال شد.');
       new Notification('مینا دنتال — یادآوری فعال شد', {
-        body: 'سررسید چک‌ها، اقساط و نوبت‌های مهم به شما یادآوری می‌شود.',
+        body: 'سررسید یادآوری‌های مهم کلینیک به شما اطلاع داده می‌شود.',
       });
     } else {
       setNotifStatusMsg('اجازه نمایش اعلان داده نشد.');
@@ -185,11 +226,15 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
   const handleCreateCustom = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.title.trim() || !form.dueDate) return;
+    const safeCategory =
+      !canViewFinance && (form.category === 'CHEQUE' || form.category === 'INSTALLMENT' || form.category === 'DEBT')
+        ? 'FOLLOW_UP'
+        : form.category;
     triggerHaptic('success');
     await addCustomReminder({
       title: form.title.trim(),
       description: form.description.trim() || undefined,
-      category: form.category,
+      category: safeCategory,
       patientId: form.patientId || undefined,
       dueDate: new Date(`${form.dueDate}T09:00:00`).toISOString(),
       daysBefore: Math.max(0, Number(form.daysBefore) || 0),
@@ -208,16 +253,75 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
   };
 
   const handleQuickAction = async (rem: LiveReminderItem) => {
-    triggerHaptic('success');
-    if (rem.kind === 'CLEARING_CHEQUE') {
-      await updateChequeStatus(rem.refId, 'CLEARED');
-    } else if (rem.kind === 'GUARANTEE_CHEQUE') {
-      await updateChequeStatus(rem.refId, 'RETURNED');
-    } else if (rem.kind === 'INSTALLMENT' && rem.secondaryRefId) {
-      await payInstallmentItem(rem.refId, rem.secondaryRefId, 'CARD');
-    } else if (rem.kind === 'CUSTOM') {
-      toggleCustomReminderDone(rem.refId);
+    if (isFinancialReminderItem(rem) && !canViewFinance) return;
+    if (busyIdsRef.current.has(rem.id)) return;
+    busyIdsRef.current.add(rem.id);
+    setBusyIds((p) => ({ ...p, [rem.id]: true }));
+    try {
+      triggerHaptic('success');
+      if (rem.kind === 'CLEARING_CHEQUE') {
+        await updateChequeStatus(rem.refId, 'CLEARED');
+      } else if (rem.kind === 'GUARANTEE_CHEQUE') {
+        await updateChequeStatus(rem.refId, 'RETURNED');
+      } else if (rem.kind === 'INSTALLMENT' && rem.secondaryRefId) {
+        await payInstallmentItem(rem.refId, rem.secondaryRefId, 'CARD');
+      } else if (rem.kind === 'CUSTOM') {
+        toggleCustomReminderDone(rem.refId);
+      }
+    } finally {
+      busyIdsRef.current.delete(rem.id);
+      setBusyIds((p) => {
+        const next = { ...p };
+        delete next[rem.id];
+        return next;
+      });
     }
+  };
+
+  const handlePrintRemindersReport = () => {
+    triggerHaptic('medium');
+    const today = new Date();
+    const summaryItems = [
+      { label: 'کل یادآوری‌های فعال', value: `${toPersianDigits(filteredReminders.length)} مورد` },
+      { label: 'موارد فوری / سررسید', value: `${toPersianDigits(counts.urgent)} مورد` },
+      { label: 'نوبت، لابراتوار و ایمپلنت', value: `${toPersianDigits(counts.clinicCount + counts.apptCount)} مورد` },
+      ...(canViewFinance
+        ? [
+            {
+              label: 'چک‌ها و اقساط در آستانه موعد',
+              value: `${toPersianDigits(counts.chequesCount + counts.instCount)} مورد`,
+            },
+          ]
+        : []),
+    ];
+
+    printOfficialClinicReport({
+      title: 'گزارش مرکز یادآوری‌های هوشمند کلینیک مینادنتال',
+      subtitle: `تاریخ گزارش: ${toPersianDigits(format(today, 'EEEE d MMMM yyyy'))} · کد پیگیری: MD-REM-${format(today, 'yyyyMMdd')} · کاربر: ${currentUser?.name || 'کاربر کلینیک'}`,
+      summaryItems,
+      sections: [
+        {
+          heading: 'فهرست یادآوری‌ها و پیگیری‌های فعال',
+          columns: canViewFinance
+            ? ['عنوان یادآوری', 'جزئیات / بیمار', 'سررسید', 'وضعیت فوریت', 'مبلغ (تومان)']
+            : ['عنوان یادآوری', 'جزئیات / بیمار', 'سررسید', 'وضعیت فوریت'],
+          rows: filteredReminders.map((rem) => {
+            const baseRow = [
+              rem.title,
+              rem.subtitle,
+              formatJalaliShort(rem.dueDate),
+              rem.badgeText,
+            ];
+            if (canViewFinance) {
+              baseRow.push(
+                rem.amount && rem.amount > 0 ? toPersianDigits(rem.amount.toLocaleString()) : '-'
+              );
+            }
+            return baseRow;
+          }),
+        },
+      ],
+    });
   };
 
   const getKindIcon = (kind: LiveReminderKind) => {
@@ -243,53 +347,80 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
 
   return (
     <div className="space-y-3 pb-24">
-      {/* Top Action & Summary Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-        <div className="bg-white dark:bg-slate-800 rounded-2xl p-3 border border-slate-100 dark:border-slate-700/60 shadow-sm">
+      {/* Top Action & Role-Scoped Summary Strip */}
+      <div className={cn('grid gap-2', canViewFinance ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3')}>
+        <div
+          data-testid="reminders-kpi-urgent"
+          className="bg-white dark:bg-slate-800 rounded-2xl p-3 border border-slate-100 dark:border-slate-700/60 shadow-sm"
+        >
           <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">یادآوری فوری / معوق</p>
           <p className="text-lg font-black text-rose-600 dark:text-rose-400 mt-0.5 tabular-nums">
             {toPersianDigits(counts.urgent)} <span className="text-[10px] font-medium">مورد</span>
           </p>
         </div>
-        <div className="bg-white dark:bg-slate-800 rounded-2xl p-3 border border-slate-100 dark:border-slate-700/60 shadow-sm">
-          <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">چک‌های نزدیک / سررسید</p>
-          <p className="text-lg font-black text-amber-600 dark:text-amber-400 mt-0.5 tabular-nums">
-            {toPersianDigits(counts.chequesCount)} <span className="text-[10px] font-medium">فقره</span>
-          </p>
-        </div>
-        <div className="bg-white dark:bg-slate-800 rounded-2xl p-3 border border-slate-100 dark:border-slate-700/60 shadow-sm">
-          <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">اقساط در آستانه موعد</p>
-          <p className="text-lg font-black text-indigo-600 dark:text-indigo-400 mt-0.5 tabular-nums">
-            {toPersianDigits(counts.instCount)} <span className="text-[10px] font-medium">قسط</span>
-          </p>
-        </div>
-        <div className="bg-white dark:bg-slate-800 rounded-2xl p-3 border border-slate-100 dark:border-slate-700/60 shadow-sm">
+
+        {canViewFinance && (
+          <div
+            data-testid="reminders-kpi-cheques"
+            className="bg-white dark:bg-slate-800 rounded-2xl p-3 border border-slate-100 dark:border-slate-700/60 shadow-sm"
+          >
+            <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">چک‌های نزدیک / سررسید</p>
+            <p className="text-lg font-black text-amber-600 dark:text-amber-400 mt-0.5 tabular-nums">
+              {toPersianDigits(counts.chequesCount)} <span className="text-[10px] font-medium">فقره</span>
+            </p>
+          </div>
+        )}
+
+        {canViewFinance && (
+          <div
+            data-testid="reminders-kpi-installments"
+            className="bg-white dark:bg-slate-800 rounded-2xl p-3 border border-slate-100 dark:border-slate-700/60 shadow-sm"
+          >
+            <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">اقساط در آستانه موعد</p>
+            <p className="text-lg font-black text-indigo-600 dark:text-indigo-400 mt-0.5 tabular-nums">
+              {toPersianDigits(counts.instCount)} <span className="text-[10px] font-medium">قسط</span>
+            </p>
+          </div>
+        )}
+
+        <div
+          data-testid="reminders-kpi-clinic"
+          className="bg-white dark:bg-slate-800 rounded-2xl p-3 border border-slate-100 dark:border-slate-700/60 shadow-sm"
+        >
           <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">لابراتوار، ایمپلنت و انبار</p>
           <p className="text-lg font-black text-teal-600 dark:text-teal-400 mt-0.5 tabular-nums">
-            {toPersianDigits(counts.clinicCount + counts.apptCount + counts.customCount)} <span className="text-[10px] font-medium">مورد</span>
+            {toPersianDigits(counts.clinicCount + counts.apptCount + counts.customCount)}{' '}
+            <span className="text-[10px] font-medium">مورد</span>
           </p>
         </div>
+
+        {!canViewFinance && (
+          <div
+            data-testid="reminders-kpi-appointments"
+            className="bg-white dark:bg-slate-800 rounded-2xl p-3 border border-slate-100 dark:border-slate-700/60 shadow-sm"
+          >
+            <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">نوبت‌های امروز</p>
+            <p className="text-lg font-black text-sky-600 dark:text-sky-400 mt-0.5 tabular-nums">
+              {toPersianDigits(counts.apptCount)} <span className="text-[10px] font-medium">نوبت</span>
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Controls Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {[
-            { id: 'ALL', label: `همه (${toPersianDigits(liveReminders.length)})` },
-            { id: 'CLEARING_CHEQUE', label: `چک‌ها (${toPersianDigits(counts.chequesCount)})` },
-            { id: 'INSTALLMENT', label: `اقساط (${toPersianDigits(counts.instCount)})` },
-            { id: 'CLINIC', label: `کلینیک و انبار (${toPersianDigits(counts.clinicCount)})` },
-            { id: 'CUSTOM', label: `سفارشی (${toPersianDigits(counts.customCount)})` },
-            { id: 'APPOINTMENT', label: `نوبت امروز (${toPersianDigits(counts.apptCount)})` },
-          ].map((chip) => (
+          {filterChips.map((chip) => (
             <button
               key={chip.id}
+              type="button"
+              data-testid={`reminders-filter-${chip.id}`}
               onClick={() => {
                 triggerHaptic('light');
-                setFilterKind(chip.id as any);
+                setFilterKind(chip.id);
               }}
               className={cn(
-                'px-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap transition-colors',
+                'tactile-key px-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap transition-colors',
                 filterKind === chip.id
                   ? 'bg-teal-600 text-white shadow-sm'
                   : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
@@ -302,12 +433,24 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
 
         <div className="flex items-center gap-1.5">
           <button
+            type="button"
+            data-testid="reminders-print-btn"
+            onClick={handlePrintRemindersReport}
+            className="tactile-key px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1.5 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
+          >
+            <Printer className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+            چاپ گزارش A4
+          </button>
+
+          <button
+            type="button"
+            data-testid="reminders-toggle-settings-btn"
             onClick={() => {
               triggerHaptic('light');
               setShowSettings((v) => !v);
             }}
             className={cn(
-              'px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1.5 border transition-colors',
+              'tactile-key px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1.5 border transition-colors',
               showSettings
                 ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 border-transparent'
                 : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
@@ -316,12 +459,15 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
             <Settings2 className="w-3.5 h-3.5" />
             تنظیم روز یادآوری
           </button>
+
           <button
+            type="button"
+            data-testid="reminders-add-custom-btn"
             onClick={() => {
               triggerHaptic('light');
               setIsAddModalOpen(true);
             }}
-            className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-teal-600 hover:bg-teal-700 text-white flex items-center gap-1 shadow-sm"
+            className="tactile-key px-3 py-1.5 rounded-xl text-[11px] font-bold bg-teal-600 hover:bg-teal-700 text-white flex items-center gap-1 shadow-sm"
           >
             <Plus className="w-3.5 h-3.5" />
             یادآوری جدید
@@ -329,15 +475,19 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
         </div>
       </div>
 
-      {/* Reminder Settings Panel */}
+      {/* Multi-Day Lead-Time Reminder Settings Panel */}
       {showSettings && (
-        <div className="bg-white dark:bg-slate-800 rounded-2xl p-4 border border-slate-200 dark:border-slate-700 shadow-sm space-y-3">
-          <div className="flex items-center justify-between">
+        <div
+          data-testid="reminders-lead-time-panel"
+          className="bg-white dark:bg-slate-800 rounded-2xl p-4 border border-slate-200 dark:border-slate-700 shadow-sm space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
             <h4 className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5">
               <Bell className="w-4 h-4 text-teal-600" />
               بازه زمانی پیش‌فرض یادآوری‌ها (چند روز قبل از سررسید)
             </h4>
             <button
+              type="button"
               onClick={handleToggleBrowserNotifications}
               className={cn(
                 'px-3 py-1.5 rounded-xl text-[11px] font-bold transition-colors',
@@ -356,57 +506,63 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
             </p>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="bg-slate-50 dark:bg-slate-900/50 p-3 rounded-xl">
-              <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1.5">
-                چک پاس‌شونده (روز قبل)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={30}
-                value={reminderSettings.chequeDaysBefore}
-                onChange={(e) =>
-                  updateReminderSettings({ chequeDaysBefore: Math.max(0, Number(e.target.value) || 0) })
-                }
-                className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-bold tabular-nums"
-              />
-            </div>
+          {canViewFinance ? (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="bg-slate-50 dark:bg-slate-900/50 p-3 rounded-xl">
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1.5">
+                  چک پاس‌شونده (روز قبل)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={30}
+                  value={reminderSettings.chequeDaysBefore}
+                  onChange={(e) =>
+                    updateReminderSettings({ chequeDaysBefore: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                  className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-bold tabular-nums"
+                />
+              </div>
 
-            <div className="bg-slate-50 dark:bg-slate-900/50 p-3 rounded-xl">
-              <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1.5">
-                سررسید اقساط (روز قبل)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={30}
-                value={reminderSettings.installmentDaysBefore}
-                onChange={(e) =>
-                  updateReminderSettings({ installmentDaysBefore: Math.max(0, Number(e.target.value) || 0) })
-                }
-                className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-bold tabular-nums"
-              />
-            </div>
+              <div className="bg-slate-50 dark:bg-slate-900/50 p-3 rounded-xl">
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1.5">
+                  سررسید اقساط (روز قبل)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={30}
+                  value={reminderSettings.installmentDaysBefore}
+                  onChange={(e) =>
+                    updateReminderSettings({ installmentDaysBefore: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                  className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-bold tabular-nums"
+                />
+              </div>
 
-            <div className="bg-slate-50 dark:bg-slate-900/50 p-3 rounded-xl">
-              <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1.5">
-                بررسی چک ضمانت (روز قبل)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={60}
-                value={reminderSettings.guaranteeReviewDaysBefore}
-                onChange={(e) =>
-                  updateReminderSettings({
-                    guaranteeReviewDaysBefore: Math.max(0, Number(e.target.value) || 0),
-                  })
-                }
-                className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-bold tabular-nums"
-              />
+              <div className="bg-slate-50 dark:bg-slate-900/50 p-3 rounded-xl">
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1.5">
+                  بررسی چک ضمانت (روز قبل)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={60}
+                  value={reminderSettings.guaranteeReviewDaysBefore}
+                  onChange={(e) =>
+                    updateReminderSettings({
+                      guaranteeReviewDaysBefore: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-bold tabular-nums"
+                />
+              </div>
             </div>
-          </div>
+          ) : (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              یادآوری‌های بالینی (نوبت‌دهی، مراحل هیلینگ/قالب‌گیری ایمپلنت، SLA لابراتوار و حداقل موجودی انبار) به‌صورت خودکار برای نقش شما فعال هستند.
+            </p>
+          )}
         </div>
       )}
 
@@ -416,12 +572,15 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
           <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-2" />
           <p className="text-sm font-bold text-slate-800 dark:text-white">هیچ یادآوری فعالی در این بخش نیست</p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            با نزدیک شدن به موعد چک‌ها یا اقساط، به صورت خودکار اینجا نمایش داده می‌شوند.
+            {canViewFinance
+              ? 'با نزدیک شدن به موعد چک‌ها، اقساط یا نوبت‌ها، به صورت خودکار اینجا نمایش داده می‌شوند.'
+              : 'با نزدیک شدن به موعد نوبت‌ها، مراحل ایمپلنت یا تحویل لابراتوار، خودکار اینجا نمایش داده می‌شوند.'}
           </p>
         </div>
       ) : (
         <div className="space-y-2">
           {filteredReminders.map((rem) => {
+            const isBusy = Boolean(busyIds[rem.id]);
             const severityStyles =
               rem.severity === 'URGENT'
                 ? 'bg-rose-50 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300'
@@ -434,6 +593,7 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
             return (
               <div
                 key={rem.id}
+                data-testid={`reminder-item-${rem.id}`}
                 className="bg-white dark:bg-slate-800 rounded-2xl p-3.5 border border-slate-100 dark:border-slate-700/60 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
                 <div className="flex items-start gap-3 min-w-0">
@@ -455,7 +615,7 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
                         <Clock className="w-3 h-3" />
                         سررسید: {formatJalaliShort(rem.dueDate)}
                       </span>
-                      {rem.amount !== undefined && rem.amount > 0 && (
+                      {canViewFinance && rem.amount !== undefined && rem.amount > 0 && (
                         <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">
                           {toPersianDigits(rem.amount.toLocaleString())} تومان
                         </span>
@@ -476,17 +636,22 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
                     </a>
                   )}
 
-                  {rem.kind === 'CLEARING_CHEQUE' && (
+                  {canViewFinance && rem.kind === 'CLEARING_CHEQUE' && (
                     <>
                       <button
+                        type="button"
+                        disabled={isBusy}
+                        data-testid={`reminder-action-clear-cheque-${rem.refId}`}
                         onClick={() => handleQuickAction(rem)}
-                        className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1"
+                        className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        پاس شد
+                        {isBusy ? 'در حال ثبت...' : 'پاس شد'}
                       </button>
                       {!rem.id.includes('bounced') && (
                         <button
+                          type="button"
+                          disabled={isBusy}
                           onClick={() => {
                             triggerHaptic('warning');
                             updateChequeStatus(rem.refId, 'BOUNCED');
@@ -500,36 +665,43 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
                     </>
                   )}
 
-                  {rem.kind === 'GUARANTEE_CHEQUE' && (
+                  {canViewFinance && rem.kind === 'GUARANTEE_CHEQUE' && (
                     <button
+                      type="button"
+                      disabled={isBusy}
                       onClick={() => handleQuickAction(rem)}
-                      className="px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1"
+                      className="px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1"
                     >
                       <ShieldCheck className="w-3.5 h-3.5" />
-                      ثبت استرداد
+                      {isBusy ? 'در حال ثبت...' : 'ثبت استرداد'}
                     </button>
                   )}
 
-                  {rem.kind === 'INSTALLMENT' && rem.secondaryRefId && (
+                  {canViewFinance && rem.kind === 'INSTALLMENT' && rem.secondaryRefId && (
                     <button
+                      type="button"
+                      disabled={isBusy}
                       onClick={() => handleQuickAction(rem)}
-                      className="px-2.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold flex items-center gap-1"
+                      className="px-2.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      ثبت پرداخت قسط
+                      {isBusy ? 'در حال ثبت...' : 'ثبت پرداخت قسط'}
                     </button>
                   )}
 
                   {rem.kind === 'CUSTOM' && (
                     <>
                       <button
+                        type="button"
+                        disabled={isBusy}
                         onClick={() => handleQuickAction(rem)}
-                        className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1"
+                        className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         انجام شد
                       </button>
                       <button
+                        type="button"
                         onClick={() => {
                           triggerHaptic('light');
                           deleteCustomReminder(rem.refId);
@@ -565,12 +737,14 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
+                  type="button"
                   onClick={() => toggleCustomReminderDone(rem.id)}
                   className="text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
                 >
                   بازگردانی
                 </button>
                 <button
+                  type="button"
                   onClick={() => deleteCustomReminder(rem.id)}
                   className="p-1 text-slate-400 hover:text-rose-500"
                 >
@@ -598,6 +772,7 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
                 افزودن یادآوری هوشمند
               </h3>
               <button
+                type="button"
                 onClick={() => setIsAddModalOpen(false)}
                 className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500"
               >
@@ -615,7 +790,7 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
                   type="text"
                   value={form.title}
                   onChange={(e) => setForm((s) => ({ ...s, title: e.target.value }))}
-                  placeholder="مثلاً: پیگیری تسویه بدهی یا چک بیمار"
+                  placeholder="مثلاً: پیگیری مرحله هیلینگ یا تحویل پروتز بیمار"
                   className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                 />
               </div>
@@ -630,11 +805,11 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
                     onChange={(e) => setForm((s) => ({ ...s, category: e.target.value as any }))}
                     className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                   >
-                    <option value="CHEQUE">پیگیری چک</option>
-                    <option value="INSTALLMENT">پیگیری قسط</option>
-                    <option value="DEBT">وصول بدهی</option>
                     <option value="FOLLOW_UP">پیگیری درمان</option>
                     <option value="APPOINTMENT">نوبت‌دهی</option>
+                    {canViewFinance && <option value="CHEQUE">پیگیری چک</option>}
+                    {canViewFinance && <option value="INSTALLMENT">پیگیری قسط</option>}
+                    {canViewFinance && <option value="DEBT">وصول بدهی</option>}
                     <option value="OTHER">سایر</option>
                   </select>
                 </div>

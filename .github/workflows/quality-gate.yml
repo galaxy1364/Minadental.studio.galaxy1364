@@ -37,3 +37,6 @@ jobs:
 
       - name: Verify Multiplatform Mobile Packaging (PWA + Capacitor + TWA AssetLinks)
         run: npm run mobile:check
+
+      - name: Verify Research-First & Clinical Human Factors Gate (MD-RESEARCH-GATE-001)
+        run: npm run research:check

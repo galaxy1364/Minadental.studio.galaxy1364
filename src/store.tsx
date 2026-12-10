@@ -974,7 +974,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           firstName: appt.tempPatient.firstName,
           lastName: appt.tempPatient.lastName,
           mobile: appt.tempPatient.mobile,
-          notes: 'تبدیل‌شده از نوبت آنلاین/موقت',
+          secondaryPhone: appt.tempPatient.secondaryPhone,
+          nationalId: appt.tempPatient.nationalId,
+          address: appt.tempPatient.address,
+          medications: appt.tempPatient.medications,
+          allergies: appt.tempPatient.allergies,
+          notes: appt.tempPatient.notes || 'تبدیل‌شده از نوبت آنلاین/موقت',
         });
       }
 

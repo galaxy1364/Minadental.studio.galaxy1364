@@ -154,6 +154,7 @@ export default function Dashboard() {
   const [isMobileCalendarOpen, setIsMobileCalendarOpen] = useState(false);
   const [isOperatoryCollapsed, setIsOperatoryCollapsed] = useState(false);
   const [isPipelineCollapsed, setIsPipelineCollapsed] = useState(false);
+  const [qbankPage, setQbankPage] = useState<0 | 1>(0);
 
   const patientMap = useMemo(() => {
     const m = new Map<string, (typeof patients)[number]>();
@@ -457,6 +458,37 @@ export default function Dashboard() {
     lowStockItems.length,
     canViewFinance,
   ]);
+
+  const qbankModulePages = useMemo(
+    () => [qbankLauncherModules.slice(0, 4), qbankLauncherModules.slice(4, 8)],
+    [qbankLauncherModules]
+  );
+
+  // Section 77: Live Doctor Shift & Chair Status
+  const doctorStatusList = useMemo(() => {
+    return doctors.map((doc) => {
+      const docTodayAppts = todayAppointments.filter((a) => a.doctorId === doc.id);
+      const activeChairAppt = docTodayAppts.find(
+        (a) => a.status === 'IN_UNIT' || a.status === 'TREATED'
+      );
+      const activePatient = activeChairAppt?.patientId
+        ? patientMap.get(activeChairAppt.patientId)
+        : undefined;
+      return {
+        id: doc.id,
+        name: doc.name,
+        specialty: doc.specialty,
+        todayCount: docTodayAppts.length,
+        isBusy: Boolean(activeChairAppt),
+        activeUnitId: activeChairAppt?.unitId,
+        activePatientName: activePatient
+          ? `${activePatient.firstName} ${activePatient.lastName}`
+          : activeChairAppt?.tempPatient
+            ? `${activeChairAppt.tempPatient.firstName} ${activeChairAppt.tempPatient.lastName}`
+            : null,
+      };
+    });
+  }, [doctors, todayAppointments, patientMap]);
 
   const calendarEvents = useMemo(
     () =>
@@ -1069,85 +1101,182 @@ export default function Dashboard() {
         </div>
       </section>
 
-      {/* ZONE 2: Compact Horizontal QBank Curved Tactile Module Grid (Fits all 8 tiles in ~240px height!) */}
+      {/* ZONE 2: Section 77 Mobile 4+4 Horizontal QBank Curved Tactile Module Pager */}
       <section className="space-y-1.5">
-        <div className="flex items-center justify-between px-1">
-          <h2 className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-            کاشی‌های منحنی ماژول‌های کلینیک (مدل کیوبانک)
+        <div className="flex items-center justify-between px-1 gap-2">
+          <h2 className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5 truncate">
+            <Sparkles className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+            <span className="truncate">کاشی‌های منحنی ماژول‌های کلینیک (الگوی ۴+۴ کیوبانک)</span>
           </h2>
-          <span className="text-[10px] text-slate-500 dark:text-slate-400">
-            رنگ اختصاصی · کلید فنری
-          </span>
+
+          {/* Mobile 4+4 Page Selector Pills */}
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              data-testid="dashboard-qbank-page-btn-0"
+              aria-pressed={qbankPage === 0 ? 'true' : 'false'}
+              onClick={() => {
+                triggerHaptic('light');
+                setQbankPage(0);
+              }}
+              className={cn(
+                'tactile-key h-6 px-2 rounded-lg text-[10px] font-black transition-all',
+                qbankPage === 0
+                  ? 'bg-teal-600 text-white shadow-xs'
+                  : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+              )}
+            >
+              ۴ اول
+            </button>
+            <button
+              type="button"
+              data-testid="dashboard-qbank-page-btn-1"
+              aria-pressed={qbankPage === 1 ? 'true' : 'false'}
+              onClick={() => {
+                triggerHaptic('light');
+                setQbankPage(1);
+              }}
+              className={cn(
+                'tactile-key h-6 px-2 rounded-lg text-[10px] font-black transition-all',
+                qbankPage === 1
+                  ? 'bg-teal-600 text-white shadow-xs'
+                  : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+              )}
+            >
+              ۴ دوم
+            </button>
+          </div>
         </div>
 
-        <div
-          data-testid="dashboard-qbank-module-grid"
-          className="grid grid-cols-2 lg:grid-cols-4 gap-2"
-        >
-          {qbankLauncherModules.map((mod) => {
-            const IconComponent = mod.icon;
-            return (
-              <Link
-                key={mod.id}
-                to={mod.theme.path}
-                data-testid={`dashboard-qbank-tile-${mod.id}`}
-                data-tile-density="compact-horizontal"
-                onClick={() => triggerHaptic('medium')}
+        <div data-testid="dashboard-qbank-module-grid">
+          <div
+            data-testid="dashboard-qbank-4plus4-pager"
+            data-mobile-pattern="4plus4-horizontal"
+            className="flex overflow-x-auto snap-x snap-mandatory no-scrollbar gap-2.5 lg:grid lg:grid-cols-2"
+          >
+            {qbankModulePages.map((pageItems, pageIdx) => (
+              <div
+                key={pageIdx}
+                data-testid={`dashboard-qbank-page-${pageIdx}`}
+                data-page-active={qbankPage === pageIdx ? 'true' : 'false'}
                 className={cn(
-                  'qbank-tile tactile-key relative flex items-center justify-between px-3 py-2.5 min-h-[58px] border transition-all gap-2',
-                  mod.theme.tileBg,
-                  mod.theme.tileBorder
+                  'w-full min-w-[92%] sm:min-w-[85%] lg:min-w-0 shrink-0 snap-start grid grid-cols-2 gap-2 transition-opacity',
+                  qbankPage !== pageIdx && 'opacity-95 lg:opacity-100'
                 )}
               >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  {/* Module Icon — Strictly separated from numeric badge */}
-                  <div
-                    data-testid={`dashboard-tile-icon-${mod.id}`}
-                    className={cn(
-                      'w-9 h-9 rounded-xl flex items-center justify-center shrink-0',
-                      mod.theme.iconBg,
-                      mod.theme.iconText
-                    )}
-                  >
-                    <IconComponent className="w-4 h-4" strokeWidth={2.2} />
-                  </div>
-
-                  <div className="min-w-0">
-                    <p className="text-xs font-black text-slate-900 dark:text-white truncate">
-                      {mod.theme.label}
-                    </p>
-                    <p className="text-[10px] text-slate-600 dark:text-slate-300 truncate">
-                      {mod.subtitle}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Curved Corner Spring Action Indicator + Non-Overlapping Count */}
-                <div className="flex items-center gap-1 shrink-0">
-                  {mod.badge > 0 && (
-                    <span
-                      data-testid={`dashboard-tile-badge-${mod.id}`}
-                      className="text-[11px] font-black text-slate-800 dark:text-slate-100 tabular-nums"
+                {pageItems.map((mod) => {
+                  const IconComponent = mod.icon;
+                  return (
+                    <Link
+                      key={mod.id}
+                      to={mod.theme.path}
+                      data-testid={`dashboard-qbank-tile-${mod.id}`}
+                      data-tile-density="compact-horizontal"
+                      onClick={() => triggerHaptic('medium')}
+                      className={cn(
+                        'qbank-tile tactile-key relative flex items-center justify-between px-3 py-2.5 min-h-[58px] border transition-all gap-2',
+                        mod.theme.tileBg,
+                        mod.theme.tileBorder
+                      )}
                     >
-                      {toPersianDigits(mod.badge)}
-                    </span>
-                  )}
-                  <div
-                    data-testid={`dashboard-qbank-spring-${mod.id}`}
-                    className={cn(
-                      'qbank-spring-arrow w-6 h-6 rounded-lg flex items-center justify-center',
-                      mod.theme.iconBg,
-                      mod.theme.iconText
-                    )}
-                  >
-                    <ArrowUpLeft className="w-3.5 h-3.5" strokeWidth={2.4} />
-                  </div>
-                </div>
-              </Link>
-            );
-          })}
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {/* Module Icon — Strictly separated from numeric badge */}
+                        <div
+                          data-testid={`dashboard-tile-icon-${mod.id}`}
+                          className={cn(
+                            'w-9 h-9 rounded-xl flex items-center justify-center shrink-0',
+                            mod.theme.iconBg,
+                            mod.theme.iconText
+                          )}
+                        >
+                          <IconComponent className="w-4 h-4" strokeWidth={2.2} />
+                        </div>
+
+                        <div className="min-w-0">
+                          <p className="text-xs font-black text-slate-900 dark:text-white truncate">
+                            {mod.theme.label}
+                          </p>
+                          <p className="text-[10px] text-slate-600 dark:text-slate-300 truncate">
+                            {mod.subtitle}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Curved Corner Spring Action Indicator + Non-Overlapping Count */}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {mod.badge > 0 && (
+                          <span
+                            data-testid={`dashboard-tile-badge-${mod.id}`}
+                            className="text-[11px] font-black text-slate-800 dark:text-slate-100 tabular-nums"
+                          >
+                            {toPersianDigits(mod.badge)}
+                          </span>
+                        )}
+                        <div
+                          data-testid={`dashboard-qbank-spring-${mod.id}`}
+                          className={cn(
+                            'qbank-spring-arrow w-6 h-6 rounded-lg flex items-center justify-center',
+                            mod.theme.iconBg,
+                            mod.theme.iconText
+                          )}
+                        >
+                          <ArrowUpLeft className="w-3.5 h-3.5" strokeWidth={2.4} />
+                        </div>
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
         </div>
+      </section>
+
+      {/* ZONE 2.2: Live Clinic Doctors Status Strip (Section 77 Morning Huddle) */}
+      <section
+        data-testid="dashboard-doctors-status-strip"
+        className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 px-3 py-2.5 flex items-center flex-nowrap gap-2 overflow-x-auto no-scrollbar"
+      >
+        <span className="text-[11px] font-black text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 flex items-center gap-1">
+          <Stethoscope className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+          وضعیت پزشکان:
+        </span>
+        {doctorStatusList.map((doc) => (
+          <Link
+            key={doc.id}
+            to="/appointments"
+            data-testid={`dashboard-doctor-status-card-${doc.id}`}
+            onClick={() => triggerHaptic('light')}
+            className={cn(
+              'tactile-key shrink-0 px-2.5 py-1.5 rounded-2xl border flex items-center gap-2 transition-colors',
+              doc.isBusy
+                ? 'bg-teal-50/80 dark:bg-teal-950/40 border-teal-200/80 dark:border-teal-800/70'
+                : 'bg-slate-50/80 dark:bg-slate-800/60 border-slate-200/70 dark:border-slate-700/70'
+            )}
+          >
+            <span
+              className={cn(
+                'w-2 h-2 rounded-full shrink-0',
+                doc.isBusy ? 'bg-teal-500 animate-pulse' : 'bg-emerald-500'
+              )}
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[11px]">
+                <span className="font-black text-slate-900 dark:text-white whitespace-nowrap">
+                  {doc.name}
+                </span>
+                <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                  ({toPersianDigits(doc.todayCount)} نوبت)
+                </span>
+              </div>
+              <p className="text-[9px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                {doc.isBusy && doc.activePatientName
+                  ? `مشغول در یونیت (${doc.activePatientName})`
+                  : 'آماده پذیرش بیمار'}
+              </p>
+            </div>
+          </Link>
+        ))}
       </section>
 
       {/* ZONE 2.5: Non-Overlapping Horizontal Flex 7-Day Jalali Scroller */}
@@ -1810,12 +1939,15 @@ export default function Dashboard() {
             </Link>
           </div>
 
-          {/* COMPACT ACTIVE IMPLANTS & LAB PIPELINE */}
-          <section className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-3 space-y-2">
+          {/* COMPACT UNFINISHED TREATMENTS & ACTIVE IMPLANTS / LAB WITH 1-CLICK NEXT-BEST-ACTION (Section 77 & 78) */}
+          <section
+            data-testid="dashboard-unfinished-treatments"
+            className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-3 space-y-2"
+          >
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1">
                 <Activity className="w-3.5 h-3.5 text-teal-600" />
-                ایمپلنت و لابراتوار فعال
+                درمان‌های نیمه‌تمام، ایمپلنت و لابراتوار فعال
               </h2>
               <Link to="/implants" className="text-[10px] font-bold text-teal-600 dark:text-teal-400 flex items-center gap-0.5">
                 همه
@@ -1832,15 +1964,25 @@ export default function Dashboard() {
                 {activeImplants.slice(0, 1).map((imp) => {
                   const p = patientMap.get(imp.patientId);
                   const stepIdx = IMPLANT_STAGE_ORDER[imp.stage] ?? 0;
+                  const nextStepLabel =
+                    IMPLANT_STAGE_STEPS[Math.min(stepIdx + 1, IMPLANT_STAGE_STEPS.length - 1)].label;
                   return (
-                    <div key={imp.id} className="py-1.5 first:pt-0 last:pb-0 space-y-1">
+                    <div key={imp.id} className="py-1.5 first:pt-0 last:pb-0 space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <p className="font-bold text-[11px] text-slate-900 dark:text-white truncate">
                           ایمپلنت {imp.brand} · {p ? `${p.firstName} ${p.lastName}` : imp.patientId}
                         </p>
-                        <span className="text-[9px] font-bold text-sky-600 dark:text-sky-400 shrink-0">
-                          {IMPLANT_STAGE_STEPS[Math.min(stepIdx, IMPLANT_STAGE_STEPS.length - 1)].label}
-                        </span>
+                        <button
+                          type="button"
+                          data-testid={`dashboard-next-action-btn-implant-${imp.id}`}
+                          onClick={() => {
+                            triggerHaptic('light');
+                            navigate('/implants');
+                          }}
+                          className="tactile-key px-2 py-0.5 rounded-lg bg-sky-50 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 text-[9px] font-black shrink-0"
+                        >
+                          اقدام بعدی: {nextStepLabel}
+                        </button>
                       </div>
                       <div className="grid grid-cols-4 gap-1">
                         {IMPLANT_STAGE_STEPS.map((st, idx) => (
@@ -1865,19 +2007,27 @@ export default function Dashboard() {
                   const p = patientMap.get(lab.patientId);
                   const stepIdx = LAB_STAGE_ORDER[lab.status] ?? 0;
                   return (
-                    <div key={lab.id} className="py-1.5 first:pt-0 last:pb-0 space-y-1">
+                    <div key={lab.id} className="py-1.5 first:pt-0 last:pb-0 space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <p className="font-bold text-[11px] text-slate-900 dark:text-white truncate">
                           {lab.labName} · {p ? `${p.firstName} ${p.lastName}` : lab.patientId}
                         </p>
-                        <span
+                        <button
+                          type="button"
+                          data-testid={`dashboard-next-action-btn-lab-${lab.id}`}
+                          onClick={() => {
+                            triggerHaptic('light');
+                            navigate('/lab');
+                          }}
                           className={cn(
-                            'text-[9px] font-bold shrink-0',
-                            lab.status === 'DELAYED' ? 'text-rose-600 dark:text-rose-400' : 'text-violet-600 dark:text-violet-400'
+                            'tactile-key px-2 py-0.5 rounded-lg text-[9px] font-black shrink-0',
+                            lab.status === 'DELAYED'
+                              ? 'bg-rose-50 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300'
+                              : 'bg-violet-50 dark:bg-violet-900/40 text-violet-700 dark:text-violet-300'
                           )}
                         >
-                          {lab.status === 'DELAYED' ? 'تأخیر' : lab.status === 'SENT' ? 'ارسال‌شده' : 'دریافت‌شده'}
-                        </span>
+                          {lab.status === 'DELAYED' ? 'اقدام فوری: پیگیری تأخیر' : 'اقدام بعدی: کنترل لابراتوار'}
+                        </button>
                       </div>
                       <div className="grid grid-cols-4 gap-1">
                         {LAB_STAGE_STEPS.map((st, idx) => (

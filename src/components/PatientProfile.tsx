@@ -14,6 +14,10 @@ import {
   Shield,
   Lock,
   Stethoscope,
+  Mic,
+  Sparkles,
+  MapPin,
+  FileText,
 } from 'lucide-react';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
 import { Patient, Appointment, LabOrder, ImplantLifecycle } from '../types';
@@ -22,6 +26,7 @@ import { SessionModal } from './SessionModal';
 import { PatientTimeline } from './PatientTimeline';
 import { formatJalaliShort, getPatientFinancialSummary } from '../utils/financeEngine';
 import { printClinicDocument } from '../utils/exportPrint';
+import { parsePersianPatientVoiceTranscript, startPersianSpeechRecognition } from '../utils/voiceIntakeParser';
 
 interface Props {
   patient: Patient;
@@ -51,6 +56,7 @@ const LAB_STATUS_LABELS: Record<LabOrder['status'], string> = {
 
 export function PatientProfile({ patient, appointments, onClose }: Props) {
   const {
+    patients,
     treatmentRecords,
     financeTransactions,
     cheques,
@@ -66,6 +72,8 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
     updateImplantStage,
   } = useAppStore();
 
+  const livePatient = patients.find((p) => p.id === patient.id) || patient;
+
   const [activeTab, setActiveTab] = useState<ProfileTab>('TIMELINE');
   const [selectedSessionAppointmentId, setSelectedSessionAppointmentId] = useState<string | null>(null);
   const [isEditOpen, setIsEditOpen] = useState(false);
@@ -75,64 +83,124 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
   );
 
   const [editForm, setEditForm] = useState({
-    firstName: patient.firstName,
-    lastName: patient.lastName,
-    mobile: patient.mobile,
-    fileNumber: patient.fileNumber,
-    nationalId: patient.nationalId || '',
-    allergies: patient.allergies || '',
-    medicalHistory: typeof patient.medicalHistory === 'string' ? patient.medicalHistory : '',
-    insuranceId: patient.insuranceId || '',
-    diabetic: Boolean(patient.diabetic),
-    bloodPressure: Boolean(patient.bloodPressure),
+    firstName: livePatient.firstName,
+    lastName: livePatient.lastName,
+    mobile: livePatient.mobile,
+    secondaryPhone: livePatient.secondaryPhone || '',
+    fileNumber: livePatient.fileNumber,
+    nationalId: livePatient.nationalId || '',
+    address: livePatient.address || '',
+    medications: livePatient.medications || '',
+    allergies: livePatient.allergies || '',
+    medicalHistory: typeof livePatient.medicalHistory === 'string' ? livePatient.medicalHistory : '',
+    notes: livePatient.notes || '',
+    insuranceId: livePatient.insuranceId || '',
+    diabetic: Boolean(livePatient.diabetic),
+    bloodPressure: Boolean(livePatient.bloodPressure),
   });
+
+  const [voiceTranscript, setVoiceTranscript] = useState('');
+  const [isListeningVoice, setIsListeningVoice] = useState(false);
+  const [voiceStatusMsg, setVoiceStatusMsg] = useState<string | null>(null);
+
+  const applyVoiceTranscriptToEditForm = (rawText: string) => {
+    const parsed = parsePersianPatientVoiceTranscript(rawText);
+    setEditForm((prev) => ({
+      ...prev,
+      fileNumber: parsed.fileNumber || prev.fileNumber,
+      firstName: parsed.firstName || prev.firstName,
+      lastName: parsed.lastName || prev.lastName,
+      nationalId: parsed.nationalId || prev.nationalId,
+      mobile: parsed.mobile || prev.mobile,
+      secondaryPhone: parsed.secondaryPhone || prev.secondaryPhone,
+      address: parsed.address || prev.address,
+      medications: parsed.medications || prev.medications,
+      allergies: parsed.allergies || prev.allergies,
+      medicalHistory: parsed.medicalHistory || prev.medicalHistory,
+      notes: parsed.notes || prev.notes,
+      diabetic: parsed.diabetic !== undefined ? parsed.diabetic : prev.diabetic,
+      bloodPressure: parsed.bloodPressure !== undefined ? parsed.bloodPressure : prev.bloodPressure,
+    }));
+    setVoiceStatusMsg('فیلدهای شناسایی‌شده با هوش مصنوعی در فرم قرار گرفتند. لطفاً بررسی و ذخیره کنید.');
+  };
+
+  const handleStartLiveVoiceIntake = (targetField?: 'address' | 'full') => {
+    triggerHaptic('light');
+    setIsListeningVoice(true);
+    setVoiceStatusMsg('در حال گوش دادن به صدای شما (فارسی)...');
+    startPersianSpeechRecognition({
+      onResult: (spoken) => {
+        if (targetField === 'address') {
+          const extracted = parsePersianPatientVoiceTranscript(spoken);
+          setEditForm((prev) => ({
+            ...prev,
+            address: extracted.address || spoken,
+          }));
+          setVoiceStatusMsg('آدرس صوتی با موفقیت تبدیل و درج شد.');
+        } else {
+          setVoiceTranscript(spoken);
+          applyVoiceTranscriptToEditForm(spoken);
+        }
+      },
+      onError: (msg) => {
+        setVoiceStatusMsg(msg);
+      },
+      onEnd: () => {
+        setIsListeningVoice(false);
+      },
+    });
+  };
 
   const patientAppointments = useMemo(
     () =>
       appointments
-        .filter((a) => a.patientId === patient.id)
+        .filter((a) => a.patientId === livePatient.id)
         .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()),
-    [appointments, patient.id]
+    [appointments, livePatient.id]
   );
 
   const patientTreatments = useMemo(
     () =>
       treatmentRecords
-        .filter((t) => t.patientId === patient.id)
+        .filter((t) => t.patientId === livePatient.id)
         .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()),
-    [treatmentRecords, patient.id]
+    [treatmentRecords, livePatient.id]
   );
 
   const finSummary = useMemo(
     () =>
       getPatientFinancialSummary(
-        patient.id,
+        livePatient.id,
         treatmentRecords,
         financeTransactions,
         cheques,
         installmentPlans
       ),
-    [patient.id, treatmentRecords, financeTransactions, cheques, installmentPlans]
+    [livePatient.id, treatmentRecords, financeTransactions, cheques, installmentPlans]
   );
 
-  const patientCheques = cheques.filter((c) => c.patientId === patient.id);
-  const patientPlans = installmentPlans.filter((p) => p.patientId === patient.id);
-  const patientLabs = labOrders.filter((l) => l.patientId === patient.id);
-  const patientImplants = implantCases.filter((i) => i.patientId === patient.id);
-  const images = patientImages.filter((img) => img.patientId === patient.id);
-  const insurance = insurances.find((ins) => ins.id === patient.insuranceId);
+  const patientCheques = cheques.filter((c) => c.patientId === livePatient.id);
+  const patientPlans = installmentPlans.filter((p) => p.patientId === livePatient.id);
+  const patientLabs = labOrders.filter((l) => l.patientId === livePatient.id);
+  const patientImplants = implantCases.filter((i) => i.patientId === livePatient.id);
+  const images = patientImages.filter((img) => img.patientId === livePatient.id);
+  const insurance = insurances.find((ins) => ins.id === livePatient.insuranceId);
 
   const handleSaveEdit = (e: React.FormEvent) => {
     e.preventDefault();
     triggerHaptic('success');
-    updatePatient(patient.id, {
-      firstName: editForm.firstName.trim() || patient.firstName,
-      lastName: editForm.lastName.trim() || patient.lastName,
-      mobile: editForm.mobile.trim() || patient.mobile,
-      fileNumber: editForm.fileNumber.trim() || patient.fileNumber,
+    updatePatient(livePatient.id, {
+      firstName: editForm.firstName.trim() || livePatient.firstName,
+      lastName: editForm.lastName.trim() || livePatient.lastName,
+      mobile: editForm.mobile.trim() || livePatient.mobile,
+      secondaryPhone: editForm.secondaryPhone.trim() || undefined,
+      fileNumber: editForm.fileNumber.trim() || livePatient.fileNumber,
       nationalId: editForm.nationalId.trim() || undefined,
+      address: editForm.address.trim() || undefined,
+      medications: editForm.medications.trim() || undefined,
       allergies: editForm.allergies.trim() || undefined,
       medicalHistory: editForm.medicalHistory.trim() || undefined,
+      notes: editForm.notes.trim() || undefined,
       insuranceId: editForm.insuranceId || undefined,
       diabetic: editForm.diabetic,
       bloodPressure: editForm.bloodPressure,
@@ -388,23 +456,81 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
           </div>
         </div>
 
+        {/* Complete Clinical & Demographic Details Card */}
+        {(livePatient.nationalId ||
+          livePatient.secondaryPhone ||
+          livePatient.address ||
+          livePatient.medications ||
+          livePatient.notes) && (
+          <div
+            data-testid="patient-profile-demographics-card"
+            className="bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm space-y-2.5 text-xs"
+          >
+            <h3 className="font-black text-gray-900 dark:text-white flex items-center gap-1.5">
+              <FileText className="w-4 h-4 text-teal-600" /> مشخصات کامل هویتی، تماس، دارو و آدرس پرونده
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-gray-700 dark:text-gray-300">
+              {livePatient.nationalId && (
+                <div>
+                  <span className="text-gray-500">کد ملی: </span>
+                  <strong className="font-mono">{toPersianDigits(livePatient.nationalId)}</strong>
+                </div>
+              )}
+              {livePatient.secondaryPhone && (
+                <div>
+                  <span className="text-gray-500">شماره تماس دوم: </span>
+                  <strong className="font-mono" dir="ltr">
+                    {toPersianDigits(livePatient.secondaryPhone)}
+                  </strong>
+                </div>
+              )}
+              {livePatient.medications && (
+                <div className="sm:col-span-2">
+                  <span className="text-gray-500">داروهای مصرفی: </span>
+                  <strong>{livePatient.medications}</strong>
+                </div>
+              )}
+              {livePatient.address && (
+                <div className="sm:col-span-2 flex items-start gap-1">
+                  <MapPin className="w-3.5 h-3.5 text-teal-600 shrink-0 mt-0.5" />
+                  <span>
+                    <span className="text-gray-500">آدرس: </span>
+                    <strong>{livePatient.address}</strong>
+                  </span>
+                </div>
+              )}
+              {livePatient.notes && (
+                <div className="sm:col-span-2">
+                  <span className="text-gray-500">توضیحات پرونده: </span>
+                  <strong>{livePatient.notes}</strong>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Medical Warning */}
-        {(patient.allergies || patient.medicalHistory) && (
+        {(livePatient.allergies || livePatient.medicalHistory || livePatient.medications) && (
           <div className="bg-red-50 dark:bg-red-900/15 p-4 rounded-2xl border border-red-200 dark:border-red-900/40">
             <h3 className="font-bold text-red-700 dark:text-red-400 text-xs mb-2 flex items-center gap-1.5">
-              <Activity className="w-4 h-4" /> هشدار پزشکی و حساسیت‌ها
+              <Activity className="w-4 h-4" /> هشدار پزشکی، داروها و حساسیت‌ها
             </h3>
-            {patient.allergies && (
+            {livePatient.allergies && (
               <p className="text-xs text-red-800 dark:text-red-300">
-                <strong>آلرژی:</strong> {patient.allergies}
+                <strong>آلرژی:</strong> {livePatient.allergies}
               </p>
             )}
-            {patient.medicalHistory && (
+            {livePatient.medications && (
+              <p className="text-xs text-red-800 dark:text-red-300 mt-1">
+                <strong>داروهای مصرفی:</strong> {livePatient.medications}
+              </p>
+            )}
+            {livePatient.medicalHistory && (
               <p className="text-xs text-red-800 dark:text-red-300 mt-1">
                 <strong>سابقه پزشکی:</strong>{' '}
-                {typeof patient.medicalHistory === 'string'
-                  ? patient.medicalHistory
-                  : JSON.stringify(patient.medicalHistory)}
+                {typeof livePatient.medicalHistory === 'string'
+                  ? livePatient.medicalHistory
+                  : JSON.stringify(livePatient.medicalHistory)}
               </p>
             )}
           </div>
@@ -480,7 +606,7 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
             )}
 
             <PatientTimeline
-              patientId={patient.id}
+              patientId={livePatient.id}
               onOpenSession={(id) => {
                 triggerHaptic('light');
                 setSelectedSessionAppointmentId(id);
@@ -530,13 +656,13 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
               <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-100 dark:border-gray-700 space-y-2.5">
                 <h3 className="font-black text-sm text-gray-900 dark:text-white">
                   تراکنش‌ها و کدهای پیگیری (
-                  {toPersianDigits(financeTransactions.filter((t) => t.patientId === patient.id).length)})
+                  {toPersianDigits(financeTransactions.filter((t) => t.patientId === livePatient.id).length)})
                 </h3>
-                {financeTransactions.filter((t) => t.patientId === patient.id).length === 0 ? (
+                {financeTransactions.filter((t) => t.patientId === livePatient.id).length === 0 ? (
                   <p className="text-xs text-gray-500">تراکنش مالی ثبت نشده است.</p>
                 ) : (
                   financeTransactions
-                    .filter((t) => t.patientId === patient.id)
+                    .filter((t) => t.patientId === livePatient.id)
                     .map((tx) => (
                       <div
                         key={tx.id}
@@ -781,76 +907,259 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
         )}
       </div>
 
-      {/* Edit Patient Modal */}
+      {/* Edit Patient Modal — Complete Clinical & Demographic Schema + AI Voice Smart Auto-Fill */}
       {isEditOpen && (
-        <div className="fixed inset-0 z-[120] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-3xl shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="font-black text-sm">ویرایش مشخصات بیمار</h3>
+        <div className="fixed inset-0 z-[120] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col">
+            <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
+              <h3 className="font-black text-sm text-slate-900 dark:text-white">ویرایش مشخصات بیمار و تکمیل پرونده</h3>
               <button onClick={() => setIsEditOpen(false)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleSaveEdit} className="p-5 space-y-3">
-              <div className="grid grid-cols-2 gap-2.5">
-                <input
-                  required
-                  value={editForm.firstName}
-                  onChange={(e) => setEditForm((p) => ({ ...p, firstName: e.target.value }))}
-                  placeholder="نام"
-                  className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
-                />
-                <input
-                  required
-                  value={editForm.lastName}
-                  onChange={(e) => setEditForm((p) => ({ ...p, lastName: e.target.value }))}
-                  placeholder="نام خانوادگی"
-                  className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <input
-                  required
-                  value={editForm.mobile}
-                  onChange={(e) => setEditForm((p) => ({ ...p, mobile: e.target.value }))}
-                  placeholder="موبایل"
-                  dir="ltr"
-                  className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
-                />
-                <input
-                  required
-                  value={editForm.fileNumber}
-                  onChange={(e) => setEditForm((p) => ({ ...p, fileNumber: e.target.value }))}
-                  placeholder="شماره پرونده"
-                  dir="ltr"
-                  className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono"
-                />
-              </div>
-              <select
-                value={editForm.insuranceId}
-                onChange={(e) => setEditForm((p) => ({ ...p, insuranceId: e.target.value }))}
-                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold"
+            <form onSubmit={handleSaveEdit} className="p-4 sm:p-5 space-y-3 overflow-y-auto">
+              {/* AI Voice Smart Auto-Fill Assistant Bar */}
+              <div
+                data-testid="patient-ai-voice-intake-box"
+                className="p-3 rounded-2xl bg-gradient-to-l from-teal-50 via-sky-50 to-indigo-50 dark:from-teal-950/40 dark:via-sky-950/30 dark:to-indigo-950/30 border border-teal-200/80 dark:border-teal-800/60 space-y-2"
               >
-                <option value="">آزاد (بدون بیمه)</option>
-                {insurances.map((ins) => (
-                  <option key={ins.id} value={ins.id}>
-                    {ins.name} ({toPersianDigits(ins.coveragePercent)}٪)
-                  </option>
-                ))}
-              </select>
-              <input
-                value={editForm.allergies}
-                onChange={(e) => setEditForm((p) => ({ ...p, allergies: e.target.value }))}
-                placeholder="آلرژی و حساسیت دارویی"
-                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
-              />
-              <input
-                value={editForm.medicalHistory}
-                onChange={(e) => setEditForm((p) => ({ ...p, medicalHistory: e.target.value }))}
-                placeholder="سوابق پزشکی"
-                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
-              />
-              <div className="flex gap-4 text-xs font-bold">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black text-teal-900 dark:text-teal-200 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-teal-600" />
+                    تکمیل صوتی هوشمند پرونده و آدرس با هوش مصنوعی
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="patient-ai-voice-mic-btn"
+                    onClick={() => handleStartLiveVoiceIntake('full')}
+                    className={cn(
+                      'px-2.5 py-1 rounded-xl text-[11px] font-bold flex items-center gap-1 transition-all',
+                      isListeningVoice
+                        ? 'bg-rose-600 text-white animate-pulse'
+                        : 'bg-teal-600 hover:bg-teal-700 text-white shadow-sm'
+                    )}
+                  >
+                    <Mic className="w-3.5 h-3.5" />
+                    {isListeningVoice ? 'در حال ضبط...' : 'ضبط وویس'}
+                  </button>
+                </div>
+                <div className="flex gap-1.5">
+                  <input
+                    data-testid="patient-ai-voice-transcript-input"
+                    value={voiceTranscript}
+                    onChange={(e) => setVoiceTranscript(e.target.value)}
+                    placeholder="بگویید یا بنویسید: کد ملی ... شماره دوم ... آدرس ... دارو ... توضیحات ..."
+                    className="flex-1 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-teal-200 dark:border-teal-800 text-xs"
+                  />
+                  <button
+                    type="button"
+                    data-testid="patient-ai-voice-apply-btn"
+                    onClick={() => {
+                      triggerHaptic('success');
+                      applyVoiceTranscriptToEditForm(voiceTranscript);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shrink-0"
+                  >
+                    استخراج هوشمند
+                  </button>
+                </div>
+                {voiceStatusMsg && (
+                  <p className="text-[11px] font-bold text-teal-700 dark:text-teal-300">{voiceStatusMsg}</p>
+                )}
+              </div>
+
+              {/* Row 1: File Number & National ID */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    شماره پرونده *
+                  </label>
+                  <input
+                    required
+                    data-testid="patient-input-fileNumber"
+                    value={editForm.fileNumber}
+                    onChange={(e) => setEditForm((p) => ({ ...p, fileNumber: e.target.value }))}
+                    placeholder="شماره پرونده (MD-1000)"
+                    dir="ltr"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    کد ملی (۱۰ رقمی) *
+                  </label>
+                  <input
+                    data-testid="patient-input-nationalId"
+                    value={editForm.nationalId}
+                    onChange={(e) => setEditForm((p) => ({ ...p, nationalId: e.target.value }))}
+                    placeholder="کد ملی ۱۰ رقمی"
+                    dir="ltr"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              {/* Row 2: First Name & Last Name */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">نام *</label>
+                  <input
+                    required
+                    data-testid="patient-input-firstName"
+                    value={editForm.firstName}
+                    onChange={(e) => setEditForm((p) => ({ ...p, firstName: e.target.value }))}
+                    placeholder="نام"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    نام خانوادگی *
+                  </label>
+                  <input
+                    required
+                    data-testid="patient-input-lastName"
+                    value={editForm.lastName}
+                    onChange={(e) => setEditForm((p) => ({ ...p, lastName: e.target.value }))}
+                    placeholder="نام خانوادگی"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                  />
+                </div>
+              </div>
+
+              {/* Row 3: Primary Mobile & Secondary Phone */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    موبایل اصلی *
+                  </label>
+                  <input
+                    required
+                    data-testid="patient-input-mobile"
+                    value={editForm.mobile}
+                    onChange={(e) => setEditForm((p) => ({ ...p, mobile: e.target.value }))}
+                    placeholder="0912..."
+                    dir="ltr"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    شماره تماس دوم / اضطراری
+                  </label>
+                  <input
+                    data-testid="patient-input-secondaryPhone"
+                    value={editForm.secondaryPhone}
+                    onChange={(e) => setEditForm((p) => ({ ...p, secondaryPhone: e.target.value }))}
+                    placeholder="021... یا همراه دوم"
+                    dir="ltr"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              {/* Row 4: Full Address with Direct Voice Dictation */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    آدرس کامل محل سکونت
+                  </label>
+                  <button
+                    type="button"
+                    data-testid="patient-voice-address-btn"
+                    onClick={() => handleStartLiveVoiceIntake('address')}
+                    className="px-2 py-0.5 rounded-lg bg-teal-50 dark:bg-teal-900/40 text-teal-700 dark:text-teal-300 text-[10px] font-bold flex items-center gap-1 hover:bg-teal-100"
+                  >
+                    <Mic className="w-3 h-3" /> تکمیل صوتی آدرس با وویس
+                  </button>
+                </div>
+                <textarea
+                  rows={2}
+                  data-testid="patient-input-address"
+                  value={editForm.address}
+                  onChange={(e) => setEditForm((p) => ({ ...p, address: e.target.value }))}
+                  placeholder="شهر، منطقه، خیابان، کوچه، پلاک، واحد..."
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                />
+              </div>
+
+              {/* Row 5: Insurance & Current Medications */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    بیمه پایه / تکمیلی
+                  </label>
+                  <select
+                    value={editForm.insuranceId}
+                    onChange={(e) => setEditForm((p) => ({ ...p, insuranceId: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                  >
+                    <option value="">آزاد (بدون بیمه)</option>
+                    {insurances.map((ins) => (
+                      <option key={ins.id} value={ins.id}>
+                        {ins.name} ({toPersianDigits(ins.coveragePercent)}٪)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    داروهای مصرفی فعلی
+                  </label>
+                  <input
+                    data-testid="patient-input-medications"
+                    value={editForm.medications}
+                    onChange={(e) => setEditForm((p) => ({ ...p, medications: e.target.value }))}
+                    placeholder="مثال: متفورمین، آسپرین، لوزارتان..."
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                  />
+                </div>
+              </div>
+
+              {/* Row 6: Allergies & Medical History */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-rose-600 dark:text-rose-400 mb-1">
+                    آلرژی و حساسیت دارویی
+                  </label>
+                  <input
+                    data-testid="patient-input-allergies"
+                    value={editForm.allergies}
+                    onChange={(e) => setEditForm((p) => ({ ...p, allergies: e.target.value }))}
+                    placeholder="پنی‌سیلین، لیدوکائین، لاتکس..."
+                    className="w-full px-3 py-2 rounded-xl bg-rose-50/50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-800 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    سوابق پزشکی و بیماری زمینه‌ای
+                  </label>
+                  <input
+                    data-testid="patient-input-medicalHistory"
+                    value={editForm.medicalHistory}
+                    onChange={(e) => setEditForm((p) => ({ ...p, medicalHistory: e.target.value }))}
+                    placeholder="سابقه جراحی، قلبی، تیروئید..."
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                  />
+                </div>
+              </div>
+
+              {/* Row 7: Clinical Notes / Description */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  توضیحات تکمیلی پرونده
+                </label>
+                <textarea
+                  rows={2}
+                  data-testid="patient-input-clinicalNotes"
+                  value={editForm.notes}
+                  onChange={(e) => setEditForm((p) => ({ ...p, notes: e.target.value }))}
+                  placeholder="توضیحات پذیرش، ترجیح ساعت نوبت، ملاحظات بالینی..."
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                />
+              </div>
+
+              <div className="flex gap-4 text-xs font-bold pt-1">
                 <label className="flex items-center gap-1.5">
                   <input
                     type="checkbox"
@@ -868,7 +1177,7 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
                   فشار خون
                 </label>
               </div>
-              <button type="submit" className="w-full py-2.5 rounded-xl bg-teal-600 text-white font-bold text-sm">
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-sm">
                 ذخیره تغییرات
               </button>
             </form>

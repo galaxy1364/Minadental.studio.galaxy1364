@@ -1,13 +1,13 @@
 {
   "releaseTrainId": "MD-RT-2026-12-10-0009",
-  "latestWorkPackage": "MD-WP-0012",
+  "latestWorkPackage": "MD-WP-0015",
   "repository": "minadental-clinic-core (9a2f8d10-94c2-4cda-ad5b-48b6216edb7a)",
   "branch": "NO_GIT_REPO (Deterministic Workspace SHA-256)",
-  "appVersion": "2.12.0",
-  "buildNumber": "2026121012",
-  "apiVersion": "1.12.0",
+  "appVersion": "2.15.0",
+  "buildNumber": "2026121015",
+  "apiVersion": "1.15.0",
   "databaseSchemaVersion": "19-tables-16-tracking-cols",
-  "constitutionVersion": "MD-GLOBAL-QA-002 (Sections 1-68)",
+  "constitutionVersion": "MD-GLOBAL-QA-003 (Sections 1-95)",
   "releaseLock": "NO PUSH — NO MERGE — NO RELEASE — NO DEPLOY",
   "platforms": {
     "web": {

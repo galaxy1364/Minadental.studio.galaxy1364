@@ -251,6 +251,19 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconText: 'text-slate-600 dark:text-slate-300',
     topAccentBar: 'from-slate-500 via-slate-400 to-zinc-400',
   },
+  reminders: {
+    id: 'reminders',
+    path: '/reminders',
+    label: 'مرکز یادآوری',
+    accentHex: '#b91c1c',
+    activeBg: 'bg-red-50 dark:bg-red-950/60',
+    activeText: 'text-red-700 dark:text-red-300',
+    tileBg: 'bg-red-50/70 hover:bg-red-100/70 dark:bg-red-950/40 dark:hover:bg-red-900/50',
+    tileBorder: 'border-red-200/70 dark:border-red-800/50',
+    iconBg: 'bg-red-600/12 dark:bg-red-400/15',
+    iconText: 'text-red-700 dark:text-red-300',
+    topAccentBar: 'from-red-600 via-rose-500 to-amber-500',
+  },
 };
 
 export function getModuleThemeByPath(pathname: string): ModuleTheme {

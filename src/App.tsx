@@ -28,6 +28,7 @@ import Reports from './pages/Reports';
 import HR from './pages/HR';
 import Imaging from './pages/Imaging';
 import Insurances from './pages/Insurances';
+import Reminders from './pages/Reminders';
 import PublicBookingFlow from './pages/PublicBookingFlow';
 
 function AuthGuard({ children }: { children: React.ReactNode }) {
@@ -139,6 +140,7 @@ export default function App() {
                   <Route path="/insurances" element={<Insurances />} />
                   <Route path="/hr" element={<HR />} />
                   <Route path="/reports" element={<Reports />} />
+                  <Route path="/reminders" element={<Reminders />} />
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
               </AppLayout>
