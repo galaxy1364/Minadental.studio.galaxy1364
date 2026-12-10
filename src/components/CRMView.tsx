@@ -1,6 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useCallback } from 'react';
 import { useAppStore } from '../store';
-import { cn, toPersianDigits, triggerHaptic } from '../utils';
+import { cn, toPersianDigits, toEnglishDigits, triggerHaptic } from '../utils';
 import { toSmsHref, toWhatsAppHref } from '../utils/exportPrint';
 import { formatJalaliShort, getPatientFinancialSummary } from '../utils/financeEngine';
 import {
@@ -11,13 +11,17 @@ import {
   Plus,
   CheckCircle2,
   X,
+  Search,
 } from 'lucide-react';
 import { MarketingCampaign, Patient } from '../types';
+
+const RECALL_THRESHOLD_MS = 180 * 86400000;
 
 export function CRMView() {
   const {
     patients,
     campaigns,
+    appointments,
     treatmentRecords,
     financeTransactions,
     cheques,
@@ -29,6 +33,8 @@ export function CRMView() {
 
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(campaigns[0]?.id || null);
+  const [recipientQuery, setRecipientQuery] = useState('');
+  const creatingRef = useRef(false);
 
   const [form, setForm] = useState({
     title: '',
@@ -37,52 +43,94 @@ export function CRMView() {
     messageTemplate: 'سلام {name} عزیز، از کلینیک دندانپزشکی مینادنتال با شما تماس می‌گیریم. برای هماهنگی نوبت پاسخ دهید.',
   });
 
-  const resolveAudience = (audience: MarketingCampaign['audience']): Patient[] => {
-    if (audience === 'ALL' || audience === 'RECALL') return patients;
-    if (audience === 'DEBTORS') {
-      return patients.filter(
-        (p) =>
-          getPatientFinancialSummary(p.id, treatmentRecords, financeTransactions, cheques, installmentPlans)
-            .remainingDebt > 0
-      );
-    }
-    if (audience === 'OVERDUE_INSTALLMENTS') {
-      const ids = new Set(
-        installmentPlans
-          .filter((pl) => pl.items.some((i) => i.status !== 'PAID' && new Date(i.dueDate).getTime() <= Date.now()))
-          .map((pl) => pl.patientId)
-      );
-      return patients.filter((p) => ids.has(p.id));
-    }
-    if (audience === 'IMPLANT_FOLLOWUP') {
-      const ids = new Set(implantCases.filter((i) => i.stage !== 'COMPLETED').map((i) => i.patientId));
-      return patients.filter((p) => ids.has(p.id));
-    }
-    return patients;
-  };
+  const resolveAudience = useCallback(
+    (audience: MarketingCampaign['audience']): Patient[] => {
+      if (audience === 'ALL') return patients;
+      if (audience === 'RECALL') {
+        const cutoffMs = Date.now() - RECALL_THRESHOLD_MS;
+        const latestVisitByPatient = new Map<string, number>();
+
+        for (const tr of treatmentRecords) {
+          const ts = new Date(tr.date).getTime();
+          if (!Number.isNaN(ts)) {
+            const prev = latestVisitByPatient.get(tr.patientId) || 0;
+            if (ts > prev) latestVisitByPatient.set(tr.patientId, ts);
+          }
+        }
+        for (const apt of appointments) {
+          if (apt.status === 'CANCELLED') continue;
+          const ts = new Date(apt.date).getTime();
+          if (!Number.isNaN(ts)) {
+            const prev = latestVisitByPatient.get(apt.patientId) || 0;
+            if (ts > prev) latestVisitByPatient.set(apt.patientId, ts);
+          }
+        }
+
+        return patients.filter((p) => {
+          const lastVisit = latestVisitByPatient.get(p.id) || 0;
+          return lastVisit === 0 || lastVisit <= cutoffMs;
+        });
+      }
+      if (audience === 'DEBTORS') {
+        return patients.filter(
+          (p) =>
+            getPatientFinancialSummary(p.id, treatmentRecords, financeTransactions, cheques, installmentPlans)
+              .remainingDebt > 0
+        );
+      }
+      if (audience === 'OVERDUE_INSTALLMENTS') {
+        const ids = new Set(
+          installmentPlans
+            .filter((pl) => pl.items.some((i) => i.status !== 'PAID' && new Date(i.dueDate).getTime() <= Date.now()))
+            .map((pl) => pl.patientId)
+        );
+        return patients.filter((p) => ids.has(p.id));
+      }
+      if (audience === 'IMPLANT_FOLLOWUP') {
+        const ids = new Set(implantCases.filter((i) => i.stage !== 'COMPLETED').map((i) => i.patientId));
+        return patients.filter((p) => ids.has(p.id));
+      }
+      return patients;
+    },
+    [patients, appointments, treatmentRecords, financeTransactions, cheques, installmentPlans, implantCases]
+  );
 
   const selectedCampaign = campaigns.find((c) => c.id === selectedCampaignId) || campaigns[0];
-  const recipients = useMemo(
+  const allRecipients = useMemo(
     () => (selectedCampaign ? resolveAudience(selectedCampaign.audience) : []),
-    [selectedCampaign, patients, treatmentRecords, financeTransactions, cheques, installmentPlans, implantCases]
+    [selectedCampaign, resolveAudience]
   );
+
+  const recipients = useMemo(() => {
+    const q = toEnglishDigits(recipientQuery.trim().toLowerCase());
+    if (!q) return allRecipients;
+    return allRecipients.filter((p) =>
+      toEnglishDigits(`${p.firstName} ${p.lastName} ${p.mobile} ${p.fileNumber}`.toLowerCase()).includes(q)
+    );
+  }, [allRecipients, recipientQuery]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingRef.current) return;
     if (!form.title.trim() || !form.messageTemplate.trim()) return;
-    triggerHaptic('success');
-    const targets = resolveAudience(form.audience);
-    const created = await addCampaign({
-      title: form.title.trim(),
-      audience: form.audience,
-      channel: form.channel,
-      messageTemplate: form.messageTemplate.trim(),
-      targetCount: targets.length,
-      status: 'DRAFT',
-    });
-    setSelectedCampaignId(created.id);
-    setIsAddOpen(false);
-    setForm((p) => ({ ...p, title: '' }));
+    creatingRef.current = true;
+    try {
+      triggerHaptic('success');
+      const targets = resolveAudience(form.audience);
+      const created = await addCampaign({
+        title: form.title.trim(),
+        audience: form.audience,
+        channel: form.channel,
+        messageTemplate: form.messageTemplate.trim(),
+        targetCount: targets.length,
+        status: 'DRAFT',
+      });
+      setSelectedCampaignId(created.id);
+      setIsAddOpen(false);
+      setForm((p) => ({ ...p, title: '' }));
+    } finally {
+      creatingRef.current = false;
+    }
   };
 
   const audienceLabel: Record<MarketingCampaign['audience'], string> = {
@@ -108,6 +156,7 @@ export function CRMView() {
           </p>
         </div>
         <button
+          type="button"
           onClick={() => setIsAddOpen(true)}
           className="bg-pink-600 hover:bg-pink-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg shadow-pink-600/20"
         >
@@ -138,6 +187,7 @@ export function CRMView() {
           {campaigns.map((cmp) => (
             <button
               key={cmp.id}
+              type="button"
               onClick={() => setSelectedCampaignId(cmp.id)}
               className={cn(
                 'w-full text-right p-4 rounded-2xl border transition-all space-y-1.5',
@@ -173,11 +223,12 @@ export function CRMView() {
                 <div>
                   <h2 className="font-black text-sm text-slate-900 dark:text-white">{selectedCampaign.title}</h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    {toPersianDigits(recipients.length)} بیمار مطابق فیلتر «{audienceLabel[selectedCampaign.audience]}»
+                    {toPersianDigits(allRecipients.length)} بیمار مطابق فیلتر «{audienceLabel[selectedCampaign.audience]}»
                   </p>
                 </div>
                 {selectedCampaign.status !== 'SENT' && (
                   <button
+                    type="button"
                     onClick={() => {
                       triggerHaptic('success');
                       markCampaignSent(selectedCampaign.id);
@@ -191,6 +242,18 @@ export function CRMView() {
 
               <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                 {selectedCampaign.messageTemplate}
+              </div>
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  data-testid="crm-recipient-search"
+                  value={recipientQuery}
+                  onChange={(e) => setRecipientQuery(e.target.value)}
+                  placeholder="جستجوی مخاطب با نام یا شماره موبایل..."
+                  className="w-full pr-9 pl-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs outline-none focus:border-pink-500"
+                />
               </div>
 
               <div className="space-y-2 max-h-80 overflow-y-auto">
@@ -245,7 +308,7 @@ export function CRMView() {
           <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-3xl shadow-2xl overflow-hidden border border-slate-100 dark:border-slate-800">
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <h3 className="font-black text-base">ساخت کمپین پیامکی / واتس‌اپ</h3>
-              <button onClick={() => setIsAddOpen(false)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800">
+              <button type="button" onClick={() => setIsAddOpen(false)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -260,7 +323,7 @@ export function CRMView() {
               <div className="grid grid-cols-2 gap-2.5">
                 <select
                   value={form.audience}
-                  onChange={(e) => setForm((p) => ({ ...p, audience: e.target.value as any }))}
+                  onChange={(e) => setForm((p) => ({ ...p, audience: e.target.value as MarketingCampaign['audience'] }))}
                   className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
                 >
                   <option value="ALL">همه بیماران</option>
@@ -271,7 +334,7 @@ export function CRMView() {
                 </select>
                 <select
                   value={form.channel}
-                  onChange={(e) => setForm((p) => ({ ...p, channel: e.target.value as any }))}
+                  onChange={(e) => setForm((p) => ({ ...p, channel: e.target.value as 'SMS' | 'WHATSAPP' }))}
                   className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
                 >
                   <option value="WHATSAPP">واتس‌اپ</option>

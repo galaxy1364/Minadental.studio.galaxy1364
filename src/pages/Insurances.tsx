@@ -1,14 +1,25 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { useAppStore } from '../store';
-import { Shield, Plus, Trash2, Phone, Calculator, X } from 'lucide-react';
+import { Shield, Plus, Trash2, Phone, Calculator, X, Lock, Printer } from 'lucide-react';
 import { toPersianDigits, triggerHaptic } from '../utils';
 import { parseNumericInput } from '../utils/financeEngine';
+import { printOfficialClinicReport } from '../utils/exportPrint';
 
 export default function Insurances() {
-  const { insurances, patients, addInsuranceProvider, deleteInsuranceProvider } = useAppStore();
+  const {
+    insurances,
+    patients,
+    currentUser,
+    canEditPrices,
+    addInsuranceProvider,
+    deleteInsuranceProvider,
+  } = useAppStore();
+
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [calcInsuranceId, setCalcInsuranceId] = useState(insurances[0]?.id || '');
   const [calcGrossFee, setCalcGrossFee] = useState('6000000');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const submittingRef = useRef(false);
 
   const [form, setForm] = useState({
     name: '',
@@ -28,19 +39,57 @@ export default function Insurances() {
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditPrices || submittingRef.current) return;
     if (!form.name.trim()) return;
-    triggerHaptic('success');
-    await addInsuranceProvider({
-      name: form.name.trim(),
-      coveragePercent: Math.min(100, Math.max(0, parseInt(form.coveragePercent, 10) || 70)),
-      annualCeiling: parseNumericInput(form.annualCeiling),
-      contractNumber: form.contractNumber.trim() || undefined,
-      contactPhone: form.contactPhone.trim() || undefined,
-      notes: form.notes.trim() || undefined,
-      active: true,
+    submittingRef.current = true;
+    try {
+      triggerHaptic('success');
+      await addInsuranceProvider({
+        name: form.name.trim(),
+        coveragePercent: Math.min(100, Math.max(0, parseInt(form.coveragePercent, 10) || 70)),
+        annualCeiling: parseNumericInput(form.annualCeiling),
+        contractNumber: form.contractNumber.trim() || undefined,
+        contactPhone: form.contactPhone.trim() || undefined,
+        notes: form.notes.trim() || undefined,
+        active: true,
+      });
+      setIsAddOpen(false);
+      setForm({ name: '', coveragePercent: '70', annualCeiling: '25000000', contractNumber: '', contactPhone: '', notes: '' });
+    } finally {
+      submittingRef.current = false;
+    }
+  };
+
+  const handlePrintInsurances = () => {
+    triggerHaptic('light');
+    printOfficialClinicReport({
+      title: 'فهرست قراردادهای بیمه پایه و تکمیلی کلینیک',
+      subtitle: `تنظیم‌شده توسط ${currentUser?.name || 'کاربر کلینیک'}`,
+      dateIso: new Date().toISOString(),
+      summaryItems: [
+        { label: 'تعداد بیمه‌های طرف قرارداد', value: `${toPersianDigits(insurances.length)} شرکت` },
+        {
+          label: 'بیماران دارای بیمه ثبت‌شده',
+          value: `${toPersianDigits(patients.filter((p) => Boolean(p.insuranceId)).length)} نفر`,
+        },
+      ],
+      sections: [
+        {
+          heading: 'مشخصات شرکت‌های بیمه و سقف تعهدات',
+          columns: ['نام شرکت بیمه', 'شماره قرارداد', 'درصد پوشش', 'سقف سالانه (تومان)', 'بیماران تحت پوشش', 'تماس کارشناس'],
+          rows: insurances.map((ins) => [
+            ins.name,
+            ins.contractNumber || '—',
+            `${toPersianDigits(ins.coveragePercent)}٪`,
+            toPersianDigits(ins.annualCeiling.toLocaleString()),
+            `${toPersianDigits(patients.filter((p) => p.insuranceId === ins.id).length)} نفر`,
+            ins.contactPhone ? toPersianDigits(ins.contactPhone) : '—',
+          ]),
+          emptyText: 'بیمه طرف قراردادی ثبت نشده است.',
+        },
+      ],
+      footerNote: 'سامانه مدیریت کلینیک دندانپزشکی مینادنتال',
     });
-    setIsAddOpen(false);
-    setForm({ name: '', coveragePercent: '70', annualCeiling: '25000000', contractNumber: '', contactPhone: '', notes: '' });
   };
 
   return (
@@ -57,14 +106,38 @@ export default function Insurances() {
             تعریف درصد پوشش و سقف تعهدات شرکت‌های بیمه و محاسبه‌گر سهم بیمه و فرانشیز بیمار
           </p>
         </div>
-        <button
-          onClick={() => setIsAddOpen(true)}
-          className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg shadow-blue-600/20"
-        >
-          <Plus className="w-4 h-4" />
-          افزودن بیمه طرف قرارداد
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="insurances-print-btn"
+            onClick={handlePrintInsurances}
+            className="flex items-center gap-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 px-3.5 py-2.5 rounded-xl text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-700"
+          >
+            <Printer className="w-4 h-4" />
+            چاپ فهرست بیمه‌ها
+          </button>
+          {canEditPrices && (
+            <button
+              type="button"
+              onClick={() => setIsAddOpen(true)}
+              className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg shadow-blue-600/20"
+            >
+              <Plus className="w-4 h-4" />
+              افزودن بیمه طرف قرارداد
+            </button>
+          )}
+        </div>
       </div>
+
+      {!canEditPrices && (
+        <div
+          data-testid="insurances-rbac-readonly"
+          className="flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-amber-50 dark:bg-amber-900/25 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-bold"
+        >
+          <Lock className="w-4 h-4 shrink-0" />
+          <span>حالت مشاهده و محاسبه: افزودن یا حذف قراردادهای بیمه فقط با دسترسی مدیر کلینیک مجاز است.</span>
+        </div>
+      )}
 
       {/* Live Coverage Calculator */}
       <div className="bg-gradient-to-l from-blue-600 to-indigo-600 rounded-3xl p-5 text-white shadow-lg space-y-3">
@@ -108,6 +181,7 @@ export default function Insurances() {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {insurances.map((ins) => {
           const coveredPatients = patients.filter((p) => p.insuranceId === ins.id).length;
+          const isConfirming = confirmDeleteId === ins.id;
           return (
             <div key={ins.id} className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-100 dark:border-slate-700 shadow-sm space-y-2.5">
               <div className="flex items-start justify-between gap-2">
@@ -117,12 +191,41 @@ export default function Insurances() {
                     پوشش: <strong className="text-blue-600">{toPersianDigits(ins.coveragePercent)}٪</strong> • سقف سالانه: {toPersianDigits(ins.annualCeiling.toLocaleString())} تومان
                   </p>
                 </div>
-                <button
-                  onClick={() => deleteInsuranceProvider(ins.id)}
-                  className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-400 hover:text-red-600"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                {canEditPrices && (
+                  isConfirming ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="insurance-confirm-delete-btn"
+                        onClick={() => {
+                          triggerHaptic('warning');
+                          deleteInsuranceProvider(ins.id);
+                          setConfirmDeleteId(null);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold"
+                      >
+                        تأیید حذف
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-2 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[11px] font-bold"
+                      >
+                        انصراف
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="insurance-delete-btn"
+                      aria-label="حذف قرارداد بیمه"
+                      onClick={() => setConfirmDeleteId(ins.id)}
+                      className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-400 hover:text-red-600"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )
+                )}
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 pt-2 border-t border-slate-100 dark:border-slate-700">
                 <span>بیماران تحت پوشش: <strong>{toPersianDigits(coveredPatients)}</strong> نفر</span>
@@ -138,12 +241,12 @@ export default function Insurances() {
       </div>
 
       {/* Add Modal */}
-      {isAddOpen && (
+      {isAddOpen && canEditPrices && (
         <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-3xl shadow-2xl overflow-hidden border border-slate-100 dark:border-slate-800">
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <h3 className="font-black text-base">افزودن شرکت بیمه جدید</h3>
-              <button onClick={() => setIsAddOpen(false)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800">
+              <button type="button" onClick={() => setIsAddOpen(false)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800">
                 <X className="w-4 h-4" />
               </button>
             </div>

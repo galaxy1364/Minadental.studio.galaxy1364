@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import {
   Bell,
   Calendar,
@@ -28,6 +28,13 @@ import {
 
 type DrawerFilter = 'ALL' | 'CHEQUES' | 'INSTALLMENT' | 'APPOINTMENT' | 'CLINIC' | 'CUSTOM';
 
+const FINANCIAL_REMINDER_KINDS = new Set<LiveReminderKind>([
+  'CLEARING_CHEQUE',
+  'GUARANTEE_CHEQUE',
+  'INSTALLMENT',
+  'PERSONAL_FINANCE',
+]);
+
 export function NotificationsPopover() {
   const {
     cheques,
@@ -40,6 +47,7 @@ export function NotificationsPopover() {
     inventoryItems,
     personalFinance,
     reminderSettings,
+    canViewFinance,
     updateChequeStatus,
     payInstallmentItem,
     toggleCustomReminderDone,
@@ -47,22 +55,11 @@ export function NotificationsPopover() {
 
   const [isOpen, setIsOpen] = useState(false);
   const [filter, setFilter] = useState<DrawerFilter>('ALL');
+  const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
+  const busyIdsRef = useRef<Set<string>>(new Set());
 
-  const liveReminders = useMemo(
-    () =>
-      buildLiveReminders({
-        cheques,
-        installmentPlans,
-        appointments,
-        customReminders,
-        patients,
-        labOrders,
-        implantCases,
-        inventoryItems,
-        personalFinance,
-        settings: reminderSettings,
-      }),
-    [
+  const liveReminders = useMemo(() => {
+    const all = buildLiveReminders({
       cheques,
       installmentPlans,
       appointments,
@@ -72,14 +69,50 @@ export function NotificationsPopover() {
       implantCases,
       inventoryItems,
       personalFinance,
-      reminderSettings,
-    ]
-  );
+      settings: reminderSettings,
+    });
+    if (canViewFinance) return all;
+    return all.filter((r) => !FINANCIAL_REMINDER_KINDS.has(r.kind));
+  }, [
+    cheques,
+    installmentPlans,
+    appointments,
+    customReminders,
+    patients,
+    labOrders,
+    implantCases,
+    inventoryItems,
+    personalFinance,
+    reminderSettings,
+    canViewFinance,
+  ]);
 
   const urgentCount = useMemo(
     () => liveReminders.filter((r) => r.severity === 'URGENT').length,
     [liveReminders]
   );
+
+  const filterChips = useMemo(() => {
+    const base: Array<{ id: DrawerFilter; label: string }> = [
+      { id: 'ALL', label: 'همه' },
+    ];
+    if (canViewFinance) {
+      base.push({ id: 'CHEQUES', label: 'چک‌ها' });
+      base.push({ id: 'INSTALLMENT', label: 'اقساط' });
+    }
+    base.push(
+      { id: 'APPOINTMENT', label: 'نوبت‌ها' },
+      { id: 'CLINIC', label: 'کلینیک و انبار' },
+      { id: 'CUSTOM', label: 'سفارشی' }
+    );
+    return base;
+  }, [canViewFinance]);
+
+  useEffect(() => {
+    if (!canViewFinance && (filter === 'CHEQUES' || filter === 'INSTALLMENT')) {
+      setFilter('ALL');
+    }
+  }, [canViewFinance, filter]);
 
   const filtered = useMemo(() => {
     return liveReminders.filter((item) => {
@@ -110,15 +143,28 @@ export function NotificationsPopover() {
   }, [isOpen]);
 
   const handleQuickAction = async (rem: LiveReminderItem) => {
-    triggerHaptic('success');
-    if (rem.kind === 'CLEARING_CHEQUE') {
-      await updateChequeStatus(rem.refId, 'CLEARED');
-    } else if (rem.kind === 'GUARANTEE_CHEQUE') {
-      await updateChequeStatus(rem.refId, 'RETURNED');
-    } else if (rem.kind === 'INSTALLMENT' && rem.secondaryRefId) {
-      await payInstallmentItem(rem.refId, rem.secondaryRefId, 'CARD');
-    } else if (rem.kind === 'CUSTOM') {
-      toggleCustomReminderDone(rem.refId);
+    if (FINANCIAL_REMINDER_KINDS.has(rem.kind) && !canViewFinance) return;
+    if (busyIdsRef.current.has(rem.id)) return;
+    busyIdsRef.current.add(rem.id);
+    setBusyIds((p) => ({ ...p, [rem.id]: true }));
+    try {
+      triggerHaptic('success');
+      if (rem.kind === 'CLEARING_CHEQUE') {
+        await updateChequeStatus(rem.refId, 'CLEARED');
+      } else if (rem.kind === 'GUARANTEE_CHEQUE') {
+        await updateChequeStatus(rem.refId, 'RETURNED');
+      } else if (rem.kind === 'INSTALLMENT' && rem.secondaryRefId) {
+        await payInstallmentItem(rem.refId, rem.secondaryRefId, 'CARD');
+      } else if (rem.kind === 'CUSTOM') {
+        toggleCustomReminderDone(rem.refId);
+      }
+    } finally {
+      busyIdsRef.current.delete(rem.id);
+      setBusyIds((p) => {
+        const next = { ...p };
+        delete next[rem.id];
+        return next;
+      });
     }
   };
 
@@ -149,6 +195,7 @@ export function NotificationsPopover() {
     <>
       {/* Bell Trigger Button */}
       <button
+        type="button"
         onClick={() => {
           triggerHaptic('light');
           setIsOpen(true);
@@ -201,6 +248,7 @@ export function NotificationsPopover() {
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setIsOpen(false)}
                 className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white"
               >
@@ -210,19 +258,13 @@ export function NotificationsPopover() {
 
             {/* Filter Chips */}
             <div className="px-3 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
-              {[
-                { id: 'ALL', label: 'همه' },
-                { id: 'CHEQUES', label: 'چک‌ها' },
-                { id: 'INSTALLMENT', label: 'اقساط' },
-                { id: 'APPOINTMENT', label: 'نوبت‌ها' },
-                { id: 'CLINIC', label: 'کلینیک و انبار' },
-                { id: 'CUSTOM', label: 'سفارشی' },
-              ].map((t) => (
+              {filterChips.map((t) => (
                 <button
                   key={t.id}
+                  type="button"
                   onClick={() => {
                     triggerHaptic('light');
-                    setFilter(t.id as DrawerFilter);
+                    setFilter(t.id);
                   }}
                   className={cn(
                     'px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition-colors',
@@ -245,11 +287,14 @@ export function NotificationsPopover() {
                     همه موارد این بخش بررسی شده‌اند
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    سررسید چک‌ها و اقساط جدید خودکار اینجا ظاهر می‌شوند.
+                    {canViewFinance
+                      ? 'سررسید چک‌ها و اقساط جدید خودکار اینجا ظاهر می‌شوند.'
+                      : 'نوبت‌ها و یادآوری‌های بالینی جدید خودکار اینجا ظاهر می‌شوند.'}
                   </p>
                 </div>
               ) : (
                 filtered.map((rem) => {
+                  const isBusy = Boolean(busyIds[rem.id]);
                   const tone =
                     rem.severity === 'URGENT'
                       ? 'bg-rose-50 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300'
@@ -285,7 +330,7 @@ export function NotificationsPopover() {
                               <Clock className="w-3 h-3" />
                               {formatJalaliShort(rem.dueDate)}
                             </span>
-                            {rem.amount !== undefined && rem.amount > 0 && (
+                            {rem.amount !== undefined && rem.amount > 0 && canViewFinance && (
                               <span className="font-black text-slate-800 dark:text-slate-200 tabular-nums">
                                 {toPersianDigits(rem.amount.toLocaleString())} تومان
                               </span>
@@ -306,34 +351,42 @@ export function NotificationsPopover() {
                           </a>
                         )}
 
-                        {rem.kind === 'CLEARING_CHEQUE' && (
+                        {canViewFinance && rem.kind === 'CLEARING_CHEQUE' && (
                           <button
+                            type="button"
+                            disabled={isBusy}
                             onClick={() => handleQuickAction(rem)}
-                            className="flex-1 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold"
+                            className="flex-1 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[10px] font-bold"
                           >
-                            تأیید پاس شدن چک
+                            {isBusy ? 'در حال ثبت...' : 'تأیید پاس شدن چک'}
                           </button>
                         )}
-                        {rem.kind === 'GUARANTEE_CHEQUE' && (
+                        {canViewFinance && rem.kind === 'GUARANTEE_CHEQUE' && (
                           <button
+                            type="button"
+                            disabled={isBusy}
                             onClick={() => handleQuickAction(rem)}
-                            className="flex-1 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold"
+                            className="flex-1 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[10px] font-bold"
                           >
-                            ثبت استرداد ضمانت
+                            {isBusy ? 'در حال ثبت...' : 'ثبت استرداد ضمانت'}
                           </button>
                         )}
-                        {rem.kind === 'INSTALLMENT' && rem.secondaryRefId && (
+                        {canViewFinance && rem.kind === 'INSTALLMENT' && rem.secondaryRefId && (
                           <button
+                            type="button"
+                            disabled={isBusy}
                             onClick={() => handleQuickAction(rem)}
-                            className="flex-1 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[10px] font-bold"
+                            className="flex-1 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-[10px] font-bold"
                           >
-                            ثبت پرداخت قسط
+                            {isBusy ? 'در حال ثبت...' : 'ثبت پرداخت قسط'}
                           </button>
                         )}
                         {rem.kind === 'CUSTOM' && (
                           <button
+                            type="button"
+                            disabled={isBusy}
                             onClick={() => handleQuickAction(rem)}
-                            className="flex-1 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold"
+                            className="flex-1 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[10px] font-bold"
                           >
                             انجام شد
                           </button>
@@ -347,21 +400,43 @@ export function NotificationsPopover() {
 
             {/* Footer Links */}
             <div className="p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 grid grid-cols-2 gap-2 shrink-0">
-              <Link
-                to="/finance?tab=REMINDERS"
-                onClick={() => setIsOpen(false)}
-                className="py-2.5 px-3 rounded-xl bg-teal-600 text-white text-xs font-bold flex items-center justify-center gap-1"
-              >
-                مدیریت یادآوری‌ها
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </Link>
-              <Link
-                to="/finance?tab=CHEQUES"
-                onClick={() => setIsOpen(false)}
-                className="py-2.5 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1"
-              >
-                چک و اقساط
-              </Link>
+              {canViewFinance ? (
+                <>
+                  <Link
+                    to="/finance?tab=REMINDERS"
+                    onClick={() => setIsOpen(false)}
+                    className="py-2.5 px-3 rounded-xl bg-teal-600 text-white text-xs font-bold flex items-center justify-center gap-1"
+                  >
+                    مدیریت یادآوری‌ها
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </Link>
+                  <Link
+                    to="/finance?tab=CHEQUES"
+                    onClick={() => setIsOpen(false)}
+                    className="py-2.5 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1"
+                  >
+                    چک و اقساط
+                  </Link>
+                </>
+              ) : (
+                <>
+                  <Link
+                    to="/appointments"
+                    onClick={() => setIsOpen(false)}
+                    className="py-2.5 px-3 rounded-xl bg-teal-600 text-white text-xs font-bold flex items-center justify-center gap-1"
+                  >
+                    تقویم نوبت‌ها
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </Link>
+                  <Link
+                    to="/lab"
+                    onClick={() => setIsOpen(false)}
+                    className="py-2.5 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1"
+                  >
+                    لابراتوار و ایمپلنت
+                  </Link>
+                </>
+              )}
             </div>
           </div>
         </div>

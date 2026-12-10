@@ -16,6 +16,13 @@ export function toPersianDigits(num: string | number) {
   return num.toString().replace(/\d/g, (x) => persianNumbers[parseInt(x)]);
 }
 
+// Convert Persian/Arabic digits to English digits
+export function toEnglishDigits(input: string | number): string {
+  return String(input)
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632));
+}
+
 export function normalizePhone(phone: string): string | null {
   if (!phone) return null;
   // Convert Persian/Arabic digits to English
