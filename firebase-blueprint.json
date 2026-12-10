@@ -1,0 +1,191 @@
+{
+  "entities": {
+    "Patient": {
+      "title": "Patient",
+      "description": "Dental clinic patient record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "fileNumber": { "type": "string", "maxLength": 64 },
+        "firstName": { "type": "string", "maxLength": 100 },
+        "lastName": { "type": "string", "maxLength": 100 },
+        "mobile": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "fileNumber", "firstName", "lastName", "mobile", "createdAt"]
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "Patient appointment schedule item",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "patientId": { "type": "string", "maxLength": 128 },
+        "doctorId": { "type": "string", "maxLength": 128 },
+        "unitId": { "type": "string", "maxLength": 32 },
+        "date": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "durationMinutes": { "type": "number" },
+        "status": { "type": "string", "maxLength": 32 },
+        "type": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "doctorId", "unitId", "date", "durationMinutes", "status", "type", "createdAt"]
+    },
+    "FinanceTransaction": {
+      "title": "FinanceTransaction",
+      "description": "Clinic cash/payment or patient debt ledger entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "patientId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "type": { "type": "string", "enum": ["PAYMENT", "DEBT", "INSTALLMENT", "CHEQUE"] },
+        "method": { "type": "string", "enum": ["CASH", "CARD", "TRANSFER", "INSURANCE", "CHEQUE"] },
+        "date": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["COMPLETED", "PENDING", "OVERDUE"] }
+      },
+      "required": ["id", "patientId", "amount", "type", "method", "date", "status"]
+    },
+    "ChequeRecord": {
+      "title": "ChequeRecord",
+      "description": "Clearing or guarantee cheque tracked with Sayadi number and reminders",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "patientId": { "type": "string", "maxLength": 128 },
+        "chequeKind": { "type": "string", "enum": ["CLEARING", "GUARANTEE"] },
+        "sayadiNumber": { "type": "string", "maxLength": 32 },
+        "bankName": { "type": "string", "maxLength": 100 },
+        "issuerName": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "issueDate": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "dueDate": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["PENDING", "CLEARED", "BOUNCED", "HELD", "RETURNED", "EXECUTED"] },
+        "reminderDaysBefore": { "type": "number" },
+        "reminderEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "patientId", "chequeKind", "sayadiNumber", "bankName", "issuerName", "amount", "issueDate", "dueDate", "status", "reminderDaysBefore", "reminderEnabled", "createdAt"]
+    },
+    "InstallmentPlan": {
+      "title": "InstallmentPlan",
+      "description": "Patient installment payment schedule optionally linked to a guarantee cheque",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "patientId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "totalAmount": { "type": "number" },
+        "downPayment": { "type": "number" },
+        "remainingPrincipal": { "type": "number" },
+        "installmentCount": { "type": "number" },
+        "intervalDays": { "type": "number" },
+        "startDate": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "reminderDaysBefore": { "type": "number" },
+        "status": { "type": "string", "enum": ["ACTIVE", "COMPLETED", "DEFAULTED"] },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "patientId", "title", "totalAmount", "downPayment", "remainingPrincipal", "installmentCount", "intervalDays", "startDate", "reminderDaysBefore", "status", "createdAt"]
+    },
+    "TreatmentRecord": {
+      "title": "TreatmentRecord",
+      "description": "Performed clinical treatment used to compute doctor production share independently of patient debt",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "patientId": { "type": "string", "maxLength": 128 },
+        "doctorId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "enum": ["GENERAL", "RESTORATION", "ENDO", "IMPLANT", "PROSTHESIS", "SURGERY"] },
+        "date": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "fee": { "type": "number" },
+        "labCost": { "type": "number" },
+        "calculatedDoctorShare": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "patientId", "doctorId", "title", "category", "date", "fee", "labCost", "calculatedDoctorShare", "createdAt"]
+    },
+    "DoctorProfile": {
+      "title": "DoctorProfile",
+      "description": "Clinic doctor and manager share model configuration",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "specialty": { "type": "string", "maxLength": 120 },
+        "shareModel": { "type": "string", "enum": ["NET_AFTER_LAB_HALF", "PERCENTAGE", "FIXED_PER_PROCEDURE"] },
+        "sharePercent": { "type": "number" },
+        "deductLabCost": { "type": "boolean" }
+      },
+      "required": ["id", "name", "specialty", "shareModel", "sharePercent", "deductLabCost"]
+    },
+    "DoctorPayout": {
+      "title": "DoctorPayout",
+      "description": "Doctor share settlement payout record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "doctorId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "method": { "type": "string", "enum": ["TRANSFER", "CASH", "CHEQUE"] },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "doctorId", "amount", "date", "method", "createdAt"]
+    },
+    "CustomReminder": {
+      "title": "CustomReminder",
+      "description": "Clinic follow-up and financial alert reminder",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "dueDate": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "category": { "type": "string", "enum": ["CHEQUE", "INSTALLMENT", "DEBT", "APPOINTMENT", "FOLLOW_UP", "OTHER"] },
+        "daysBefore": { "type": "number" },
+        "priority": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+        "isDone": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "title", "dueDate", "category", "daysBefore", "priority", "isDone", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/patients/{patientId}": {
+      "schema": { "$ref": "#/entities/Patient" },
+      "description": "Clinic patients collection"
+    },
+    "/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/Appointment" },
+      "description": "Clinic appointments collection"
+    },
+    "/financeTransactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/FinanceTransaction" },
+      "description": "Clinic payments and patient debt ledger"
+    },
+    "/cheques/{chequeId}": {
+      "schema": { "$ref": "#/entities/ChequeRecord" },
+      "description": "Clearing and guarantee cheques"
+    },
+    "/installmentPlans/{planId}": {
+      "schema": { "$ref": "#/entities/InstallmentPlan" },
+      "description": "Patient installment plans"
+    },
+    "/treatmentRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/TreatmentRecord" },
+      "description": "Clinical production records for doctor share calculation"
+    },
+    "/doctors/{doctorId}": {
+      "schema": { "$ref": "#/entities/DoctorProfile" },
+      "description": "Clinic doctors and commission rules"
+    },
+    "/doctorPayouts/{payoutId}": {
+      "schema": { "$ref": "#/entities/DoctorPayout" },
+      "description": "Payouts settled to doctors"
+    },
+    "/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/CustomReminder" },
+      "description": "Custom clinic reminders"
+    }
+  }
+}

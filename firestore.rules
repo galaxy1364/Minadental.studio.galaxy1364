@@ -1,0 +1,243 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model (Mina Dental Clinic Management)
+    // ===============================================================
+    // Collections:
+    // - patients/{patientId}: patient profiles & dental chart states
+    // - appointments/{appointmentId}: scheduled clinic visits
+    // - financeTransactions/{transactionId}: clinic payments & debts
+    // - cheques/{chequeId}: clearing (CLEARING) & guarantee (GUARANTEE) cheques
+    // - installmentPlans/{planId}: patient installment schedules
+    // - treatmentRecords/{recordId}: clinical production & doctor share records
+    // - doctors/{doctorId}: doctor profiles & share formulas
+    // - doctorPayouts/{payoutId}: payouts settled to doctors
+    // - reminders/{reminderId}: custom clinic reminders
+    // - admins/{uid}, staff/{uid}: RBAC role lookup documents
+
+    // Default-deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && !id.matches('.*[/].*');
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        (request.auth.token.email == 'galaxy.mehdi1364@gmail.com' &&
+         request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isClinicStaff() {
+      return isAdmin() || (
+        isAuthenticated() &&
+        exists(/databases/$(database)/documents/staff/$(request.auth.uid))
+      );
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isNonNegativeNumber(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+
+    function isValidPatient(data) {
+      return data.keys().hasAll(['id', 'firstName', 'lastName', 'mobile', 'fileNumber']) &&
+        isValidString(data.id, 1, 128) &&
+        isValidString(data.firstName, 1, 100) &&
+        isValidString(data.lastName, 1, 100) &&
+        isValidString(data.mobile, 4, 30) &&
+        isValidString(data.fileNumber, 1, 50);
+    }
+
+    function isValidAppointment(data) {
+      return data.keys().hasAll(['id', 'doctorId', 'unitId', 'date', 'status']) &&
+        isValidString(data.id, 1, 128) &&
+        isValidString(data.doctorId, 1, 128) &&
+        isValidString(data.unitId, 1, 50) &&
+        isValidString(data.date, 8, 64) &&
+        isValidString(data.status, 1, 40);
+    }
+
+    function isValidFinanceTransaction(data) {
+      return data.keys().hasAll(['id', 'patientId', 'amount', 'type', 'method', 'date', 'status']) &&
+        isValidString(data.id, 1, 128) &&
+        isValidString(data.patientId, 1, 128) &&
+        isNonNegativeNumber(data.amount) &&
+        data.type in ['PAYMENT', 'DEBT', 'INSTALLMENT', 'CHEQUE'] &&
+        data.method in ['CASH', 'CARD', 'TRANSFER', 'INSURANCE', 'CHEQUE'] &&
+        data.status in ['COMPLETED', 'PENDING', 'OVERDUE'] &&
+        isValidString(data.date, 8, 64);
+    }
+
+    function isValidCheque(data) {
+      return data.keys().hasAll([
+          'id', 'patientId', 'chequeKind', 'sayadiNumber', 'bankName',
+          'issuerName', 'amount', 'dueDate', 'status', 'reminderDaysBefore', 'reminderEnabled'
+        ]) &&
+        isValidString(data.id, 1, 128) &&
+        isValidString(data.patientId, 1, 128) &&
+        data.chequeKind in ['CLEARING', 'GUARANTEE'] &&
+        isValidString(data.sayadiNumber, 1, 40) &&
+        isValidString(data.bankName, 1, 80) &&
+        isValidString(data.issuerName, 1, 120) &&
+        isNonNegativeNumber(data.amount) &&
+        isValidString(data.dueDate, 8, 64) &&
+        data.status in ['PENDING', 'CLEARED', 'BOUNCED', 'HELD', 'RETURNED', 'EXECUTED'] &&
+        isNonNegativeNumber(data.reminderDaysBefore) &&
+        data.reminderEnabled is bool;
+    }
+
+    function isValidInstallmentPlan(data) {
+      return data.keys().hasAll([
+          'id', 'patientId', 'title', 'totalAmount', 'downPayment',
+          'remainingPrincipal', 'installmentCount', 'items', 'status'
+        ]) &&
+        isValidString(data.id, 1, 128) &&
+        isValidString(data.patientId, 1, 128) &&
+        isValidString(data.title, 1, 160) &&
+        isNonNegativeNumber(data.totalAmount) &&
+        isNonNegativeNumber(data.downPayment) &&
+        isNonNegativeNumber(data.remainingPrincipal) &&
+        data.installmentCount is int && data.installmentCount >= 1 && data.installmentCount <= 120 &&
+        data.items is list && data.items.size() <= 120 &&
+        data.status in ['ACTIVE', 'COMPLETED', 'DEFAULTED'];
+    }
+
+    function isValidTreatmentRecord(data) {
+      return data.keys().hasAll([
+          'id', 'patientId', 'doctorId', 'title', 'date', 'fee', 'labCost', 'calculatedDoctorShare'
+        ]) &&
+        isValidString(data.id, 1, 128) &&
+        isValidString(data.patientId, 1, 128) &&
+        isValidString(data.doctorId, 1, 128) &&
+        isValidString(data.title, 1, 160) &&
+        isValidString(data.date, 8, 64) &&
+        isNonNegativeNumber(data.fee) &&
+        isNonNegativeNumber(data.labCost) &&
+        isNonNegativeNumber(data.calculatedDoctorShare);
+    }
+
+    function isValidDoctor(data) {
+      return data.keys().hasAll(['id', 'name', 'specialty', 'shareModel', 'sharePercent', 'deductLabCost']) &&
+        isValidString(data.id, 1, 128) &&
+        isValidString(data.name, 1, 120) &&
+        isValidString(data.specialty, 1, 120) &&
+        data.shareModel in ['NET_AFTER_LAB_HALF', 'PERCENTAGE', 'FIXED_PER_PROCEDURE'] &&
+        isNonNegativeNumber(data.sharePercent) && data.sharePercent <= 100 &&
+        data.deductLabCost is bool;
+    }
+
+    function isValidDoctorPayout(data) {
+      return data.keys().hasAll(['id', 'doctorId', 'amount', 'date', 'method']) &&
+        isValidString(data.id, 1, 128) &&
+        isValidString(data.doctorId, 1, 128) &&
+        isNonNegativeNumber(data.amount) &&
+        isValidString(data.date, 8, 64) &&
+        data.method in ['TRANSFER', 'CASH', 'CHEQUE'];
+    }
+
+    function isValidReminder(data) {
+      return data.keys().hasAll(['id', 'title', 'dueDate', 'category', 'daysBefore', 'priority', 'isDone']) &&
+        isValidString(data.id, 1, 128) &&
+        isValidString(data.title, 1, 160) &&
+        isValidString(data.dueDate, 8, 64) &&
+        data.category in ['CHEQUE', 'INSTALLMENT', 'DEBT', 'APPOINTMENT', 'FOLLOW_UP', 'OTHER'] &&
+        isNonNegativeNumber(data.daysBefore) &&
+        data.priority in ['HIGH', 'MEDIUM', 'LOW'] &&
+        data.isDone is bool;
+    }
+
+    // ===============================================================
+    // Role Lookup & Connectivity Check
+    // ===============================================================
+    match /test/connection {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    match /admins/{uid} {
+      allow read: if isAuthenticated() && (request.auth.uid == uid || isAdmin());
+      allow write: if isAdmin();
+    }
+
+    match /staff/{uid} {
+      allow read: if isAuthenticated() && (request.auth.uid == uid || isAdmin());
+      allow write: if isAdmin();
+    }
+
+    // ===============================================================
+    // Clinic Core Collections
+    // ===============================================================
+    match /patients/{patientId} {
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidId(patientId) && isValidPatient(request.resource.data);
+      allow delete: if isAdmin() && isValidId(patientId);
+    }
+
+    match /appointments/{appointmentId} {
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidId(appointmentId) && isValidAppointment(request.resource.data);
+      allow delete: if isClinicStaff() && isValidId(appointmentId);
+    }
+
+    match /financeTransactions/{transactionId} {
+      allow read: if isClinicStaff();
+      allow create: if isClinicStaff() && isValidId(transactionId) && isValidFinanceTransaction(request.resource.data);
+      allow update, delete: if isAdmin() && isValidId(transactionId) &&
+        (request.method == 'delete' || isValidFinanceTransaction(request.resource.data));
+    }
+
+    match /cheques/{chequeId} {
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidId(chequeId) && isValidCheque(request.resource.data);
+      allow delete: if isAdmin() && isValidId(chequeId);
+    }
+
+    match /installmentPlans/{planId} {
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidId(planId) && isValidInstallmentPlan(request.resource.data);
+      allow delete: if isAdmin() && isValidId(planId);
+    }
+
+    match /treatmentRecords/{recordId} {
+      allow read: if isClinicStaff();
+      allow create: if isClinicStaff() && isValidId(recordId) && isValidTreatmentRecord(request.resource.data);
+      allow update, delete: if isAdmin() && isValidId(recordId) &&
+        (request.method == 'delete' || isValidTreatmentRecord(request.resource.data));
+    }
+
+    match /doctors/{doctorId} {
+      allow read: if isClinicStaff();
+      allow create, update: if isAdmin() && isValidId(doctorId) && isValidDoctor(request.resource.data);
+      allow delete: if isAdmin() && isValidId(doctorId);
+    }
+
+    match /doctorPayouts/{payoutId} {
+      allow read: if isClinicStaff();
+      allow create, update: if isAdmin() && isValidId(payoutId) && isValidDoctorPayout(request.resource.data);
+      allow delete: if isAdmin() && isValidId(payoutId);
+    }
+
+    match /reminders/{reminderId} {
+      allow read: if isClinicStaff();
+      allow create, update: if isClinicStaff() && isValidId(reminderId) && isValidReminder(request.resource.data);
+      allow delete: if isClinicStaff() && isValidId(reminderId);
+    }
+  }
+}

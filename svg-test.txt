@@ -1,0 +1,1 @@
+I will write SVG code directly inside DentalChart.tsx.

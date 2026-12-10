@@ -1,0 +1,6 @@
+{
+  "name": "مینادنت",
+  "description": "سامانه مدیریت پیشرفته کلینیک دندانپزشکی",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

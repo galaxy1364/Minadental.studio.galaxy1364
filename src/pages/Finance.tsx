@@ -1,0 +1,643 @@
+import React, { useMemo, useState, useEffect } from 'react';
+import {
+  Plus,
+  ArrowUpRight,
+  ArrowDownRight,
+  Search,
+  CreditCard,
+  Banknote,
+  Calendar as CalendarIcon,
+  Wallet,
+  BarChart3,
+  X,
+  FileCheck2,
+  CalendarClock,
+  Stethoscope,
+  BellRing,
+  Users,
+  ShieldCheck,
+} from 'lucide-react';
+import { useAppStore } from '../store';
+import { cn, toPersianDigits, triggerHaptic } from '../utils';
+import { Link, useSearchParams } from 'react-router-dom';
+import { FinancialDashboard } from '../components/FinancialDashboard';
+import { ChequesManager } from '../components/finance/ChequesManager';
+import { InstallmentsManager } from '../components/finance/InstallmentsManager';
+import { DoctorShareManager } from '../components/finance/DoctorShareManager';
+import { RemindersManager } from '../components/finance/RemindersManager';
+import { PaymentModal } from '../components/PaymentModal';
+import {
+  buildLiveReminders,
+  formatJalaliShort,
+  getPatientFinancialSummary,
+} from '../utils/financeEngine';
+import { isSameDay } from 'date-fns-jalali';
+
+type FinanceTab = 'OVERVIEW' | 'CHEQUES' | 'INSTALLMENTS' | 'DOCTOR_SHARE' | 'REMINDERS' | 'DASHBOARD';
+type OverviewSubFilter = 'DEBTORS' | 'ALL' | 'PAYMENT' | 'DEBT';
+
+export default function Finance() {
+  const {
+    patients,
+    financeTransactions,
+    treatmentRecords,
+    cheques,
+    installmentPlans,
+    appointments,
+    customReminders,
+    reminderSettings,
+    doctorPayouts,
+  } = useAppStore();
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = (searchParams.get('tab') as FinanceTab) || 'OVERVIEW';
+
+  const [activeTab, setActiveTab] = useState<FinanceTab>(initialTab);
+  const [overviewFilter, setOverviewFilter] = useState<OverviewSubFilter>('DEBTORS');
+  const [search, setSearch] = useState('');
+  const [isSearchExpanded, setIsSearchExpanded] = useState(false);
+  const [isKpiModalOpen, setIsKpiModalOpen] = useState(false);
+  const [paymentModalPatientId, setPaymentModalPatientId] = useState<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    const paramTab = searchParams.get('tab') as FinanceTab | null;
+    if (
+      paramTab &&
+      ['OVERVIEW', 'CHEQUES', 'INSTALLMENTS', 'DOCTOR_SHARE', 'REMINDERS', 'DASHBOARD'].includes(paramTab)
+    ) {
+      setActiveTab(paramTab);
+    }
+  }, [searchParams]);
+
+  const handleTabChange = (tab: FinanceTab) => {
+    triggerHaptic('light');
+    setActiveTab(tab);
+    setSearchParams({ tab }, { replace: true });
+  };
+
+  const liveReminders = useMemo(
+    () =>
+      buildLiveReminders({
+        cheques,
+        installmentPlans,
+        appointments,
+        customReminders,
+        patients,
+        settings: reminderSettings,
+      }),
+    [cheques, installmentPlans, appointments, customReminders, patients, reminderSettings]
+  );
+
+  const urgentReminderCount = useMemo(
+    () => liveReminders.filter((r) => r.severity === 'URGENT' || r.severity === 'WARNING').length,
+    [liveReminders]
+  );
+
+  const activeChequesCount = useMemo(
+    () =>
+      cheques.filter(
+        (c) =>
+          (c.chequeKind === 'CLEARING' && (c.status === 'PENDING' || c.status === 'BOUNCED')) ||
+          (c.chequeKind === 'GUARANTEE' && c.status === 'HELD')
+      ).length,
+    [cheques]
+  );
+
+  const activeInstallmentsCount = useMemo(
+    () => installmentPlans.filter((p) => p.status === 'ACTIVE').length,
+    [installmentPlans]
+  );
+
+  // Real KPI summary
+  const kpi = useMemo(() => {
+    const today = new Date();
+    const todayIncome = financeTransactions
+      .filter((t) => t.type === 'PAYMENT' && t.status === 'COMPLETED' && isSameDay(new Date(t.date), today))
+      .reduce((sum, t) => sum + t.amount, 0);
+
+    const totalPatientDebt = patients.reduce((sum, p) => {
+      const s = getPatientFinancialSummary(p.id, treatmentRecords, financeTransactions, cheques, installmentPlans);
+      return sum + s.remainingDebt;
+    }, 0);
+
+    const pendingClearingAmount = cheques
+      .filter((c) => c.chequeKind === 'CLEARING' && c.status === 'PENDING')
+      .reduce((sum, c) => sum + c.amount, 0);
+
+    const heldGuaranteeAmount = cheques
+      .filter((c) => c.chequeKind === 'GUARANTEE' && c.status === 'HELD')
+      .reduce((sum, c) => sum + c.amount, 0);
+
+    const totalDoctorEarned = treatmentRecords.reduce((sum, r) => sum + r.calculatedDoctorShare, 0);
+    const totalDoctorPaid = doctorPayouts.reduce((sum, p) => sum + p.amount, 0);
+    const doctorPayable = Math.max(0, totalDoctorEarned - totalDoctorPaid);
+
+    const totalCollected = financeTransactions
+      .filter((t) => t.type === 'PAYMENT' && t.status === 'COMPLETED')
+      .reduce((sum, t) => sum + t.amount, 0);
+
+    return {
+      todayIncome,
+      totalPatientDebt,
+      pendingClearingAmount,
+      heldGuaranteeAmount,
+      doctorPayable,
+      totalCollected,
+    };
+  }, [financeTransactions, patients, treatmentRecords, cheques, installmentPlans, doctorPayouts]);
+
+  // Patient debt rows
+  const patientSummaries = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return patients
+      .map((p) => ({
+        patient: p,
+        summary: getPatientFinancialSummary(p.id, treatmentRecords, financeTransactions, cheques, installmentPlans),
+      }))
+      .filter(({ patient }) => {
+        if (!q) return true;
+        return (
+          `${patient.firstName} ${patient.lastName}`.toLowerCase().includes(q) ||
+          patient.fileNumber.includes(q) ||
+          patient.mobile.includes(q)
+        );
+      })
+      .sort((a, b) => b.summary.remainingDebt - a.summary.remainingDebt);
+  }, [patients, treatmentRecords, financeTransactions, cheques, installmentPlans, search]);
+
+  // Filtered ledger transactions
+  const filteredTransactions = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return [...financeTransactions]
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+      .filter((t) => {
+        if (overviewFilter === 'PAYMENT' && t.type !== 'PAYMENT') return false;
+        if (overviewFilter === 'DEBT' && t.type !== 'DEBT') return false;
+        if (!q) return true;
+        const p = patients.find((x) => x.id === t.patientId);
+        const name = p ? `${p.firstName} ${p.lastName}`.toLowerCase() : '';
+        return name.includes(q) || (t.description || '').toLowerCase().includes(q);
+      });
+  }, [financeTransactions, overviewFilter, search, patients]);
+
+  const methodLabel = (method: string) => {
+    switch (method) {
+      case 'CARD':
+        return 'کارت‌خوان';
+      case 'CASH':
+        return 'نقدی';
+      case 'TRANSFER':
+        return 'کارت‌به‌کارت';
+      case 'CHEQUE':
+        return 'چک پاس‌شده';
+      case 'INSURANCE':
+        return 'بیمه';
+      default:
+        return method;
+    }
+  };
+
+  return (
+    <div className="pt-2 px-2 sm:px-4 max-w-7xl mx-auto h-full flex flex-col gap-2 relative">
+      {/* Header Row */}
+      <div className="flex items-center justify-between gap-1.5 shrink-0">
+        {!isSearchExpanded ? (
+          <>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white shrink-0 mr-1">
+                مالی و حسابداری
+              </h2>
+              <button
+                onClick={() => {
+                  triggerHaptic('light');
+                  setIsSearchExpanded(true);
+                }}
+                className="p-1.5 text-slate-500 hover:text-teal-600 transition-colors bg-white dark:bg-slate-800 rounded-xl border border-slate-200/70 dark:border-slate-700"
+                title="جستجو"
+              >
+                <Search className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => {
+                  triggerHaptic('light');
+                  setIsKpiModalOpen(true);
+                }}
+                className="p-1.5 text-slate-500 hover:text-teal-600 transition-colors bg-white dark:bg-slate-800 rounded-xl border border-slate-200/70 dark:border-slate-700"
+                title="خلاصه آمار مالی"
+              >
+                <BarChart3 className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <Link
+                to="/personal-finance"
+                onClick={() => triggerHaptic('light')}
+                className="flex items-center justify-center bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 px-2.5 py-1.5 rounded-xl font-bold transition-colors text-[11px] shrink-0 gap-1"
+              >
+                <Wallet className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">مالی شخصی</span>
+              </Link>
+              <button
+                onClick={() => {
+                  triggerHaptic('light');
+                  setPaymentModalPatientId(null);
+                }}
+                className="flex items-center justify-center bg-teal-600 hover:bg-teal-700 text-white px-2.5 py-1.5 rounded-xl font-bold transition-all shadow-sm text-xs shrink-0 gap-1"
+              >
+                <Plus className="w-4 h-4" />
+                <span>ثبت دریافت / چک</span>
+              </button>
+            </div>
+          </>
+        ) : (
+          <div className="flex items-center w-full gap-2">
+            <div className="relative flex-1">
+              <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <input
+                autoFocus
+                type="text"
+                placeholder="جستجوی بیمار، چک، صیادی، قسط یا درمان..."
+                className="w-full pl-3 pr-9 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-base focus:ring-2 focus:ring-teal-500"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <button
+              onClick={() => {
+                setSearch('');
+                setIsSearchExpanded(false);
+              }}
+              className="p-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-500 hover:text-rose-500"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Main Module Navigation Chips */}
+      <div className="flex gap-1.5 bg-white dark:bg-slate-800 p-1.5 rounded-2xl border border-slate-200/70 dark:border-slate-700/70 w-full overflow-x-auto no-scrollbar shrink-0">
+        {[
+          { id: 'OVERVIEW', label: 'تراکنش و بدهکاران', icon: Users, badge: 0 },
+          { id: 'CHEQUES', label: 'چک‌ها', icon: FileCheck2, badge: activeChequesCount },
+          { id: 'INSTALLMENTS', label: 'اقساط', icon: CalendarClock, badge: activeInstallmentsCount },
+          { id: 'DOCTOR_SHARE', label: 'سهم پزشکان', icon: Stethoscope, badge: 0 },
+          { id: 'REMINDERS', label: 'یادآوری‌ها', icon: BellRing, badge: urgentReminderCount, urgent: true },
+          { id: 'DASHBOARD', label: 'تحلیل مالی', icon: BarChart3, badge: 0 },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              onClick={() => handleTabChange(tab.id as FinanceTab)}
+              className={cn(
+                'px-3 py-2 rounded-xl text-[11px] font-bold transition-all whitespace-nowrap flex items-center justify-center gap-1.5 shrink-0',
+                isActive
+                  ? 'bg-teal-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-700/50'
+              )}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{tab.label}</span>
+              {tab.badge > 0 && (
+                <span
+                  className={cn(
+                    'px-1.5 py-0.2 rounded-full text-[10px] font-black tabular-nums',
+                    isActive
+                      ? 'bg-white/20 text-white'
+                      : tab.urgent
+                        ? 'bg-rose-500 text-white'
+                        : 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+                  )}
+                >
+                  {toPersianDigits(tab.badge)}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Tab Content */}
+      <div className="flex-1 overflow-y-auto min-h-0">
+        {activeTab === 'CHEQUES' && <ChequesManager searchQuery={search} />}
+        {activeTab === 'INSTALLMENTS' && <InstallmentsManager searchQuery={search} />}
+        {activeTab === 'DOCTOR_SHARE' && <DoctorShareManager searchQuery={search} />}
+        {activeTab === 'REMINDERS' && <RemindersManager searchQuery={search} />}
+        {activeTab === 'DASHBOARD' && <FinancialDashboard />}
+
+        {activeTab === 'OVERVIEW' && (
+          <div className="space-y-3 pb-24">
+            {/* Compact KPI Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              <div className="bg-white dark:bg-slate-800 p-3 rounded-2xl border border-slate-100 dark:border-slate-700/60 shadow-sm">
+                <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">دریافتی کل صندوق</p>
+                <p className="text-sm sm:text-base font-black text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">
+                  {toPersianDigits(kpi.totalCollected.toLocaleString())}{' '}
+                  <span className="text-[10px] font-normal">تومان</span>
+                </p>
+              </div>
+              <div className="bg-white dark:bg-slate-800 p-3 rounded-2xl border border-slate-100 dark:border-slate-700/60 shadow-sm">
+                <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">بدهی مانده بیماران</p>
+                <p className="text-sm sm:text-base font-black text-rose-600 dark:text-rose-400 mt-0.5 tabular-nums">
+                  {toPersianDigits(kpi.totalPatientDebt.toLocaleString())}{' '}
+                  <span className="text-[10px] font-normal">تومان</span>
+                </p>
+              </div>
+              <button
+                onClick={() => handleTabChange('CHEQUES')}
+                className="text-right bg-white dark:bg-slate-800 p-3 rounded-2xl border border-slate-100 dark:border-slate-700/60 shadow-sm hover:border-amber-300 transition-colors"
+              >
+                <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">چک پاس‌شونده در جریان</p>
+                <p className="text-sm sm:text-base font-black text-amber-600 dark:text-amber-400 mt-0.5 tabular-nums">
+                  {toPersianDigits(kpi.pendingClearingAmount.toLocaleString())}{' '}
+                  <span className="text-[10px] font-normal">تومان</span>
+                </p>
+              </button>
+              <button
+                onClick={() => handleTabChange('DOCTOR_SHARE')}
+                className="text-right bg-white dark:bg-slate-800 p-3 rounded-2xl border border-slate-100 dark:border-slate-700/60 shadow-sm hover:border-indigo-300 transition-colors"
+              >
+                <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">مانده سهم پزشکان (از کارکرد)</p>
+                <p className="text-sm sm:text-base font-black text-indigo-600 dark:text-indigo-400 mt-0.5 tabular-nums">
+                  {toPersianDigits(kpi.doctorPayable.toLocaleString())}{' '}
+                  <span className="text-[10px] font-normal">تومان</span>
+                </p>
+              </button>
+            </div>
+
+            {/* Sub-filter Chips */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {[
+                { id: 'DEBTORS', label: 'وضعیت حساب بیماران' },
+                { id: 'ALL', label: 'همه تراکنش‌ها' },
+                { id: 'PAYMENT', label: 'دریافتی‌ها (سبز)' },
+                { id: 'DEBT', label: 'بدهی‌های ثبت‌شده (قرمز)' },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setOverviewFilter(f.id as OverviewSubFilter);
+                  }}
+                  className={cn(
+                    'px-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap transition-colors',
+                    overviewFilter === f.id
+                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                  )}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            {/* View 1: Patient Financial Ledger / Debtors */}
+            {overviewFilter === 'DEBTORS' ? (
+              <div className="space-y-2">
+                {patientSummaries.map(({ patient, summary }) => (
+                  <div
+                    key={patient.id}
+                    className="bg-white dark:bg-slate-800 rounded-2xl p-3.5 border border-slate-100 dark:border-slate-700/60 shadow-sm space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <Link
+                          to={`/patients/${patient.id}`}
+                          className="font-black text-sm text-slate-900 dark:text-white hover:text-teal-600 transition-colors"
+                        >
+                          {patient.firstName} {patient.lastName}
+                        </Link>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          پرونده {toPersianDigits(patient.fileNumber)} • {toPersianDigits(patient.mobile)}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setPaymentModalPatientId(patient.id);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold shrink-0"
+                      >
+                        + ثبت پرداخت / چک
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 dark:bg-slate-900/50 p-2.5 rounded-xl">
+                      <div>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">کل کارکرد</p>
+                        <p className="text-xs font-black text-slate-800 dark:text-slate-200 tabular-nums mt-0.5">
+                          {toPersianDigits(summary.totalBilled.toLocaleString())}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">پرداخت‌شده</p>
+                        <p className="text-xs font-black text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
+                          {toPersianDigits(summary.totalPaid.toLocaleString())}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">مانده بدهی</p>
+                        <p
+                          className={cn(
+                            'text-xs font-black tabular-nums mt-0.5',
+                            summary.remainingDebt > 0
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          )}
+                        >
+                          {summary.remainingDebt > 0
+                            ? toPersianDigits(summary.remainingDebt.toLocaleString())
+                            : 'تسویه'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {(summary.pendingClearingCheques > 0 ||
+                      summary.heldGuaranteeCheques > 0 ||
+                      summary.activeInstallmentsRemaining > 0) && (
+                      <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
+                        {summary.pendingClearingCheques > 0 && (
+                          <span className="px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 flex items-center gap-1 tabular-nums">
+                            <FileCheck2 className="w-3 h-3" />
+                            چک پاس‌شونده: {toPersianDigits(summary.pendingClearingCheques.toLocaleString())}
+                          </span>
+                        )}
+                        {summary.heldGuaranteeCheques > 0 && (
+                          <span className="px-2 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-900/20 text-indigo-700 dark:text-indigo-300 flex items-center gap-1 tabular-nums">
+                            <ShieldCheck className="w-3 h-3" />
+                            چک ضمانت: {toPersianDigits(summary.heldGuaranteeCheques.toLocaleString())}
+                          </span>
+                        )}
+                        {summary.activeInstallmentsRemaining > 0 && (
+                          <span className="px-2 py-1 rounded-lg bg-teal-50 dark:bg-teal-900/20 text-teal-700 dark:text-teal-300 flex items-center gap-1 tabular-nums">
+                            <CalendarClock className="w-3 h-3" />
+                            مانده اقساط: {toPersianDigits(summary.activeInstallmentsRemaining.toLocaleString())}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              /* View 2: Real Ledger Transactions */
+              <div className="space-y-1.5">
+                {filteredTransactions.length === 0 ? (
+                  <div className="bg-white dark:bg-slate-800 rounded-2xl p-8 text-center text-xs text-slate-500">
+                    تراکنشی یافت نشد.
+                  </div>
+                ) : (
+                  filteredTransactions.map((t) => {
+                    const patient = patients.find((p) => p.id === t.patientId);
+                    const isPayment = t.type === 'PAYMENT';
+
+                    return (
+                      <div
+                        key={t.id}
+                        className="flex flex-row gap-2.5 p-3 rounded-2xl bg-white dark:bg-slate-800 shadow-sm border border-slate-100 dark:border-slate-700/60 items-center justify-between"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={cn(
+                              'w-9 h-9 rounded-xl flex items-center justify-center shrink-0',
+                              isPayment
+                                ? 'bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400'
+                                : 'bg-rose-50 dark:bg-rose-900/20 text-rose-600 dark:text-rose-400'
+                            )}
+                          >
+                            {isPayment ? (
+                              <ArrowDownRight className="w-4 h-4" />
+                            ) : (
+                              <ArrowUpRight className="w-4 h-4" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-bold text-xs text-slate-900 dark:text-white truncate">
+                              {patient ? `${patient.firstName} ${patient.lastName}` : 'بیمار'}
+                            </p>
+                            {t.description && (
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                {t.description}
+                              </p>
+                            )}
+                            <div className="flex items-center gap-2 text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              <span className="flex items-center gap-0.5">
+                                <CalendarIcon className="w-3 h-3" />
+                                {formatJalaliShort(t.date)}
+                              </span>
+                              <span className="flex items-center gap-0.5 bg-slate-50 dark:bg-slate-900 px-1.5 py-0.5 rounded-md border border-slate-100 dark:border-slate-700">
+                                {t.method === 'CARD' ? (
+                                  <CreditCard className="w-2.5 h-2.5" />
+                                ) : (
+                                  <Banknote className="w-2.5 h-2.5" />
+                                )}
+                                {methodLabel(t.method)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <p
+                            className={cn(
+                              'font-black text-xs sm:text-sm flex items-center gap-1 tabular-nums',
+                              isPayment
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            )}
+                          >
+                            <span dir="ltr">{toPersianDigits(t.amount.toLocaleString())}</span>
+                            <span className="text-[10px] opacity-75">تومان</span>
+                          </p>
+                          <span
+                            className={cn(
+                              'px-2 py-0.5 text-[10px] font-bold rounded-lg',
+                              t.status === 'COMPLETED'
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                                : 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
+                            )}
+                          >
+                            {t.status === 'COMPLETED' ? 'تسویه‌شده' : 'بدهکار'}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Real KPI Summary Modal */}
+      {isKpiModalOpen && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm"
+          onClick={() => setIsKpiModalOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-full max-w-sm overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between p-4 border-b border-slate-100 dark:border-slate-800">
+              <h3 className="font-black text-slate-900 dark:text-white text-sm">خلاصه وضعیت مالی کلینیک</h3>
+              <button
+                onClick={() => setIsKpiModalOpen(false)}
+                className="p-1.5 text-slate-500 bg-slate-100 dark:bg-slate-800 rounded-xl"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 grid grid-cols-2 gap-2.5">
+              <div className="bg-emerald-50/60 dark:bg-emerald-900/20 p-3 rounded-2xl">
+                <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">دریافتی امروز</p>
+                <p className="text-sm font-black text-emerald-700 dark:text-emerald-300 mt-1 tabular-nums">
+                  {toPersianDigits(kpi.todayIncome.toLocaleString())} تومان
+                </p>
+              </div>
+              <div className="bg-rose-50/60 dark:bg-rose-900/20 p-3 rounded-2xl">
+                <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">مانده بدهی بیماران</p>
+                <p className="text-sm font-black text-rose-700 dark:text-rose-300 mt-1 tabular-nums">
+                  {toPersianDigits(kpi.totalPatientDebt.toLocaleString())} تومان
+                </p>
+              </div>
+              <div className="bg-amber-50/60 dark:bg-amber-900/20 p-3 rounded-2xl">
+                <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">چک پاس‌شونده در جریان</p>
+                <p className="text-sm font-black text-amber-700 dark:text-amber-300 mt-1 tabular-nums">
+                  {toPersianDigits(kpi.pendingClearingAmount.toLocaleString())} تومان
+                </p>
+              </div>
+              <div className="bg-indigo-50/60 dark:bg-indigo-900/20 p-3 rounded-2xl">
+                <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">چک ضمانت (امانت)</p>
+                <p className="text-sm font-black text-indigo-700 dark:text-indigo-300 mt-1 tabular-nums">
+                  {toPersianDigits(kpi.heldGuaranteeAmount.toLocaleString())} تومان
+                </p>
+              </div>
+              <div className="col-span-2 bg-teal-50/70 dark:bg-teal-900/20 p-3 rounded-2xl flex items-center justify-between">
+                <div>
+                  <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">مانده سهم قابل پرداخت پزشکان</p>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">محاسبه‌شده بر اساس کارکرد واقعی (مستقل از بدهی)</p>
+                </div>
+                <p className="text-sm font-black text-teal-700 dark:text-teal-300 tabular-nums">
+                  {toPersianDigits(kpi.doctorPayable.toLocaleString())} تومان
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Global Payment / Cheque Modal */}
+      {paymentModalPatientId !== undefined && (
+        <PaymentModal
+          patientId={paymentModalPatientId || undefined}
+          onClose={() => setPaymentModalPatientId(undefined)}
+        />
+      )}
+    </div>
+  );
+}
