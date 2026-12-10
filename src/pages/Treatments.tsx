@@ -1,9 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Stethoscope, User, Search, ChevronLeft, Plus, Check, Pill, FileText, Beaker, Banknote, ShieldAlert, AlertTriangle, Info, Hash } from 'lucide-react';
+import { Stethoscope, User, Search, ChevronLeft, Plus, Check, Pill, FileText, Beaker, Banknote, ShieldAlert, AlertTriangle, Info, Hash, Mic, Sparkles, Clock } from 'lucide-react';
 import { useAppStore } from '../store';
 import { DentalChart } from '../components/DentalChart';
+import { PalmerToothBadge } from '../components/PalmerToothBadge';
 import { cn, toPersianDigits, triggerHaptic, getPatientMedicalFlags } from '../utils';
+import { isSameDay, format } from 'date-fns-jalali';
 
 import { calculateDoctorShare, getShareModelLabel, parseNumericInput } from '../utils/financeEngine';
 
@@ -18,8 +20,10 @@ const WIZARD_STEPS = [
 
 export default function Treatments() {
   const {
+    currentUser,
     patients,
     doctors,
+    appointments,
     services,
     treatmentRecords,
     canEditPrices,
@@ -41,10 +45,23 @@ export default function Treatments() {
   const [selectedFastServiceId, setSelectedFastServiceId] = useState<string | null>(null);
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isListeningVoiceNote, setIsListeningVoiceNote] = useState(false);
   const [submissionIdempotencyKey, setSubmissionIdempotencyKey] = useState<string>('');
   const [lastTrackingCode, setLastTrackingCode] = useState<string>('');
   const [validationError, setValidationError] = useState<{ doctor?: string; permission?: string; submit?: string }>({});
   const submitLockRef = useRef(false);
+
+  const loggedInDoctor = React.useMemo(() => {
+    if (!currentUser) return null;
+    const emailLower = (currentUser.email || '').toLowerCase();
+    return (
+      doctors.find((d) => emailLower && d.email && d.email.toLowerCase() === emailLower) ||
+      doctors.find((d) => d.name === currentUser.name) ||
+      doctors.find((d) => d.id === currentUser.id) ||
+      (currentUser.role === 'DOCTOR' ? doctors.find((d) => d.id === 'doc-mina') || doctors[0] : null) ||
+      null
+    );
+  }, [currentUser, doctors]);
 
   useEffect(() => {
     const pid = searchParams.get('patientId');
@@ -59,11 +76,34 @@ export default function Treatments() {
     price: '',
     labCost: '',
     discount: '',
+    notes: '',
     addToLab: false,
     addToImplant: false,
     addToFinance: true,
     doctorId: '',
   });
+
+  // Auto-select logged-in doctor ONLY when role is DOCTOR (preserves explicit selection requirement for MANAGER)
+  useEffect(() => {
+    if (currentUser?.role === 'DOCTOR' && loggedInDoctor && !treatmentForm.doctorId) {
+      setTreatmentForm((prev) => ({ ...prev, doctorId: loggedInDoctor.id }));
+    }
+  }, [currentUser?.role, loggedInDoctor, treatmentForm.doctorId]);
+
+  const todayChairsideQueue = React.useMemo(() => {
+    const today = new Date();
+    return appointments
+      .filter((a) => {
+        const d = new Date(a.date);
+        if (Number.isNaN(d.getTime()) || !isSameDay(d, today)) return false;
+        if (currentUser?.role === 'DOCTOR' && loggedInDoctor) {
+          return a.doctorId === loggedInDoctor.id || a.status === 'IN_UNIT' || a.status === 'ARRIVED';
+        }
+        return a.status !== 'CANCELLED' && a.status !== 'NO_SHOW';
+      })
+      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+      .slice(0, 6);
+  }, [appointments, currentUser?.role, loggedInDoctor]);
 
   const filteredPatients = search 
     ? patients.filter(p => p.firstName.includes(search) || p.lastName.includes(search) || p.fileNumber.includes(search))
@@ -113,10 +153,11 @@ export default function Treatments() {
       price: '',
       labCost: '',
       discount: '',
+      notes: '',
       addToLab: false,
       addToImplant: false,
       addToFinance: true,
-      doctorId: '',
+      doctorId: currentUser?.role === 'DOCTOR' && loggedInDoctor ? loggedInDoctor.id : '',
     });
   };
 
@@ -271,6 +312,7 @@ export default function Treatments() {
           fee: parsedFee,
           labCost: parsedLabCost,
           discount: parsedDiscount,
+          notes: treatmentForm.notes.trim() || undefined,
           idempotencyKey: idemKey,
         },
         treatmentForm.addToFinance
@@ -319,18 +361,107 @@ export default function Treatments() {
     }
   };
 
+  const startVoiceClinicalNote = () => {
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) return;
+    triggerHaptic('light');
+    const recognition = new SpeechRecognition();
+    recognition.lang = 'fa-IR';
+    recognition.continuous = false;
+    setIsListeningVoiceNote(true);
+    recognition.onresult = (event: any) => {
+      const text = event.results?.[0]?.[0]?.transcript || '';
+      if (text) {
+        setTreatmentForm((p) => ({ ...p, notes: p.notes ? `${p.notes} ${text}` : text }));
+      }
+      setIsListeningVoiceNote(false);
+    };
+    recognition.onerror = () => setIsListeningVoiceNote(false);
+    recognition.onend = () => setIsListeningVoiceNote(false);
+    recognition.start();
+  };
+
   return (
-    <div className="pb-20 pt-2 px-2 max-w-7xl mx-auto h-full flex flex-col gap-3">
-      
+    <div
+      data-layout-mode="full-viewport-calm"
+      className="min-h-full pb-4 pt-2 px-2 max-w-7xl mx-auto flex flex-col gap-3"
+    >
+      {/* Mobile Doctor Self-Platform Chairside Workspace */}
+      {currentUser?.role === 'DOCTOR' && (
+        <div
+          data-testid="doctor-mobile-workspace"
+          className="rounded-2xl bg-gradient-to-l from-teal-600/10 via-sky-500/5 to-transparent border border-teal-200/80 dark:border-teal-800/60 p-3 space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-teal-600 text-white flex items-center justify-center shrink-0">
+                <Sparkles className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-xs font-black text-slate-900 dark:text-white">
+                  میز کار همراه پزشک · {loggedInDoctor?.name || currentUser.name}
+                </p>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                  انتخاب خودکار پزشک فعال · دسترسی فوری موبایل به بیماران امروز و چارت L-شکل پالمر
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setIsChairsideFastMode(true);
+                if (!selectedFastServiceId && services[0]) setSelectedFastServiceId(services[0].id);
+              }}
+              className="px-2.5 py-1.5 rounded-xl bg-teal-600 text-white text-[11px] font-bold whitespace-nowrap"
+            >
+              حالت سریع کنار یونیت
+            </button>
+          </div>
+          {todayChairsideQueue.length > 0 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {todayChairsideQueue.map((appt) => {
+                const pt = appt.patientId ? patients.find((x) => x.id === appt.patientId) : undefined;
+                if (!pt) return null;
+                const isActivePt = selectedPatientId === pt.id;
+                return (
+                  <button
+                    key={appt.id}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setSelectedPatientId(pt.id);
+                      setStep('CHART');
+                    }}
+                    className={cn(
+                      'px-2.5 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap border flex items-center gap-1.5 shrink-0',
+                      isActivePt
+                        ? 'bg-teal-600 text-white border-teal-600'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                    )}
+                  >
+                    <Clock className="w-3 h-3 opacity-70" />
+                    <span>{pt.firstName} {pt.lastName}</span>
+                    <span className="font-mono text-[10px] opacity-80">
+                      {toPersianDigits(format(new Date(appt.date), 'HH:mm'))}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Wizard Header */}
-      <div className="flex items-center justify-between mb-2">
+      <div className="flex items-center justify-between mb-1">
         <div className="flex items-center gap-2">
           <div className="w-8 h-8 rounded-xl bg-teal-50 dark:bg-teal-900/30 text-teal-600 flex items-center justify-center">
             <Stethoscope className="w-4 h-4" />
           </div>
           <div>
             <h1 className="font-black text-slate-900 dark:text-white text-sm">ثبت درمان</h1>
-            <p className="text-[10px] text-slate-500 font-medium">مراحل فوق هوشمند درمان</p>
+            <p className="text-[10px] text-slate-500 font-medium">ثبت بالینی با چارت L-شکل پالمر</p>
           </div>
         </div>
         {step !== 'PATIENT' && step !== 'CONFIRMATION' && (
@@ -460,9 +591,37 @@ export default function Treatments() {
           )}
           
           {!search && (
-            <div className="flex flex-col items-center justify-center py-10 opacity-50">
-              <User className="w-12 h-12 text-slate-300 mb-2" />
-              <p className="text-xs font-medium text-slate-500">برای شروع درمان، بیمار را جستجو کنید</p>
+            <div className="space-y-2">
+              {todayChairsideQueue.length > 0 && (
+                <div className="bg-white dark:bg-slate-800 rounded-2xl p-3 border border-slate-100 dark:border-slate-700 space-y-2">
+                  <p className="text-[11px] font-black text-slate-700 dark:text-slate-200">بیماران نوبت امروز (انتخاب یک‌لمسی):</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {todayChairsideQueue.map((appt) => {
+                      const pt = appt.patientId ? patients.find((x) => x.id === appt.patientId) : undefined;
+                      if (!pt) return null;
+                      return (
+                        <button
+                          key={appt.id}
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setSelectedPatientId(pt.id);
+                            setStep('CHART');
+                          }}
+                          className="px-3 py-2 rounded-xl bg-teal-50 dark:bg-teal-900/30 text-teal-800 dark:text-teal-200 text-xs font-bold border border-teal-200/70 dark:border-teal-800 flex items-center gap-1.5"
+                        >
+                          <span>{pt.firstName} {pt.lastName}</span>
+                          <span className="font-mono text-[10px] opacity-75">({toPersianDigits(pt.fileNumber)})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              <div className="flex flex-col items-center justify-center py-6 opacity-60">
+                <User className="w-10 h-10 text-slate-300 mb-2" />
+                <p className="text-xs font-medium text-slate-500">یا نام یا شماره پرونده بیمار را جستجو کنید</p>
+              </div>
             </div>
           )}
         </div>
@@ -570,8 +729,9 @@ export default function Treatments() {
           <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm ring-1 ring-slate-900/5 mb-3">
             <div className="flex items-center justify-between gap-2 mb-3">
               <div>
-                <h3 className="text-sm font-black text-slate-900 dark:text-white mb-0.5">
-                  دندان <span className="text-teal-600 font-mono mx-1" dir="ltr">{selectedTooth.quadrant}{toPersianDigits(selectedTooth.number)}</span>
+                <h3 className="text-sm font-black text-slate-900 dark:text-white mb-0.5 flex items-center gap-2">
+                  <span>دندان انتخاب‌شده:</span>
+                  <PalmerToothBadge toothCode={`${selectedTooth.quadrant}${selectedTooth.number}`} showDescription size="md" />
                 </h3>
                 <p className="text-[10px] text-slate-500">نوع درمان و سطوح درگیر را انتخاب کنید</p>
               </div>
@@ -583,8 +743,9 @@ export default function Treatments() {
               className="mb-4 p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/70"
             >
               <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[11px] font-black text-slate-800 dark:text-slate-200">
-                  سابقه بالینی ثبت‌شده روی دندان <span dir="ltr" className="font-mono">{selectedTooth.quadrant}{selectedTooth.number}</span>
+                <span className="text-[11px] font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <span>سابقه بالینی ثبت‌شده روی دندان</span>
+                  <PalmerToothBadge toothCode={`${selectedTooth.quadrant}${selectedTooth.number}`} />
                 </span>
                 <span className="text-[10px] font-bold text-teal-600 dark:text-teal-400 tabular-nums">
                   {toPersianDigits(selectedToothHistory.length)} مورد
@@ -738,7 +899,7 @@ export default function Treatments() {
               {selectedTooth && (
                 <div className="flex justify-between items-center">
                   <span className="text-[11px] text-slate-500">دندان:</span>
-                  <span className="text-xs font-bold font-mono text-slate-900 dark:text-white" dir="ltr">{selectedTooth.quadrant}{selectedTooth.number}</span>
+                  <PalmerToothBadge toothCode={`${selectedTooth.quadrant}${selectedTooth.number}`} showDescription />
                 </div>
               )}
               <div className="flex justify-between items-center">
@@ -769,12 +930,28 @@ export default function Treatments() {
               )}
 
               <div>
-                <label
-                  htmlFor="treatment-doctor-select"
-                  className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  پزشک معالج <span className="text-rose-500">*</span>
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label
+                    htmlFor="treatment-doctor-select"
+                    className="block text-[11px] font-bold text-slate-700 dark:text-slate-300"
+                  >
+                    پزشک معالج <span className="text-rose-500">*</span>
+                  </label>
+                  {loggedInDoctor && treatmentForm.doctorId !== loggedInDoctor.id && (
+                    <button
+                      type="button"
+                      data-testid="quick-self-doctor-btn"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setTreatmentForm((p) => ({ ...p, doctorId: loggedInDoctor.id }));
+                        setValidationError((v) => ({ ...v, doctor: undefined }));
+                      }}
+                      className="text-[10px] font-black text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-900/30 px-2 py-0.5 rounded-lg border border-teal-200 dark:border-teal-800"
+                    >
+                      انتخاب سریع من ({loggedInDoctor.name})
+                    </button>
+                  )}
+                </div>
                 <select
                   id="treatment-doctor-select"
                   aria-invalid={Boolean(validationError.doctor)}
@@ -877,6 +1054,34 @@ export default function Treatments() {
                   </p>
                 </div>
               )}
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    شرح بالینی / یادداشت پزشک
+                  </label>
+                  <button
+                    type="button"
+                    onClick={startVoiceClinicalNote}
+                    className={cn(
+                      'px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1',
+                      isListeningVoiceNote
+                        ? 'bg-rose-100 text-rose-700 animate-pulse'
+                        : 'bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300'
+                    )}
+                  >
+                    <Mic className="w-3 h-3" />
+                    {isListeningVoiceNote ? 'در حال شنیدن...' : 'تکمیل صوتی'}
+                  </button>
+                </div>
+                <textarea
+                  rows={2}
+                  value={treatmentForm.notes}
+                  onChange={(e) => setTreatmentForm((p) => ({ ...p, notes: e.target.value }))}
+                  placeholder="مثال: بی‌حسی لیدوکائین، پالپ‌کتومی ۳ کانال، پانسمان موقت و ارجاع برای روکش..."
+                  className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs"
+                />
+              </div>
 
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-2">اقدامات هوشمند متصل</label>
@@ -1007,7 +1212,11 @@ export default function Treatments() {
                 </div>
                 <div className="flex justify-between items-center text-xs">
                   <span className="text-slate-500">دندان:</span>
-                  <span className="font-bold text-slate-900 dark:text-white" dir="ltr">{selectedTooth?.quadrant}{selectedTooth?.number}</span>
+                  {selectedTooth ? (
+                    <PalmerToothBadge toothCode={`${selectedTooth.quadrant}${selectedTooth.number}`} showDescription />
+                  ) : (
+                    <span>—</span>
+                  )}
                 </div>
                 <div className="flex justify-between items-center text-xs">
                   <span className="text-slate-500">پزشک معالج:</span>

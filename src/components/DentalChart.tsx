@@ -224,7 +224,16 @@ export function DentalChart({
     const toothCode = `${quadrant}${number}`;
     const state = getToothState(quadrant, number);
     const historyCount = toothTreatmentCounts[toothCode] || 0;
-    
+
+    const palmerCornerClass =
+      quadrant === 'UR'
+        ? 'border-r-2 border-b-2 border-teal-500/60 dark:border-teal-400/60 rounded-br-[3px]'
+        : quadrant === 'UL'
+          ? 'border-l-2 border-b-2 border-teal-500/60 dark:border-teal-400/60 rounded-bl-[3px]'
+          : quadrant === 'LR'
+            ? 'border-r-2 border-t-2 border-teal-500/60 dark:border-teal-400/60 rounded-tr-[3px]'
+            : 'border-l-2 border-t-2 border-teal-500/60 dark:border-teal-400/60 rounded-tl-[3px]';
+
     return (
       <button
         key={`${quadrant}-${number}`}
@@ -237,52 +246,124 @@ export function DentalChart({
           onToothClick?.(quadrant, number);
         }}
         className={cn(
-          "w-12 h-[120px] flex flex-col items-center justify-between group transition-all shrink-0 relative",
-          isSelected ? "scale-110 z-10" : "hover:scale-105 hover:z-10"
+          'w-12 h-[122px] flex flex-col items-center justify-between group transition-all shrink-0 relative',
+          isSelected ? 'scale-110 z-10' : 'hover:scale-105 hover:z-10'
         )}
       >
-        <div className={cn(
-          "relative w-full h-[95px] rounded-2xl flex items-center justify-center transition-all p-1",
-          isSelected 
-            ? "bg-teal-50 dark:bg-teal-900/30 shadow-[0_0_0_2px_rgba(13,148,136,1)]" 
-            : historyCount > 0
-              ? "bg-teal-50/40 dark:bg-teal-950/30 ring-1 ring-teal-500/30"
-              : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
-        )}>
+        <div
+          className={cn(
+            'relative w-full h-[94px] rounded-2xl flex items-center justify-center transition-all p-1',
+            isSelected
+              ? 'bg-teal-50 dark:bg-teal-900/30 shadow-[0_0_0_2px_rgba(13,148,136,1)]'
+              : historyCount > 0
+                ? 'bg-teal-50/40 dark:bg-teal-950/30 ring-1 ring-teal-500/30'
+                : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+          )}
+        >
           {renderToothSVG(quadrant, number, historyCount > 0)}
         </div>
-        <span className={cn(
-          "text-xs font-bold mt-2 font-mono",
-          isSelected ? "text-teal-600" : "text-slate-500 dark:text-slate-400"
-        )}>
+        <span
+          className={cn(
+            'text-xs font-bold mt-1.5 font-mono px-1.5 py-0.5 leading-none',
+            palmerCornerClass,
+            isSelected ? 'text-teal-700 dark:text-teal-300 border-teal-600' : 'text-slate-600 dark:text-slate-300'
+          )}
+        >
           {typeof number === 'number' ? toPersianDigits(number) : number}
         </span>
       </button>
     );
   };
 
+  const renderMobilePalmerQuadrant = (
+    quadrant: 'UR' | 'UL' | 'LR' | 'LL',
+    items: (string | number)[],
+    bracketClass: string,
+    titleFa: string
+  ) => (
+    <div
+      data-palmer-quadrant={quadrant}
+      className={cn('p-2 bg-slate-50/80 dark:bg-slate-900/60 border-slate-300 dark:border-slate-600', bracketClass)}
+    >
+      <div className="flex items-center justify-between mb-1.5" dir="rtl">
+        <span className="text-[10px] font-black text-slate-600 dark:text-slate-300">{titleFa}</span>
+        <span className="text-[9px] font-mono font-bold text-slate-400" dir="ltr">{quadrant}</span>
+      </div>
+      <div className="grid grid-cols-4 gap-1" dir="ltr">
+        {items.map((num) => {
+          const isSelected = selectedTooth?.quadrant === quadrant && selectedTooth?.number === num;
+          const toothCode = `${quadrant}${num}`;
+          const st = getToothState(quadrant, num)?.status || 'HEALTHY';
+          const hasHist = (toothTreatmentCounts[toothCode] || 0) > 0;
+          const btnBracket =
+            quadrant === 'UR'
+              ? 'border-r-2 border-b-2'
+              : quadrant === 'UL'
+                ? 'border-l-2 border-b-2'
+                : quadrant === 'LR'
+                  ? 'border-r-2 border-t-2'
+                  : 'border-l-2 border-t-2';
+          return (
+            <button
+              key={`mob-${quadrant}-${num}`}
+              type="button"
+              data-testid={`mobile-palmer-btn-${quadrant}-${num}`}
+              onClick={() => {
+                triggerHaptic('light');
+                onToothClick?.(quadrant, num);
+              }}
+              className={cn(
+                'min-h-[40px] rounded-xl font-mono font-black text-xs flex flex-col items-center justify-center transition-all border',
+                btnBracket,
+                isSelected
+                  ? 'bg-teal-600 text-white border-teal-700 shadow-sm'
+                  : st === 'DECAYED'
+                    ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-300'
+                    : st === 'IMPLANT'
+                      ? 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-300'
+                      : hasHist
+                        ? 'bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 border-teal-300'
+                        : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-teal-500'
+              )}
+            >
+              <span>{typeof num === 'number' ? toPersianDigits(num) : num}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+
   return (
-    <div className="bg-white dark:bg-[#1e293b] p-6 rounded-3xl shadow-sm ring-1 ring-slate-900/5 dark:ring-slate-100/10" dir="ltr">
-      
+    <div className="bg-white dark:bg-[#1e293b] p-4 sm:p-6 rounded-3xl shadow-sm ring-1 ring-slate-900/5 dark:ring-slate-100/10 space-y-4" dir="ltr">
       {/* Chart Header & Toggle */}
-      <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
-        <h3 className="font-bold text-slate-900 dark:text-white" dir="rtl">چارت تعاملی دندان (استاندارد جهانی پالمر)</h3>
+      <div className="flex flex-wrap justify-between items-center gap-3">
+        <div dir="rtl">
+          <h3 className="font-black text-slate-900 dark:text-white text-sm sm:text-base">
+            چارت تعاملی دندان (سیستم استاندارد پالمر L-شکل)
+          </h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            خط افقی و عمودی مرکزی مطابق نمای مستقیم بیمار: بالا راست (┘)، بالا چپ (└)، پایین راست (┐)، پایین چپ (┌)
+          </p>
+        </div>
         <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
           <button
+            type="button"
             onClick={() => { triggerHaptic('light'); setChartType('PERMANENT'); }}
             className={cn(
-              "px-4 py-1.5 text-xs font-bold rounded-lg transition-all",
-              chartType === 'PERMANENT' ? "bg-white dark:bg-slate-700 shadow-sm text-teal-600" : "text-slate-500 hover:text-slate-700"
+              'px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all',
+              chartType === 'PERMANENT' ? 'bg-white dark:bg-slate-700 shadow-sm text-teal-600' : 'text-slate-500 hover:text-slate-700'
             )}
             dir="rtl"
           >
             دائمی (Permanent)
           </button>
           <button
+            type="button"
             onClick={() => { triggerHaptic('light'); setChartType('PRIMARY'); }}
             className={cn(
-              "px-4 py-1.5 text-xs font-bold rounded-lg transition-all",
-              chartType === 'PRIMARY' ? "bg-white dark:bg-slate-700 shadow-sm text-teal-600" : "text-slate-500 hover:text-slate-700"
+              'px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all',
+              chartType === 'PRIMARY' ? 'bg-white dark:bg-slate-700 shadow-sm text-teal-600' : 'text-slate-500 hover:text-slate-700'
             )}
             dir="rtl"
           >
@@ -295,7 +376,7 @@ export function DentalChart({
       <div
         data-testid="dental-chart-summary"
         dir="rtl"
-        className="mb-8 px-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-3 text-xs"
+        className="px-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-3 text-xs"
       >
         <span className="font-black text-slate-700 dark:text-slate-200">خلاصه وضعیت دندان‌ها:</span>
         <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-300 font-bold tabular-nums">
@@ -313,42 +394,67 @@ export function DentalChart({
         </div>
       </div>
 
-      <div className="overflow-x-auto pb-6 no-scrollbar">
-        <div className="min-w-[850px] flex flex-col items-center gap-14">
-          
+      {/* Mobile / Chairside 1-Tap L-Cross Palmer Quick Grid */}
+      <div
+        data-testid="dental-chart-mobile-palmer"
+        className="rounded-2xl border-2 border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-200 dark:bg-slate-700 grid grid-cols-2 gap-[2px]"
+      >
+        {renderMobilePalmerQuadrant('UR', quadrants.UR, 'border-b border-r', 'بالا راست')}
+        {renderMobilePalmerQuadrant('UL', quadrants.UL, 'border-b border-l', 'بالا چپ')}
+        {renderMobilePalmerQuadrant('LR', quadrants.LR, 'border-t border-r', 'پایین راست')}
+        {renderMobilePalmerQuadrant('LL', quadrants.LL, 'border-t border-l', 'پایین چپ')}
+      </div>
+
+      {/* Full Anatomical Odontogram with Central Palmer Cross */}
+      <div className="overflow-x-auto pb-4 no-scrollbar">
+        <div
+          data-testid="dental-chart-palmer-cross"
+          className="min-w-[850px] flex flex-col items-center relative"
+        >
+          {/* Central Vertical Palmer Axis */}
+          <div
+            aria-hidden="true"
+            className="absolute left-1/2 top-0 bottom-0 w-[3px] -translate-x-1/2 bg-teal-600/35 dark:bg-teal-400/35 rounded-full pointer-events-none"
+          />
+
           {/* Upper Jaw */}
-          <div className="flex justify-center gap-2 border-b-2 border-dashed border-slate-200 dark:border-slate-700 pb-10 relative w-full px-8">
-            <div className="absolute left-1/2 top-0 bottom-0 w-0.5 bg-slate-200 dark:bg-slate-700 -translate-x-1/2"></div>
-            <div className="absolute top-1/2 -translate-y-1/2 left-4 text-[10px] uppercase tracking-widest font-bold text-slate-400">Right (UR)</div>
-            <div className="absolute top-1/2 -translate-y-1/2 right-4 text-[10px] uppercase tracking-widest font-bold text-slate-400">Left (UL)</div>
-            
-            <div className="flex gap-1.5 pr-6">
+          <div className="flex justify-center gap-4 border-b-[3px] border-teal-600/35 dark:border-teal-400/35 pb-8 relative w-full px-8">
+            <div className="absolute top-2 left-4 text-[10px] uppercase tracking-widest font-bold text-slate-400">
+              Right · UR (┘)
+            </div>
+            <div className="absolute top-2 right-4 text-[10px] uppercase tracking-widest font-bold text-slate-400">
+              Left · UL (└)
+            </div>
+
+            <div className="flex gap-1.5 pr-4">
               {quadrants.UR.map(num => renderTooth('UR', num))}
             </div>
-            <div className="flex gap-1.5 pl-6">
+            <div className="flex gap-1.5 pl-4">
               {quadrants.UL.map(num => renderTooth('UL', num))}
             </div>
           </div>
 
           {/* Lower Jaw */}
-          <div className="flex justify-center gap-2 pt-6 relative w-full px-8">
-            <div className="absolute left-1/2 top-0 bottom-0 w-0.5 bg-slate-200 dark:bg-slate-700 -translate-x-1/2"></div>
-            <div className="absolute top-1/2 -translate-y-1/2 left-4 text-[10px] uppercase tracking-widest font-bold text-slate-400">Right (LR)</div>
-            <div className="absolute top-1/2 -translate-y-1/2 right-4 text-[10px] uppercase tracking-widest font-bold text-slate-400">Left (LL)</div>
-            
-            <div className="flex gap-1.5 pr-6">
+          <div className="flex justify-center gap-4 pt-8 relative w-full px-8">
+            <div className="absolute bottom-2 left-4 text-[10px] uppercase tracking-widest font-bold text-slate-400">
+              Right · LR (┐)
+            </div>
+            <div className="absolute bottom-2 right-4 text-[10px] uppercase tracking-widest font-bold text-slate-400">
+              Left · LL (┌)
+            </div>
+
+            <div className="flex gap-1.5 pr-4">
               {quadrants.LR.map(num => renderTooth('LR', num))}
             </div>
-            <div className="flex gap-1.5 pl-6">
+            <div className="flex gap-1.5 pl-4">
               {quadrants.LL.map(num => renderTooth('LL', num))}
             </div>
           </div>
-
         </div>
       </div>
-      
+
       {/* Legend */}
-      <div className="mt-8 flex flex-wrap gap-4 items-center justify-center text-xs font-medium text-slate-500 border-t border-slate-100 dark:border-slate-800 pt-6">
+      <div className="flex flex-wrap gap-4 items-center justify-center text-xs font-medium text-slate-500 border-t border-slate-100 dark:border-slate-800 pt-4">
         <div className="flex items-center gap-2" dir="rtl">
           <span className="w-3 h-3 rounded-full bg-[#f8fafc] border border-[#cbd5e1]"></span>
           <span>سطوح سالم</span>

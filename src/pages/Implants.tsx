@@ -20,8 +20,9 @@ import {
 } from 'lucide-react';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
 import { formatJalaliShort } from '../utils/financeEngine';
-import { printOfficialClinicReport } from '../utils/exportPrint';
+import { formatPalmerUnicode, printOfficialClinicReport } from '../utils/exportPrint';
 import { ImplantLifecycle } from '../types';
+import { PalmerToothBadge } from '../components/PalmerToothBadge';
 
 const STAGES: { id: ImplantLifecycle['stage']; label: string }[] = [
   { id: 'SURGERY', label: 'جراحی فیکسچر' },
@@ -217,7 +218,7 @@ export default function Implants() {
             return [
               imp.trackingCode || imp.id,
               p ? `${p.firstName} ${p.lastName}` : '—',
-              imp.toothNumber,
+              formatPalmerUnicode(imp.toothNumber),
               `${imp.brand}${imp.model ? ` (${imp.model})` : ''}`,
               d?.name || '—',
               stLabel,
@@ -447,12 +448,7 @@ export default function Implants() {
                         <h3 className="font-black text-base text-slate-900 dark:text-white">
                           {patient ? `${patient.firstName} ${patient.lastName}` : 'بیمار نامشخص'}
                         </h3>
-                        <span
-                          className="px-2.5 py-0.5 rounded-lg bg-sky-50 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 text-xs font-mono font-bold"
-                          dir="ltr"
-                        >
-                          {imp.toothNumber}
-                        </span>
+                        <PalmerToothBadge toothCode={imp.toothNumber} />
                         <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold">
                           {imp.brand} {imp.model ? `• ${imp.model}` : ''}
                         </span>

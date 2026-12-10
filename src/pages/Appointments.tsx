@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useAppStore } from '../store';
 import {
   Calendar as CalendarIcon,
@@ -85,6 +86,17 @@ export default function Appointments() {
   const handlePrevDay = () => setSelectedDate(subDays(selectedDate, 1));
   const handleNextDay = () => setSelectedDate(addDays(selectedDate, 1));
   const handleToday = () => setSelectedDate(new Date());
+
+  useEffect(() => {
+    if (!isCalendarExpanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsCalendarExpanded(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isCalendarExpanded]);
 
   const handleShareAppointment = async (appt: any, patient: any) => {
     triggerHaptic('light');
@@ -358,7 +370,12 @@ export default function Appointments() {
   const inUnitCount = selectedDayAllAppointments.filter((a) => a.status === 'IN_UNIT').length;
 
   return (
-    <div className="pt-2 px-2 sm:px-4 max-w-6xl mx-auto h-full flex flex-col gap-2 pb-24" dir="rtl">
+    <div
+      data-testid="appointments-full-viewport"
+      data-layout-mode="full-viewport-calm"
+      className="pt-2 px-2 sm:px-4 max-w-6xl mx-auto min-h-full flex flex-col gap-2 pb-4"
+      dir="rtl"
+    >
       {/* 1. Sky-Cyan Liquid Glass Command Header (#0284c7) */}
       <div
         data-testid="appointments-command-header"
@@ -410,7 +427,12 @@ export default function Appointments() {
               </button>
               <button
                 type="button"
-                onClick={() => setIsCalendarExpanded(!isCalendarExpanded)}
+                data-testid="appointments-calendar-toggle-btn"
+                aria-expanded={isCalendarExpanded}
+                onClick={() => {
+                  triggerHaptic('light');
+                  setIsCalendarExpanded(!isCalendarExpanded);
+                }}
                 className="px-2 py-1 text-xs font-black text-sky-900 dark:text-sky-200 hover:bg-sky-50 dark:hover:bg-gray-700 rounded-lg transition-colors flex items-center gap-1"
               >
                 {toPersianDigits(format(selectedDate, 'd MMM'))}
@@ -438,22 +460,73 @@ export default function Appointments() {
                 امروز
               </button>
 
-              {isCalendarExpanded && (
-                <div className="absolute top-full right-0 mt-2 w-72 z-50">
-                  <div className="fixed inset-0 z-40" onClick={() => setIsCalendarExpanded(false)} />
-                  <div className="relative z-50">
-                    <PersianCalendar
-                      selectedDate={selectedDate}
-                      onSelectDate={(date) => {
-                        triggerHaptic('light');
-                        setSelectedDate(date);
-                        setIsCalendarExpanded(false);
-                      }}
-                      events={calendarEvents}
-                    />
-                  </div>
-                </div>
-              )}
+              {isCalendarExpanded &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                  <div
+                    data-testid="appointments-calendar-portal"
+                    dir="rtl"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="انتخاب تاریخ از تقویم جلالی"
+                    className="fixed inset-0 z-[140] bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
+                    onClick={() => setIsCalendarExpanded(false)}
+                  >
+                    <div
+                      className="bg-white dark:bg-gray-900 w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl shadow-2xl ring-1 ring-gray-900/10 dark:ring-gray-100/10 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-3 animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-gray-100 dark:border-gray-800">
+                        <div className="flex items-center gap-2">
+                          <div className="w-8 h-8 rounded-xl bg-sky-100 dark:bg-sky-900/40 text-sky-600 dark:text-sky-300 flex items-center justify-center">
+                            <CalendarIcon className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <h2 className="text-sm font-black text-gray-900 dark:text-white">
+                              انتخاب روز از تقویم جلالی
+                            </h2>
+                            <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                              {toPersianDigits(format(selectedDate, 'EEEE d MMMM yyyy'))}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic('light');
+                              handleToday();
+                              setIsCalendarExpanded(false);
+                            }}
+                            className="px-2.5 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 text-[11px] font-black transition-colors"
+                          >
+                            برو به امروز
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="appointments-calendar-close-btn"
+                            onClick={() => setIsCalendarExpanded(false)}
+                            aria-label="بستن تقویم"
+                            className="p-2 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <PersianCalendar
+                        selectedDate={selectedDate}
+                        onSelectDate={(date) => {
+                          triggerHaptic('light');
+                          setSelectedDate(date);
+                          setIsCalendarExpanded(false);
+                        }}
+                        events={calendarEvents}
+                      />
+                    </div>
+                  </div>,
+                  document.body
+                )}
             </div>
 
             {/* 1-Click Emergency Walk-In Injection */}
@@ -812,8 +885,8 @@ export default function Appointments() {
         )}
       </div>
 
-      {/* 6. Main Scheduling Viewport (LIST / TIMELINE / WEEK / UNIT) */}
-      <div className="flex-1 overflow-auto no-scrollbar">
+      {/* 6. Main Scheduling Viewport (LIST / TIMELINE / WEEK / UNIT) — Full Viewport down to BottomDock */}
+      <div className="flex-1 min-h-0">
         {viewMode === 'LIST' ? (
           <div className="space-y-2 pb-8">
             {todayAppointments.length === 0 ? (
@@ -948,8 +1021,25 @@ export default function Appointments() {
                         </div>
                       </div>
 
-                      {/* Right Action Cluster: 1-Click Palmer Chart + 1-Click Next Stage + Status */}
+                      {/* Right Action Cluster: 1-Click Reschedule + 1-Click Palmer Chart + 1-Click Next Stage + Status */}
                       <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          data-testid={`appt-reschedule-btn-${appt.id}`}
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setModalInitialPatientId(appt.patientId || null);
+                            setModalInitialCallerPhone(appt.tempPatient?.mobile || '');
+                            setPrefilledSlot({ unitId: appt.unitId, time });
+                            setIsModalOpen(true);
+                          }}
+                          className="tactile-key inline-flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-100 hover:bg-sky-50 dark:bg-gray-700 dark:hover:bg-sky-900/40 text-slate-700 dark:text-slate-200 text-[10px] font-bold transition-colors"
+                          title="تغییر سریع ساعت یا روز نوبت با غربیلک"
+                        >
+                          <Clock className="w-3 h-3 text-sky-600" />
+                          <span className="hidden sm:inline">تغییر ساعت</span>
+                        </button>
+
                         {patient && (
                           <Link
                             to={`/treatments?patientId=${patient.id}`}
@@ -1217,7 +1307,7 @@ export default function Appointments() {
         ) : viewMode === 'WEEK' ? (
           <div
             data-testid="appointments-week-timeline"
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pb-8"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pb-12"
           >
             {weekDays.map((day) => {
               const blueCount = day.appointments.filter((a) => a.unitId === 'BLUE').length;

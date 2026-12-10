@@ -1,5 +1,6 @@
 import { toPersianDigits } from '../utils';
 import { formatJalaliShort } from './financeEngine';
+import { formatPalmerPrintHtml, formatPalmerUnicode } from './palmer';
 
 /**
  * Downloads a UTF-8 BOM CSV file that opens cleanly with Persian text in Excel.
@@ -98,10 +99,15 @@ export function printClinicDocument(params: {
   fileNumber: string;
   mobile?: string;
   dateIso?: string;
-  lines: { label: string; value: string }[];
+  lines: { label: string; value: string; toothCode?: string }[];
   footerNote?: string;
+  signatureDataUrl?: string;
 }) {
   const dateStr = formatJalaliShort(params.dateIso || new Date().toISOString());
+  const safeSignature =
+    params.signatureDataUrl && params.signatureDataUrl.startsWith('data:image/')
+      ? params.signatureDataUrl
+      : undefined;
 
   const html = `<!doctype html>
 <html lang="fa" dir="rtl">
@@ -116,6 +122,7 @@ export function printClinicDocument(params: {
     table { width: 100%; border-collapse: collapse; margin-top: 10px; }
     th, td { border-bottom: 1px solid #e2e8f0; padding: 10px 8px; text-align: right; font-size: 13px; }
     th { background: #f1f5f9; font-weight: 700; }
+    .sig-box { margin-top: 20px; padding: 12px; border: 1px dashed #cbd5e1; border-radius: 10px; text-align: center; }
     .footer { margin-top: 28px; padding-top: 12px; border-top: 1px dashed #cbd5e1; font-size: 11px; color: #64748b; display: flex; justify-content: space-between; }
   </style>
 </head>
@@ -138,11 +145,21 @@ export function printClinicDocument(params: {
     <tbody>
       ${params.lines
         .map(
-          (l) => `<tr><td>${escapeHtml(l.label)}</td><td style="font-weight:700;">${escapeHtml(l.value)}</td></tr>`
+          (l) =>
+            `<tr><td>${escapeHtml(l.label)}</td><td style="font-weight:700;">${
+              l.toothCode ? `${formatPalmerPrintHtml(l.toothCode)} ` : ''
+            }${escapeHtml(l.value)}</td></tr>`
         )
         .join('')}
     </tbody>
   </table>
+  ${
+    safeSignature
+      ? `<div class="sig-box"><div style="font-size:11px;color:#475569;margin-bottom:6px;">امضای دیجیتال بیمار / ولی قانونی</div><img src="${escapeHtml(
+          safeSignature
+        )}" alt="امضای بیمار" style="max-height:72px;margin:0 auto;" /></div>`
+      : ''
+  }
   <div class="footer">
     <span>${escapeHtml(params.footerNote || 'مهر و امضای کلینیک دندانپزشکی مینادنتال')}</span>
     <span>مینادنتال — مدیریت هوشمند مطب</span>
@@ -152,6 +169,8 @@ export function printClinicDocument(params: {
 
   printHtmlViaHiddenIframe(html);
 }
+
+export { formatPalmerUnicode };
 
 export interface OfficialReportSection {
   heading: string;

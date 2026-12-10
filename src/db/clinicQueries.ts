@@ -96,9 +96,20 @@ export async function getClinicSnapshot() {
       db.select().from(patientImages).orderBy(desc(patientImages.date)),
     ]);
 
+    const hydratedPatients = patientRows.map((p) => {
+      const meta =
+        p.profileMetadata && typeof p.profileMetadata === 'object'
+          ? (p.profileMetadata as Record<string, unknown>)
+          : {};
+      return {
+        ...meta,
+        ...p,
+      };
+    });
+
     return {
       doctors: doctorRows,
-      patients: patientRows,
+      patients: hydratedPatients,
       appointments: appointmentRows,
       treatmentRecords: treatmentRows,
       doctorPayouts: payoutRows,
@@ -139,12 +150,21 @@ export async function upsertPatient(row: typeof patients.$inferInsert) {
           notes: row.notes ?? null,
           insuranceId: row.insuranceId ?? null,
           toothStates: row.toothStates ?? null,
+          profileMetadata: row.profileMetadata ?? null,
         },
       })
       .returning();
     return saved;
   } catch (error) {
     wrapDbError('upsertPatient', error);
+  }
+}
+
+export async function deletePatientById(id: string) {
+  try {
+    await db.delete(patients).where(eq(patients.id, id));
+  } catch (error) {
+    wrapDbError('deletePatientById', error);
   }
 }
 

@@ -8,6 +8,7 @@ import {
   deleteCustomReminderById,
   deleteInsuranceProviderById,
   deleteInventoryItemById,
+  deletePatientById,
   deletePatientImageById,
   deletePersonalFinanceItemById,
   deleteServiceTariffById,
@@ -180,6 +181,31 @@ export function createApp() {
         return;
       }
 
+      const profileMetadata = {
+        secondaryPhone: typeof b.secondaryPhone === 'string' ? b.secondaryPhone : undefined,
+        address: typeof b.address === 'string' ? b.address : undefined,
+        medications: typeof b.medications === 'string' ? b.medications : undefined,
+        birthDate: typeof b.birthDate === 'string' ? b.birthDate : undefined,
+        fatherName: typeof b.fatherName === 'string' ? b.fatherName : undefined,
+        gender: typeof b.gender === 'string' ? b.gender : undefined,
+        bloodType: typeof b.bloodType === 'string' ? b.bloodType : undefined,
+        diabetic: typeof b.diabetic === 'boolean' ? b.diabetic : undefined,
+        bloodPressure: typeof b.bloodPressure === 'boolean' ? b.bloodPressure : undefined,
+        pregnantOrNursing: typeof b.pregnantOrNursing === 'boolean' ? b.pregnantOrNursing : undefined,
+        anticoagulant: typeof b.anticoagulant === 'boolean' ? b.anticoagulant : undefined,
+        cardiacProphylaxis: typeof b.cardiacProphylaxis === 'boolean' ? b.cardiacProphylaxis : undefined,
+        infectiousRisk: typeof b.infectiousRisk === 'boolean' ? b.infectiousRisk : undefined,
+        bisphosphonate: typeof b.bisphosphonate === 'boolean' ? b.bisphosphonate : undefined,
+        basicInsuranceName: typeof b.basicInsuranceName === 'string' ? b.basicInsuranceName : undefined,
+        insurancePolicyNumber: typeof b.insurancePolicyNumber === 'string' ? b.insurancePolicyNumber : undefined,
+        insuranceReferralCode: typeof b.insuranceReferralCode === 'string' ? b.insuranceReferralCode : undefined,
+        insuranceExpiryDate: typeof b.insuranceExpiryDate === 'string' ? b.insuranceExpiryDate : undefined,
+        referralSource: typeof b.referralSource === 'string' ? b.referralSource : undefined,
+        patientTags: Array.isArray(b.patientTags) ? b.patientTags : undefined,
+        treatmentPlans: Array.isArray(b.treatmentPlans) ? b.treatmentPlans : undefined,
+        consents: Array.isArray(b.consents) ? b.consents : undefined,
+      };
+
       const saved = await upsertPatient({
         id,
         fileNumber: b.fileNumber,
@@ -192,10 +218,30 @@ export function createApp() {
         notes: typeof b.notes === 'string' ? b.notes : null,
         insuranceId: typeof b.insuranceId === 'string' ? b.insuranceId : null,
         toothStates: Array.isArray(b.toothStates) ? b.toothStates : null,
+        profileMetadata,
       });
-      res.json({ patient: saved });
+      const hydrated = {
+        ...profileMetadata,
+        ...saved,
+      };
+      res.json({ patient: hydrated });
     } catch (error) {
       handleRouteError(res, 'upsertPatient', error);
+    }
+  });
+
+  app.delete('/api/clinic/patients/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      if (!(await ensurePermission(req, res, 'MANAGE_STAFF'))) return;
+      const id = String(req.params.id);
+      if (!isNonEmptyString(id, 128)) {
+        res.status(400).json({ error: 'Invalid patient id' });
+        return;
+      }
+      await deletePatientById(id);
+      res.json({ deleted: true, id });
+    } catch (error) {
+      handleRouteError(res, 'deletePatient', error);
     }
   });
 

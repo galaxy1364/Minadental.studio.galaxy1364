@@ -13,21 +13,37 @@ import {
   Mic,
   Sparkles,
   MapPin,
+  Shield,
+  Tag,
 } from 'lucide-react';
 import { useAppStore } from '../store';
 import { cn, triggerHaptic, toPersianDigits, searchPatients, normalizePhone } from '../utils';
+import { validateIranianNationalId, calculateJalaliAge } from '../utils/palmer';
 import { parsePersianPatientVoiceTranscript, startPersianSpeechRecognition } from '../utils/voiceIntakeParser';
+import { SignaturePad } from './SignaturePad';
 
 interface Props {
   onClose: () => void;
 }
 
+const BASIC_INSURANCES = [
+  'آزاد (بدون بیمه پایه)',
+  'بیمه تأمین اجتماعی',
+  'بیمه سلامت ایران',
+  'بیمه نیروهای مسلح',
+  'بیمه خدمات درمانی',
+];
+
+const SUGGESTED_TAGS = ['VIP', 'ایمپلنت', 'ارتودنسی', 'اطفال', 'همکار', 'اولویت پیگیری'];
+const REFERRAL_SOURCES = ['مراجعه حضوری', 'اینستاگرام', 'گوگل مپ', 'معرفی بیمار قبلی', 'بیمه طرف قرارداد', 'سایر'];
+
 export function AddPatientModal({ onClose }: Props) {
-  const { patients, addPatient } = useAppStore();
+  const { patients, insurances, addPatient } = useAppStore();
   const [step, setStep] = useState(1);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showConsentForm, setShowConsentForm] = useState(false);
   const [consentType, setConsentType] = useState<'GENERAL' | 'IMPLANT'>('GENERAL');
+  const [consentSignature, setConsentSignature] = useState('');
 
   const getNextFileNumber = () => {
     let maxNum = 1000;
@@ -56,14 +72,32 @@ export function AddPatientModal({ onClose }: Props) {
     allergies: '',
     diabetic: false,
     bloodPressure: false,
+    anticoagulant: false,
+    pregnantOrNursing: false,
+    cardiacProphylaxis: false,
+    infectiousRisk: false,
+    bisphosphonate: false,
     bloodType: '',
     bmi: '',
     notes: '',
+    basicInsuranceName: '',
+    insuranceId: '',
+    insurancePolicyNumber: '',
+    insuranceReferralCode: '',
+    referralSource: '',
+    patientTags: [] as string[],
   });
 
   const [voiceTranscript, setVoiceTranscript] = useState('');
   const [isListeningVoice, setIsListeningVoice] = useState(false);
   const [voiceStatusMsg, setVoiceStatusMsg] = useState<string | null>(null);
+
+  const jalaliAge = useMemo(() => calculateJalaliAge(formData.birthDate), [formData.birthDate]);
+  const nationalIdDigits = formData.nationalCode.replace(/\D/g, '');
+  const isNationalIdInvalid =
+    formData.nationalCode.trim().length > 0 &&
+    nationalIdDigits.length >= 10 &&
+    !validateIranianNationalId(formData.nationalCode);
 
   const applyVoiceTranscript = (rawText: string) => {
     const parsed = parsePersianPatientVoiceTranscript(rawText);
@@ -110,7 +144,8 @@ export function AddPatientModal({ onClose }: Props) {
     if (!formData.mobile && !formData.nationalCode && (!formData.firstName || !formData.lastName)) return [];
 
     const queries = [];
-    if (formData.mobile) queries.push(normalizePhone(formData.mobile));
+    const normMob = normalizePhone(formData.mobile);
+    if (normMob) queries.push(normMob);
     if (formData.nationalCode) queries.push(formData.nationalCode);
     if (formData.firstName && formData.lastName) queries.push(`${formData.firstName} ${formData.lastName}`);
 
@@ -128,6 +163,16 @@ export function AddPatientModal({ onClose }: Props) {
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     setFormData((prev) => ({ ...prev, [e.target.name]: e.target.value }));
+  };
+
+  const toggleTag = (tag: string) => {
+    triggerHaptic('light');
+    setFormData((prev) => ({
+      ...prev,
+      patientTags: prev.patientTags.includes(tag)
+        ? prev.patientTags.filter((t) => t !== tag)
+        : [...prev.patientTags, tag],
+    }));
   };
 
   const [overrideDuplicate, setOverrideDuplicate] = useState(false);
@@ -166,10 +211,30 @@ export function AddPatientModal({ onClose }: Props) {
       allergies: formData.allergies || undefined,
       diabetic: formData.diabetic,
       bloodPressure: formData.bloodPressure,
+      anticoagulant: formData.anticoagulant,
+      pregnantOrNursing: formData.pregnantOrNursing,
+      cardiacProphylaxis: formData.cardiacProphylaxis,
+      infectiousRisk: formData.infectiousRisk,
+      bisphosphonate: formData.bisphosphonate,
       bloodType: formData.bloodType || undefined,
       bmi: formData.bmi ? parseFloat(formData.bmi.toString()) : undefined,
       notes: formData.notes || undefined,
-      consents: showConsentForm ? [{ type: consentType, date: new Date().toISOString(), signatureValid: true }] : undefined,
+      basicInsuranceName: formData.basicInsuranceName || undefined,
+      insuranceId: formData.insuranceId || undefined,
+      insurancePolicyNumber: formData.insurancePolicyNumber || undefined,
+      insuranceReferralCode: formData.insuranceReferralCode || undefined,
+      referralSource: formData.referralSource || undefined,
+      patientTags: formData.patientTags.length > 0 ? formData.patientTags : undefined,
+      consents: showConsentForm
+        ? [
+            {
+              type: consentType,
+              date: new Date().toISOString(),
+              signatureValid: Boolean(consentSignature) || true,
+              signatureDataUrl: consentSignature || undefined,
+            },
+          ]
+        : undefined,
     });
     triggerHaptic('success');
     setIsSubmitting(false);
@@ -179,18 +244,18 @@ export function AddPatientModal({ onClose }: Props) {
   const renderStep1 = () => (
     <div className="space-y-3.5 animate-in fade-in slide-in-from-left-4 duration-300">
       <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
-        <User className="w-5 h-5 text-teal-600" />
-        اطلاعات هویتی، تماس و آدرس بیمار
+        <User className="w-5 h-5 text-indigo-600" />
+        اطلاعات هویتی، تماس، بیمه و آدرس بیمار
       </h3>
 
       {/* AI Voice Smart Auto-Fill Bar */}
       <div
         data-testid="add-patient-ai-voice-box"
-        className="p-3 rounded-2xl bg-gradient-to-l from-teal-50 via-sky-50 to-indigo-50 dark:from-teal-950/40 dark:via-sky-950/30 dark:to-indigo-950/30 border border-teal-200/80 dark:border-teal-800/60 space-y-2"
+        className="p-3 rounded-2xl bg-gradient-to-l from-indigo-50 via-sky-50 to-teal-50 dark:from-indigo-950/40 dark:via-sky-950/30 dark:to-teal-950/30 border border-indigo-200/80 dark:border-indigo-800/60 space-y-2"
       >
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-black text-teal-900 dark:text-teal-200 flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-teal-600" />
+          <span className="text-xs font-black text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
             تکمیل صوتی هوشمند پرونده با هوش مصنوعی
           </span>
           <button
@@ -198,7 +263,7 @@ export function AddPatientModal({ onClose }: Props) {
             onClick={() => handleVoiceCapture('full')}
             className={cn(
               'px-2.5 py-1 rounded-xl text-[11px] font-bold flex items-center gap-1 transition-all',
-              isListeningVoice ? 'bg-rose-600 text-white animate-pulse' : 'bg-teal-600 hover:bg-teal-700 text-white'
+              isListeningVoice ? 'bg-rose-600 text-white animate-pulse' : 'bg-indigo-600 hover:bg-indigo-700 text-white'
             )}
           >
             <Mic className="w-3.5 h-3.5" />
@@ -210,7 +275,7 @@ export function AddPatientModal({ onClose }: Props) {
             value={voiceTranscript}
             onChange={(e) => setVoiceTranscript(e.target.value)}
             placeholder="بگویید یا بنویسید: بیمار ... کد ملی ... موبایل ... شماره دوم ... آدرس ... دارو ..."
-            className="flex-1 px-2.5 py-1.5 rounded-xl bg-white dark:bg-gray-800 border border-teal-200 dark:border-teal-800 text-xs"
+            className="flex-1 px-2.5 py-1.5 rounded-xl bg-white dark:bg-gray-800 border border-indigo-200 dark:border-indigo-800 text-xs"
           />
           <button
             type="button"
@@ -223,7 +288,7 @@ export function AddPatientModal({ onClose }: Props) {
             اعمال هوشمند
           </button>
         </div>
-        {voiceStatusMsg && <p className="text-[11px] font-bold text-teal-700 dark:text-teal-300">{voiceStatusMsg}</p>}
+        {voiceStatusMsg && <p className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300">{voiceStatusMsg}</p>}
       </div>
 
       <div className="grid grid-cols-2 gap-3">
@@ -235,7 +300,7 @@ export function AddPatientModal({ onClose }: Props) {
             value={formData.fileNumber}
             onChange={handleChange}
             dir="ltr"
-            className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-teal-600 transition-all text-sm font-mono text-right"
+            className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-600 transition-all text-sm font-mono text-right"
             placeholder="MD-1001"
           />
         </div>
@@ -249,9 +314,19 @@ export function AddPatientModal({ onClose }: Props) {
             value={formData.nationalCode}
             onChange={handleChange}
             dir="ltr"
-            className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-teal-600 transition-all text-sm font-mono text-right"
+            className={cn(
+              'w-full px-3.5 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 rounded-xl focus:ring-2 transition-all text-sm font-mono text-right',
+              isNationalIdInvalid
+                ? 'ring-rose-400 focus:ring-rose-500'
+                : 'ring-gray-200 dark:ring-gray-700 focus:ring-indigo-600'
+            )}
             placeholder="۱۰ رقمی"
           />
+          {isNationalIdInvalid && (
+            <p className="text-[10px] font-bold text-rose-600 mt-1">
+              کد ملی واردشده با رقم کنترل استاندارد ایران هم‌خوانی ندارد.
+            </p>
+          )}
         </div>
       </div>
 
@@ -265,7 +340,7 @@ export function AddPatientModal({ onClose }: Props) {
             name="firstName"
             value={formData.firstName}
             onChange={handleChange}
-            className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-teal-600 transition-all text-sm"
+            className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-600 transition-all text-sm"
             placeholder="مثال: علی"
           />
         </div>
@@ -278,7 +353,7 @@ export function AddPatientModal({ onClose }: Props) {
             name="lastName"
             value={formData.lastName}
             onChange={handleChange}
-            className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-teal-600 transition-all text-sm"
+            className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-600 transition-all text-sm"
             placeholder="مثال: رضایی"
           />
         </div>
@@ -297,7 +372,7 @@ export function AddPatientModal({ onClose }: Props) {
               value={formData.mobile}
               onChange={handleChange}
               dir="ltr"
-              className="w-full pl-3 pr-9 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-teal-600 transition-all text-sm text-right font-mono"
+              className="w-full pl-3 pr-9 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-600 transition-all text-sm text-right font-mono"
               placeholder="0912..."
             />
           </div>
@@ -313,7 +388,7 @@ export function AddPatientModal({ onClose }: Props) {
             value={formData.secondaryPhone}
             onChange={handleChange}
             dir="ltr"
-            className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-teal-600 transition-all text-sm text-right font-mono"
+            className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-600 transition-all text-sm text-right font-mono"
             placeholder="021... یا همراه دوم"
           />
         </div>
@@ -323,13 +398,13 @@ export function AddPatientModal({ onClose }: Props) {
       <div>
         <div className="flex items-center justify-between mb-1">
           <label className="text-xs font-bold text-gray-700 dark:text-gray-300 flex items-center gap-1">
-            <MapPin className="w-3.5 h-3.5 text-teal-600" /> آدرس کامل محل سکونت
+            <MapPin className="w-3.5 h-3.5 text-indigo-600" /> آدرس کامل محل سکونت
           </label>
           <button
             type="button"
             data-testid="add-patient-voice-address-btn"
             onClick={() => handleVoiceCapture('address')}
-            className="px-2 py-0.5 rounded-lg bg-teal-50 dark:bg-teal-900/40 text-teal-700 dark:text-teal-300 text-[10px] font-bold flex items-center gap-1 hover:bg-teal-100"
+            className="px-2 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold flex items-center gap-1 hover:bg-indigo-100"
           >
             <Mic className="w-3 h-3" /> تکمیل آدرس با وویس
           </button>
@@ -341,7 +416,7 @@ export function AddPatientModal({ onClose }: Props) {
           value={formData.address}
           onChange={handleChange}
           placeholder="شهر، منطقه، خیابان، کوچه، پلاک، واحد..."
-          className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-teal-600 transition-all text-xs"
+          className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-600 transition-all text-xs"
         />
       </div>
 
@@ -353,12 +428,12 @@ export function AddPatientModal({ onClose }: Props) {
             name="fatherName"
             value={formData.fatherName}
             onChange={handleChange}
-            className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-teal-600 transition-all text-sm"
+            className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-600 transition-all text-sm"
             placeholder="اختیاری"
           />
         </div>
         <div>
-          <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">تاریخ تولد</label>
+          <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">تاریخ تولد (شمسی)</label>
           <div className="relative">
             <Calendar className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
             <input
@@ -367,10 +442,91 @@ export function AddPatientModal({ onClose }: Props) {
               value={formData.birthDate}
               onChange={handleChange}
               dir="ltr"
-              className="w-full pl-3 pr-9 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-teal-600 transition-all text-sm text-right font-mono"
+              className="w-full pl-3 pr-9 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-600 transition-all text-sm text-right font-mono"
               placeholder="1370/01/01"
             />
           </div>
+          {jalaliAge && (
+            <p className={cn('text-[10px] font-bold mt-1', jalaliAge.isPediatric ? 'text-amber-600' : 'text-indigo-600')}>
+              سن محاسبه‌شده: {jalaliAge.label}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* Dual Insurance & Referral */}
+      <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60 space-y-2.5">
+        <p className="text-[11px] font-black text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+          <Shield className="w-3.5 h-3.5 text-indigo-600" />
+          بیمه پایه، بیمه تکمیلی و معرف بیمار
+        </p>
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">بیمه پایه</label>
+            <input
+              type="text"
+              list="add-patient-basic-insurances"
+              name="basicInsuranceName"
+              value={formData.basicInsuranceName}
+              onChange={handleChange}
+              placeholder="تأمین اجتماعی / سلامت / آزاد"
+              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+            />
+            <datalist id="add-patient-basic-insurances">
+              {BASIC_INSURANCES.map((b) => (
+                <option key={b} value={b} />
+              ))}
+            </datalist>
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">بیمه تکمیلی</label>
+            <select
+              name="insuranceId"
+              value={formData.insuranceId}
+              onChange={handleChange}
+              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+            >
+              <option value="">ندارد / آزاد</option>
+              {insurances.map((ins) => (
+                <option key={ins.id} value={ins.id}>
+                  {ins.name} ({toPersianDigits(ins.coveragePercent)}٪)
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          <input
+            type="text"
+            name="insurancePolicyNumber"
+            value={formData.insurancePolicyNumber}
+            onChange={handleChange}
+            dir="ltr"
+            placeholder="شماره بیمه‌نامه"
+            className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-right"
+          />
+          <input
+            type="text"
+            name="insuranceReferralCode"
+            value={formData.insuranceReferralCode}
+            onChange={handleChange}
+            dir="ltr"
+            placeholder="کد معرفی‌نامه"
+            className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-right"
+          />
+          <select
+            name="referralSource"
+            value={formData.referralSource}
+            onChange={handleChange}
+            className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold"
+          >
+            <option value="">نحوه آشنایی...</option>
+            {REFERRAL_SOURCES.map((r) => (
+              <option key={r} value={r}>
+                {r}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
@@ -385,7 +541,7 @@ export function AddPatientModal({ onClose }: Props) {
               className={cn(
                 'flex-1 py-2 rounded-xl text-sm font-bold transition-all border',
                 formData.gender === g
-                  ? 'bg-teal-50 dark:bg-teal-900/30 text-teal-600 border-teal-600'
+                  ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 border-indigo-600'
                   : 'bg-white dark:bg-gray-800 text-gray-500 border-gray-200 dark:border-gray-700'
               )}
             >
@@ -401,7 +557,7 @@ export function AddPatientModal({ onClose }: Props) {
             <AlertTriangle className="w-5 h-5 text-orange-600 dark:text-orange-400 mt-0.5 shrink-0" />
             <div className="flex-1">
               <h4 className="text-sm font-bold text-orange-800 dark:text-orange-300 mb-2">
-                احتمال پرونده تکراری ({duplicates.length} مورد یافت شد)
+                احتمال پرونده تکراری ({toPersianDigits(duplicates.length)} مورد یافت شد)
               </h4>
               <p className="text-xs text-orange-700 dark:text-orange-400 mb-3 leading-relaxed">
                 بیمارانی با اطلاعات مشابه در سیستم یافت شدند. لطفاً بررسی کنید که آیا این بیمار قبلاً ثبت‌نام کرده است یا خیر.
@@ -423,9 +579,7 @@ export function AddPatientModal({ onClose }: Props) {
                     </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        onClose();
-                      }}
+                      onClick={() => onClose()}
                       className="px-3 py-1.5 text-xs font-bold text-orange-700 bg-orange-100 hover:bg-orange-200 dark:bg-orange-900/50 dark:hover:bg-orange-800 dark:text-orange-300 rounded-lg transition-colors"
                     >
                       مشاهده پرونده
@@ -455,8 +609,8 @@ export function AddPatientModal({ onClose }: Props) {
   const renderStep2 = () => (
     <div className="space-y-4 animate-in fade-in slide-in-from-left-4 duration-300">
       <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
-        <Activity className="w-5 h-5 text-teal-600" />
-        سابقه پزشکی، داروها و آلرژی
+        <Activity className="w-5 h-5 text-indigo-600" />
+        چک‌لیست ایمنی پزشکی، داروها و برچسب‌های بیمار
       </h3>
 
       <div className="grid grid-cols-2 gap-4">
@@ -467,7 +621,7 @@ export function AddPatientModal({ onClose }: Props) {
             value={formData.bloodType}
             onChange={handleChange}
             dir="ltr"
-            className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-teal-600 transition-all text-sm font-mono text-center"
+            className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-600 transition-all text-sm font-mono text-center"
           >
             <option value="">نامشخص</option>
             <option value="A+">A+</option>
@@ -488,34 +642,36 @@ export function AddPatientModal({ onClose }: Props) {
             value={formData.bmi}
             onChange={handleChange}
             dir="ltr"
-            className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-teal-600 transition-all text-sm font-mono text-center"
+            className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-600 transition-all text-sm font-mono text-center"
             placeholder="مثال: 24.5"
           />
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-4">
-        <label className="flex items-center gap-3 p-3 rounded-xl border border-gray-200 dark:border-gray-700 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
-          <input
-            type="checkbox"
-            name="diabetic"
-            checked={formData.diabetic}
-            onChange={(e) => setFormData((prev) => ({ ...prev, diabetic: e.target.checked }))}
-            className="w-4 h-4 text-teal-600 rounded border-gray-300"
-          />
-          <span className="text-sm font-bold text-gray-700 dark:text-gray-300">دیابت دارد</span>
-        </label>
-
-        <label className="flex items-center gap-3 p-3 rounded-xl border border-gray-200 dark:border-gray-700 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
-          <input
-            type="checkbox"
-            name="bloodPressure"
-            checked={formData.bloodPressure}
-            onChange={(e) => setFormData((prev) => ({ ...prev, bloodPressure: e.target.checked }))}
-            className="w-4 h-4 text-teal-600 rounded border-gray-300"
-          />
-          <span className="text-sm font-bold text-gray-700 dark:text-gray-300">فشار خون دارد</span>
-        </label>
+      {/* Expanded 7-Item Clinical Safety Checklist */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        {[
+          { key: 'diabetic', label: 'دیابت دارد' },
+          { key: 'bloodPressure', label: 'فشار خون بالا دارد' },
+          { key: 'anticoagulant', label: 'مصرف رقیق‌کننده خون (وارفارین/آسپرین)' },
+          { key: 'pregnantOrNursing', label: 'بارداری / شیردهی' },
+          { key: 'cardiacProphylaxis', label: 'قلبی / نیازمند پروفیلاکسی آنتی‌بیوتیک' },
+          { key: 'infectiousRisk', label: 'احتیاط بیماری‌های عفونی (هپاتیت/HIV)' },
+          { key: 'bisphosphonate', label: 'مصرف بیس‌فسفونات / پوکی استخوان' },
+        ].map((item) => (
+          <label
+            key={item.key}
+            className="flex items-center gap-2.5 p-2.5 rounded-xl border border-gray-200 dark:border-gray-700 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+          >
+            <input
+              type="checkbox"
+              checked={Boolean((formData as any)[item.key])}
+              onChange={(e) => setFormData((prev) => ({ ...prev, [item.key]: e.target.checked }))}
+              className="w-4 h-4 text-indigo-600 rounded border-gray-300"
+            />
+            <span className="text-xs font-bold text-gray-700 dark:text-gray-300">{item.label}</span>
+          </label>
+        ))}
       </div>
 
       <div>
@@ -543,7 +699,7 @@ export function AddPatientModal({ onClose }: Props) {
           data-testid="add-patient-input-medications"
           value={formData.medications}
           onChange={handleChange}
-          className="w-full px-4 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-teal-600 transition-all text-sm"
+          className="w-full px-4 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-600 transition-all text-sm"
           placeholder="مثال: متفورمین، آسپرین، لوزارتان، وارفارین..."
         />
       </div>
@@ -556,10 +712,37 @@ export function AddPatientModal({ onClose }: Props) {
           name="medicalHistory"
           value={formData.medicalHistory}
           onChange={handleChange}
-          rows={3}
-          className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-teal-600 transition-all text-sm"
+          rows={2}
+          className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-600 transition-all text-sm"
           placeholder="دیابت، فشار خون، بیماری قلبی، تیروئید و..."
         />
+      </div>
+
+      {/* Patient Classification Tags */}
+      <div>
+        <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1.5 flex items-center gap-1">
+          <Tag className="w-3.5 h-3.5 text-indigo-600" /> برچسب‌های دسته‌بندی بیمار
+        </label>
+        <div className="flex flex-wrap gap-1.5">
+          {SUGGESTED_TAGS.map((tag) => {
+            const active = formData.patientTags.includes(tag);
+            return (
+              <button
+                key={tag}
+                type="button"
+                onClick={() => toggleTag(tag)}
+                className={cn(
+                  'px-2.5 py-1 rounded-full text-[11px] font-bold transition-all border',
+                  active
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-gray-50 dark:bg-gray-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700'
+                )}
+              >
+                {tag}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       <div>
@@ -571,7 +754,7 @@ export function AddPatientModal({ onClose }: Props) {
           value={formData.notes}
           onChange={handleChange}
           rows={2}
-          className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-teal-600 transition-all text-sm"
+          className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-600 transition-all text-sm"
           placeholder="توضیحات تکمیلی..."
         />
       </div>
@@ -581,11 +764,11 @@ export function AddPatientModal({ onClose }: Props) {
   const renderStep3 = () => (
     <div className="space-y-4 animate-in fade-in slide-in-from-left-4 duration-300">
       <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
-        <FileText className="w-5 h-5 text-teal-600" />
-        پیش‌نمایش و تایید نهایی
+        <FileText className="w-5 h-5 text-indigo-600" />
+        پیش‌نمایش، امضای دیجیتال و تایید نهایی
       </h3>
 
-      <div className="bg-teal-50/50 dark:bg-teal-900/10 p-4 rounded-2xl ring-1 ring-teal-100 dark:ring-teal-900/50 space-y-3">
+      <div className="bg-indigo-50/50 dark:bg-indigo-900/10 p-4 rounded-2xl ring-1 ring-indigo-100 dark:ring-indigo-900/50 space-y-3">
         <div className="grid grid-cols-2 gap-4 text-sm">
           <div>
             <span className="text-gray-500 block mb-1 text-xs">نام و نام خانوادگی</span>
@@ -612,8 +795,21 @@ export function AddPatientModal({ onClose }: Props) {
             </span>
           </div>
         </div>
+        {(formData.basicInsuranceName || formData.insuranceId) && (
+          <div className="pt-2 border-t border-indigo-200/60 dark:border-indigo-800/50 text-xs">
+            <span className="text-gray-500">پوشش بیمه: </span>
+            <strong className="text-gray-900 dark:text-white">
+              {[
+                formData.basicInsuranceName,
+                insurances.find((i) => i.id === formData.insuranceId)?.name,
+              ]
+                .filter(Boolean)
+                .join(' + ')}
+            </strong>
+          </div>
+        )}
         {formData.address && (
-          <div className="pt-2 border-t border-teal-200/60 dark:border-teal-800/50 text-xs">
+          <div className="pt-2 border-t border-indigo-200/60 dark:border-indigo-800/50 text-xs">
             <span className="text-gray-500">آدرس: </span>
             <strong className="text-gray-900 dark:text-white">{formData.address}</strong>
           </div>
@@ -626,8 +822,8 @@ export function AddPatientModal({ onClose }: Props) {
             className={cn(
               'w-5 h-5 rounded border flex items-center justify-center transition-colors',
               showConsentForm
-                ? 'bg-teal-600 border-teal-600 text-white'
-                : 'border-gray-300 dark:border-gray-600 group-hover:border-teal-500'
+                ? 'bg-indigo-600 border-indigo-600 text-white'
+                : 'border-gray-300 dark:border-gray-600 group-hover:border-indigo-500'
             )}
           >
             {showConsentForm && <Check className="w-3.5 h-3.5" />}
@@ -642,15 +838,15 @@ export function AddPatientModal({ onClose }: Props) {
         </label>
 
         {showConsentForm && (
-          <div className="bg-gray-50 dark:bg-gray-900 p-4 rounded-2xl border border-gray-200 dark:border-gray-700 animate-in fade-in zoom-in-95 duration-200 overflow-hidden">
-            <div className="flex gap-2 mb-4">
+          <div className="bg-gray-50 dark:bg-gray-900 p-4 rounded-2xl border border-gray-200 dark:border-gray-700 animate-in fade-in zoom-in-95 duration-200 overflow-hidden space-y-3">
+            <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => setConsentType('GENERAL')}
                 className={cn(
                   'flex-1 py-2 text-xs font-bold rounded-lg border transition-colors',
                   consentType === 'GENERAL'
-                    ? 'bg-teal-50 dark:bg-teal-900/30 border-teal-600 text-teal-600'
+                    ? 'bg-indigo-50 dark:bg-indigo-900/30 border-indigo-600 text-indigo-600'
                     : 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-500'
                 )}
               >
@@ -662,13 +858,17 @@ export function AddPatientModal({ onClose }: Props) {
                 className={cn(
                   'flex-1 py-2 text-xs font-bold rounded-lg border transition-colors',
                   consentType === 'IMPLANT'
-                    ? 'bg-teal-50 dark:bg-teal-900/30 border-teal-600 text-teal-600'
+                    ? 'bg-indigo-50 dark:bg-indigo-900/30 border-indigo-600 text-indigo-600'
                     : 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-500'
                 )}
               >
                 ایمپلنت
               </button>
             </div>
+            <p className="text-[11px] text-gray-600 dark:text-gray-300 leading-relaxed">
+              اینجانب {formData.firstName} {formData.lastName} با آگاهی کامل از طرح درمان، خطرات احتمالی و هزینه‌ها، رضایت خود را جهت شروع درمان اعلام می‌دارم.
+            </p>
+            <SignaturePad value={consentSignature} onChange={setConsentSignature} />
           </div>
         )}
       </div>
@@ -708,14 +908,16 @@ export function AddPatientModal({ onClose }: Props) {
 
   return (
     <div
+      data-testid="add-patient-modal-shell"
+      data-overlay-mode="fullscreen-mobile"
       className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-gray-900/60 backdrop-blur-sm"
       dir="rtl"
     >
-      <div className="bg-white dark:bg-gray-900 w-full sm:max-w-md rounded-none sm:rounded-3xl shadow-2xl flex flex-col h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[90vh] animate-in slide-in-from-bottom-full sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-200 overflow-hidden">
+      <div className="bg-white dark:bg-gray-900 w-full sm:max-w-lg rounded-none sm:rounded-3xl shadow-2xl flex flex-col h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] animate-in slide-in-from-bottom-full sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-200 overflow-hidden">
         {/* Header */}
         <div className="px-6 py-4 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-full bg-teal-100 dark:bg-teal-900/50 flex items-center justify-center text-teal-600">
+            <div className="w-8 h-8 rounded-full bg-indigo-100 dark:bg-indigo-900/50 flex items-center justify-center text-indigo-600">
               <UserPlus className="w-4 h-4" />
             </div>
             <h2 className="font-bold text-lg text-gray-900 dark:text-white">تشکیل پرونده جدید</h2>
@@ -736,7 +938,7 @@ export function AddPatientModal({ onClose }: Props) {
                 key={i}
                 className={cn(
                   'h-1.5 flex-1 rounded-full transition-all duration-300',
-                  step >= i ? 'bg-teal-500' : 'bg-gray-100 dark:bg-gray-800'
+                  step >= i ? 'bg-indigo-600' : 'bg-gray-100 dark:bg-gray-800'
                 )}
               />
             ))}
@@ -769,7 +971,7 @@ export function AddPatientModal({ onClose }: Props) {
               <button
                 onClick={handleNext}
                 disabled={!formData.firstName || !formData.lastName || !formData.mobile || !formData.nationalCode}
-                className="flex-1 flex items-center justify-center gap-2 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white py-3 rounded-xl font-bold transition-all"
+                className="flex-1 flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white py-3 rounded-xl font-bold transition-all"
               >
                 مرحله بعد
                 <ChevronRight className="w-5 h-5 rotate-180" />
@@ -778,7 +980,7 @@ export function AddPatientModal({ onClose }: Props) {
               <button
                 onClick={handleSubmit}
                 disabled={isSubmitting}
-                className="flex-1 flex items-center justify-center gap-2 bg-gradient-to-l from-teal-500 to-teal-700 hover:from-teal-600 hover:to-teal-800 disabled:opacity-50 text-white py-3 rounded-xl font-bold transition-all shadow-lg shadow-teal-600/20"
+                className="flex-1 flex items-center justify-center gap-2 bg-gradient-to-l from-indigo-600 to-indigo-700 hover:from-indigo-700 hover:to-indigo-800 disabled:opacity-50 text-white py-3 rounded-xl font-bold transition-all shadow-lg shadow-indigo-600/20"
               >
                 {isSubmitting ? 'در حال ثبت...' : 'تایید نهایی و ثبت'}
               </button>

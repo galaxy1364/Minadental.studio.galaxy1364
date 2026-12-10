@@ -21,6 +21,18 @@ export type PatientJourneyStatus =
   | 'PENDING_PAYMENT'
   | 'COMPLETED';
 
+export interface TreatmentPlanItem {
+  id: string;
+  toothNumber?: string;
+  title: string;
+  category: 'GENERAL' | 'RESTORATION' | 'ENDO' | 'IMPLANT' | 'PROSTHESIS' | 'SURGERY';
+  estimatedFee: number;
+  doctorId?: string;
+  status: 'PROPOSED' | 'APPROVED' | 'COMPLETED';
+  createdAt: string;
+  notes?: string;
+}
+
 export interface Patient {
   id: string;
   fileNumber: string;
@@ -38,11 +50,23 @@ export interface Patient {
   allergies?: string;
   diabetic?: boolean;
   bloodPressure?: boolean;
+  pregnantOrNursing?: boolean;
+  anticoagulant?: boolean;
+  cardiacProphylaxis?: boolean;
+  infectiousRisk?: boolean;
+  bisphosphonate?: boolean;
   bloodType?: string;
   bmi?: number;
   notes?: string;
   insuranceId?: string;
-  consents?: { type: string; date: string; signatureValid: boolean }[];
+  basicInsuranceName?: string;
+  insurancePolicyNumber?: string;
+  insuranceReferralCode?: string;
+  insuranceExpiryDate?: string;
+  referralSource?: string;
+  patientTags?: string[];
+  treatmentPlans?: TreatmentPlanItem[];
+  consents?: { type: string; date: string; signatureValid: boolean; signatureDataUrl?: string }[];
   toothStates?: ToothState[];
   createdAt: string;
 }

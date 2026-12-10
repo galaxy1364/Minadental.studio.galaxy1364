@@ -50,6 +50,7 @@ export function WaitlistModal({ onClose, onSelectForBooking }: Props) {
   return (
     <div
       data-testid="waitlist-modal"
+      data-overlay-mode="fullscreen-mobile"
       className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-gray-900/60 backdrop-blur-sm"
       dir="rtl"
     >

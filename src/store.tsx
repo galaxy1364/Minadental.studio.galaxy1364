@@ -200,6 +200,8 @@ interface AppContextType extends AppState {
     }
   ) => Promise<Patient>;
   updatePatient: (id: string, updates: Partial<Patient>) => void;
+  deletePatient: (id: string) => Promise<boolean>;
+  mergeDuplicatePatients: (primaryId: string, duplicateId: string) => Promise<boolean>;
   addAppointment: (appointment: Omit<Appointment, 'id' | 'createdAt'>) => Promise<Appointment>;
   updateAppointmentStatus: (id: string, status: Appointment['status']) => void;
   updateAppointment: (id: string, data: Partial<Appointment>) => void;
@@ -712,7 +714,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
               avatar: firebaseUser.photoURL || undefined,
             },
             doctors: Array.isArray(data.doctors) && data.doctors.length > 0 ? data.doctors : prev.doctors,
-            patients: Array.isArray(data.patients) && data.patients.length > 0 ? data.patients : prev.patients,
+            patients:
+              Array.isArray(data.patients) && data.patients.length > 0
+                ? data.patients.map((p: any) => ({
+                    ...(p?.profileMetadata && typeof p.profileMetadata === 'object' ? p.profileMetadata : {}),
+                    ...p,
+                  }))
+                : prev.patients,
             appointments: Array.isArray(data.appointments) && data.appointments.length > 0 ? data.appointments : prev.appointments,
             treatmentRecords: Array.isArray(data.treatmentRecords) && data.treatmentRecords.length > 0 ? data.treatmentRecords : prev.treatmentRecords,
             doctorPayouts: Array.isArray(data.doctorPayouts) && data.doctorPayouts.length > 0 ? data.doctorPayouts : prev.doctorPayouts,
@@ -806,24 +814,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const switchClinicRole = (role: Role, name?: string) => {
+    const matchedByName = name
+      ? state.staffMembers.find((s) => s.name === name) ||
+        state.doctors.find((d) => d.name === name)
+      : undefined;
     const staffForRole = state.staffMembers.find((s) => s.role === role);
+    const resolvedEmail =
+      (matchedByName && 'email' in matchedByName ? matchedByName.email : undefined) ||
+      staffForRole?.email ||
+      state.currentUser?.email;
+    const resolvedId =
+      matchedByName?.id ||
+      staffForRole?.id ||
+      `role-${role.toLowerCase()}`;
+    const resolvedName =
+      name ||
+      staffForRole?.name ||
+      (role === 'MANAGER'
+        ? 'دکتر مهدی امیری'
+        : role === 'SECRETARY'
+          ? 'خانم زهرا محمدی (منشی)'
+          : role === 'DOCTOR'
+            ? 'دکتر مینا مازندرانی'
+            : 'دستیار کلینیک');
+
     setState((prev) => ({
       ...prev,
       isAuthenticated: true,
       currentUser: {
-        id: staffForRole?.id || `role-${role.toLowerCase()}`,
-        name:
-          name ||
-          staffForRole?.name ||
-          (role === 'MANAGER'
-            ? 'دکتر مهدی امیری'
-            : role === 'SECRETARY'
-              ? 'خانم زهرا محمدی (منشی)'
-              : role === 'DOCTOR'
-                ? 'دکتر مینا مازندرانی'
-                : 'دستیار کلینیک'),
+        id: resolvedId,
+        name: resolvedName,
         role,
-        email: staffForRole?.email || prev.currentUser?.email,
+        email: resolvedEmail,
       },
     }));
   };
@@ -873,6 +895,168 @@ export function AppProvider({ children }: { children: ReactNode }) {
       patients: prev.patients.map((p) => (p.id === id ? merged : p)),
     }));
     syncDocEverywhere('patients', id, merged);
+  };
+
+  const deletePatient = async (id: string): Promise<boolean> => {
+    if (!canManageStaff) return false;
+    setState((prev) => ({
+      ...prev,
+      patients: prev.patients.filter((p) => p.id !== id),
+      appointments: prev.appointments.filter((a) => a.patientId !== id),
+      treatmentRecords: prev.treatmentRecords.filter((t) => t.patientId !== id),
+      financeTransactions: prev.financeTransactions.filter((f) => f.patientId !== id),
+      cheques: prev.cheques.filter((c) => c.patientId !== id),
+      installmentPlans: prev.installmentPlans.filter((pl) => pl.patientId !== id),
+      labOrders: prev.labOrders.filter((l) => l.patientId !== id),
+      implantCases: prev.implantCases.filter((im) => im.patientId !== id),
+      customReminders: prev.customReminders.filter((r) => r.patientId !== id),
+      patientImages: prev.patientImages.filter((im) => im.patientId !== id),
+    }));
+    await deleteDocEverywhere('patients', id);
+    return true;
+  };
+
+  const mergeDuplicatePatients = async (primaryId: string, duplicateId: string): Promise<boolean> => {
+    if (!canManageStaff || !primaryId || !duplicateId || primaryId === duplicateId) return false;
+    const primary = state.patients.find((p) => p.id === primaryId);
+    const duplicate = state.patients.find((p) => p.id === duplicateId);
+    if (!primary || !duplicate) return false;
+
+    const mergedToothMap = new Map<string, any>();
+    (duplicate.toothStates || []).forEach((ts) => mergedToothMap.set(ts.toothNumber, ts));
+    (primary.toothStates || []).forEach((ts) => mergedToothMap.set(ts.toothNumber, ts));
+
+    const mergedPlansMap = new Map<string, any>();
+    (primary.treatmentPlans || []).forEach((pl) => mergedPlansMap.set(pl.id, pl));
+    (duplicate.treatmentPlans || []).forEach((pl) => mergedPlansMap.set(pl.id, pl));
+
+    const mergedTags = Array.from(new Set([...(primary.patientTags || []), ...(duplicate.patientTags || [])]));
+    const mergedConsents = [...(primary.consents || []), ...(duplicate.consents || [])];
+
+    const updatedPrimary: Patient = {
+      ...primary,
+      secondaryPhone: primary.secondaryPhone || duplicate.secondaryPhone || duplicate.mobile,
+      nationalId: primary.nationalId || duplicate.nationalId,
+      address: primary.address || duplicate.address,
+      birthDate: primary.birthDate || duplicate.birthDate,
+      fatherName: primary.fatherName || duplicate.fatherName,
+      basicInsuranceName: primary.basicInsuranceName || duplicate.basicInsuranceName,
+      insuranceId: primary.insuranceId || duplicate.insuranceId,
+      insurancePolicyNumber: primary.insurancePolicyNumber || duplicate.insurancePolicyNumber,
+      insuranceReferralCode: primary.insuranceReferralCode || duplicate.insuranceReferralCode,
+      allergies:
+        primary.allergies && duplicate.allergies && primary.allergies !== duplicate.allergies
+          ? `${primary.allergies} | ${duplicate.allergies}`
+          : primary.allergies || duplicate.allergies,
+      medicalHistory:
+        primary.medicalHistory && duplicate.medicalHistory && primary.medicalHistory !== duplicate.medicalHistory
+          ? `${primary.medicalHistory} | ${duplicate.medicalHistory}`
+          : primary.medicalHistory || duplicate.medicalHistory,
+      medications:
+        primary.medications && duplicate.medications && primary.medications !== duplicate.medications
+          ? `${primary.medications} | ${duplicate.medications}`
+          : primary.medications || duplicate.medications,
+      notes:
+        primary.notes && duplicate.notes && primary.notes !== duplicate.notes
+          ? `${primary.notes}\n[ادغام از ${duplicate.fileNumber}]: ${duplicate.notes}`
+          : primary.notes || duplicate.notes,
+      diabetic: Boolean(primary.diabetic || duplicate.diabetic),
+      bloodPressure: Boolean(primary.bloodPressure || duplicate.bloodPressure),
+      pregnantOrNursing: Boolean(primary.pregnantOrNursing || duplicate.pregnantOrNursing),
+      anticoagulant: Boolean(primary.anticoagulant || duplicate.anticoagulant),
+      cardiacProphylaxis: Boolean(primary.cardiacProphylaxis || duplicate.cardiacProphylaxis),
+      infectiousRisk: Boolean(primary.infectiousRisk || duplicate.infectiousRisk),
+      bisphosphonate: Boolean(primary.bisphosphonate || duplicate.bisphosphonate),
+      toothStates: Array.from(mergedToothMap.values()),
+      treatmentPlans: Array.from(mergedPlansMap.values()),
+      patientTags: mergedTags,
+      consents: mergedConsents,
+    };
+
+    const touchedAppts: Appointment[] = [];
+    const touchedTreatments: TreatmentRecord[] = [];
+    const touchedTx: FinanceTransaction[] = [];
+    const touchedCheques: ChequeRecord[] = [];
+    const touchedPlans: InstallmentPlan[] = [];
+    const touchedLabs: LabOrder[] = [];
+    const touchedImplants: ImplantLifecycle[] = [];
+    const touchedReminders: CustomReminder[] = [];
+    const touchedImages: PatientImage[] = [];
+
+    setState((prev) => ({
+      ...prev,
+      patients: prev.patients
+        .filter((p) => p.id !== duplicateId)
+        .map((p) => (p.id === primaryId ? updatedPrimary : p)),
+      appointments: prev.appointments.map((a) => {
+        if (a.patientId !== duplicateId) return a;
+        const m = { ...a, patientId: primaryId };
+        touchedAppts.push(m);
+        return m;
+      }),
+      treatmentRecords: prev.treatmentRecords.map((t) => {
+        if (t.patientId !== duplicateId) return t;
+        const m = { ...t, patientId: primaryId };
+        touchedTreatments.push(m);
+        return m;
+      }),
+      financeTransactions: prev.financeTransactions.map((f) => {
+        if (f.patientId !== duplicateId) return f;
+        const m = { ...f, patientId: primaryId };
+        touchedTx.push(m);
+        return m;
+      }),
+      cheques: prev.cheques.map((c) => {
+        if (c.patientId !== duplicateId) return c;
+        const m = { ...c, patientId: primaryId };
+        touchedCheques.push(m);
+        return m;
+      }),
+      installmentPlans: prev.installmentPlans.map((pl) => {
+        if (pl.patientId !== duplicateId) return pl;
+        const m = { ...pl, patientId: primaryId };
+        touchedPlans.push(m);
+        return m;
+      }),
+      labOrders: prev.labOrders.map((l) => {
+        if (l.patientId !== duplicateId) return l;
+        const m = { ...l, patientId: primaryId };
+        touchedLabs.push(m);
+        return m;
+      }),
+      implantCases: prev.implantCases.map((im) => {
+        if (im.patientId !== duplicateId) return im;
+        const m = { ...im, patientId: primaryId };
+        touchedImplants.push(m);
+        return m;
+      }),
+      customReminders: prev.customReminders.map((r) => {
+        if (r.patientId !== duplicateId) return r;
+        const m = { ...r, patientId: primaryId };
+        touchedReminders.push(m);
+        return m;
+      }),
+      patientImages: prev.patientImages.map((img) => {
+        if (img.patientId !== duplicateId) return img;
+        const m = { ...img, patientId: primaryId };
+        touchedImages.push(m);
+        return m;
+      }),
+    }));
+
+    await syncDocEverywhere('patients', primaryId, updatedPrimary);
+    for (const a of touchedAppts) await syncDocEverywhere('appointments', a.id, a);
+    for (const t of touchedTreatments) await syncDocEverywhere('treatmentRecords', t.id, t);
+    for (const tx of touchedTx) await syncDocEverywhere('financeTransactions', tx.id, tx);
+    for (const c of touchedCheques) await syncDocEverywhere('cheques', c.id, c);
+    for (const pl of touchedPlans) await syncDocEverywhere('installmentPlans', pl.id, pl);
+    for (const l of touchedLabs) await syncDocEverywhere('labOrders', l.id, l);
+    for (const im of touchedImplants) await syncDocEverywhere('implantCases', im.id, im);
+    for (const r of touchedReminders) await syncDocEverywhere('reminders', r.id, r);
+    for (const img of touchedImages) await syncDocEverywhere('patientImages', img.id, img);
+    await deleteDocEverywhere('patients', duplicateId);
+
+    return true;
   };
 
   // ================= APPOINTMENTS =================
@@ -1977,6 +2161,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setTheme,
         addPatient,
         updatePatient,
+        deletePatient,
+        mergeDuplicatePatients,
         addAppointment,
         updateAppointmentStatus,
         updateAppointment,

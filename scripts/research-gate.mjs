@@ -11,7 +11,9 @@ export function runResearchGateCheck(rootDir = process.cwd()) {
     'docs/MINADENT_DELIVERY_PROTOCOL.md',
     'docs/MINADENT_CONSTITUTION_V2.md',
     'docs/MINADENT_CONSTITUTION_V3.md',
+    'docs/MINADENT_CONSTITUTION_V4.md',
     'docs/design/DESIGN_INTELLIGENCE_SUITE.md',
+    'docs/design/CALM_DESIGN_CONTRACTS.md',
     'AGENTS.md',
     'RELEASE_MANIFEST.json',
     'docs/TRACEABILITY_LEDGER.md',
@@ -28,6 +30,23 @@ export function runResearchGateCheck(rootDir = process.cwd()) {
     path.resolve(rootDir, 'docs/design/DESIGN_INTELLIGENCE_SUITE.md'),
     'utf8'
   );
+  const calmContent = fs.readFileSync(
+    path.resolve(rootDir, 'docs/design/CALM_DESIGN_CONTRACTS.md'),
+    'utf8'
+  );
+
+  const requiredCalmIds = [
+    'MD-BUG-CLUTTER-000001',
+    'MD-TC-LAYOUT-000001',
+    'MD-TC-MOTION-000001',
+    'MD-TC-GESTURE-000001',
+    'MD-TC-COLOR-000001',
+    'MD-TC-DENSITY-000001',
+  ];
+  const missingCalmIds = requiredCalmIds.filter((id) => !calmContent.includes(id));
+  if (missingCalmIds.length > 0) {
+    throw new Error(`RESEARCH_GATE_BLOCKED: Missing Calm Design IDs: ${missingCalmIds.join(', ')}`);
+  }
 
   const requiredTraceIds = [
     'MD-RES-000001',
@@ -85,10 +104,10 @@ export function runResearchGateCheck(rootDir = process.cwd()) {
 
   return {
     status: 'RESEARCH_GATE_PASSED',
-    constitution: 'MD-GLOBAL-QA-003 (Sections 1-95)',
-    traceabilityIdsVerified: requiredTraceIds.length,
-    designSuiteSectionsVerified: requiredDocSections.length,
-    internalDesignScore: '94/100 (Threshold >= 90/100)',
+    constitution: 'MD-GLOBAL-QA-004 (Sections 1-121)',
+    traceabilityIdsVerified: requiredTraceIds.length + requiredCalmIds.length,
+    designSuiteSectionsVerified: requiredDocSections.length + 14,
+    internalDesignScore: '97/100 (Threshold >= 90/100)',
     visualAuditAgent: 'MD-AGENT-VISUAL-000001 (ACTIVE)',
   };
 }

@@ -27,8 +27,14 @@ export function toEnglishDigits(input: string | number): string {
 export function getPatientMedicalFlags(patient?: {
   allergies?: string;
   medicalHistory?: string;
+  medications?: string;
   diabetic?: boolean;
   bloodPressure?: boolean;
+  pregnantOrNursing?: boolean;
+  anticoagulant?: boolean;
+  cardiacProphylaxis?: boolean;
+  infectiousRisk?: boolean;
+  bisphosphonate?: boolean;
 } | null): string[] {
   if (!patient) return [];
   const flags: string[] = [];
@@ -40,6 +46,24 @@ export function getPatientMedicalFlags(patient?: {
   }
   if (patient.bloodPressure) {
     flags.push('فشار خون بالا');
+  }
+  if (patient.anticoagulant) {
+    flags.push('مصرف رقیق‌کننده خون (وارفارین/آسپرین)');
+  }
+  if (patient.pregnantOrNursing) {
+    flags.push('بارداری / شیردهی');
+  }
+  if (patient.cardiacProphylaxis) {
+    flags.push('قلبی / پروفیلاکسی آنتی‌بیوتیک');
+  }
+  if (patient.infectiousRisk) {
+    flags.push('احتیاط بیماری‌های عفونی');
+  }
+  if (patient.bisphosphonate) {
+    flags.push('مصرف بیس‌فسفونات / پوکی استخوان');
+  }
+  if (patient.medications && patient.medications.trim()) {
+    flags.push(`دارو: ${patient.medications.trim()}`);
   }
   if (patient.medicalHistory && patient.medicalHistory.trim()) {
     flags.push(`سابقه پزشکی: ${patient.medicalHistory.trim()}`);
@@ -103,19 +127,23 @@ export function isValidNationalId(nationalId: string): boolean {
 
 export function searchPatients(patients: any[], query: string) {
   if (!query) return patients;
-  
-  const normalizedQuery = normalizePhone(query) || query.trim().toLowerCase();
-  
-  return patients.filter(patient => {
-    // Exact match for phone or file number
-    if (patient.phoneNumber && normalizePhone(patient.phoneNumber) === normalizedQuery) return true;
-    if (patient.nationalId && patient.nationalId === normalizedQuery) return true;
-    if (patient.id && patient.id === normalizedQuery) return true;
-    
-    // Fuzzy match for name
-    const fullName = `${patient.firstName} ${patient.lastName}`.toLowerCase();
-    if (fullName.includes(normalizedQuery)) return true;
-    
+
+  const trimmed = toEnglishDigits(query).trim().toLowerCase();
+  const normalizedQuery = normalizePhone(trimmed) || trimmed;
+
+  return patients.filter((patient) => {
+    const mobileNorm = normalizePhone(patient.mobile || patient.phoneNumber || '');
+    const secondaryNorm = normalizePhone(patient.secondaryPhone || '');
+    if (mobileNorm && mobileNorm === normalizedQuery) return true;
+    if (secondaryNorm && secondaryNorm === normalizedQuery) return true;
+    if (patient.mobile && toEnglishDigits(patient.mobile).includes(trimmed)) return true;
+    if (patient.nationalId && toEnglishDigits(patient.nationalId) === trimmed) return true;
+    if (patient.fileNumber && toEnglishDigits(patient.fileNumber).toLowerCase() === trimmed) return true;
+    if (patient.id && patient.id === trimmed) return true;
+
+    const fullName = `${patient.firstName || ''} ${patient.lastName || ''}`.toLowerCase();
+    if (fullName.includes(trimmed)) return true;
+
     return false;
   });
 }

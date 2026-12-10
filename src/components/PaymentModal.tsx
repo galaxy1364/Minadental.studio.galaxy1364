@@ -191,6 +191,7 @@ export function PaymentModal({ patientId, defaultAmount = 0, onClose }: PaymentM
             </div>
           </div>
           <button
+            data-testid="payment-modal-close-btn"
             onClick={onClose}
             className="p-2 bg-slate-100 dark:bg-slate-800 rounded-xl hover:bg-slate-200 text-slate-500 transition-colors"
           >

@@ -60,5 +60,10 @@
 20. `User Journey Optimization` (`USER_JOURNEY_MAP.md`)
 21. `Cross-Platform UX` (هماهنگی Web, PWA, Android APK/AAB و iOS IPA)
 22. `Independent Design Critique` (`DESIGN_SCORECARD.md` — امتیاز ۹۴ از ۱۰۰)
-23. `Design-to-Code Verification` (`scripts/research-gate.mjs` + `mdWp0013.test.tsx`)
+23. `Design-to-Code Verification` (`scripts/research-gate.mjs` + `mdWp0013..0016.test.tsx`)
 24. `Clinical Safety Review` (بنر حساسیت دارویی، انتخاب اجباری پزشک، قفل دوبار لمس و ایزوله‌سازی RBAC مالی)
+
+### پ) ۱۷ مهارت تخصصی طراحی ممتاز و ضدشلوغی (`MD-PREMIUM-SKILLS-001` — بخش ۱۱۹ `MD-GLOBAL-QA-004`)
+تمام ۱۷ حوزه تخصصی بخش ۱۱۹ در `docs/design/CALM_DESIGN_CONTRACTS.md` مستند، اجرا و با تست‌های `MD-TC-LAYOUT/DENSITY/COLOR/GESTURE/MOTION-000001` راستی‌آزمایی شده‌اند:
+`Anti-Clutter UI Audit`, `Calm Design`, `Visual Hierarchy`, `Apple HIG`, `Android Material Design`, `Design Tokens`, `Adaptive Mobile Layout`, `Progressive Disclosure`, `Persian RTL`, `Clinical Human Factors`, `Gesture Engineering`, `Motion Design`, `Haptic Engineering`, `Accessibility Audit`, `Visual Regression`, `UI Performance Profiling`, `Independent UX Review`.
+

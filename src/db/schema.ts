@@ -45,6 +45,7 @@ export const patients = pgTable('patients', {
   notes: text('notes'),
   insuranceId: text('insurance_id'),
   toothStates: jsonb('tooth_states'),
+  profileMetadata: jsonb('profile_metadata'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

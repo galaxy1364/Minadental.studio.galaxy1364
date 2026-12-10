@@ -41,10 +41,11 @@ import {
   LiveReminderKind,
 } from '../utils/financeEngine';
 import { MODULE_THEMES } from '../config/moduleThemes';
-import { printOfficialClinicReport } from '../utils/exportPrint';
+import { printOfficialClinicReport, formatPalmerUnicode } from '../utils/exportPrint';
 import { PersianCalendar } from '../components/PersianCalendar';
 import { AddAppointmentModal } from '../components/AddAppointmentModal';
 import { PaymentModal } from '../components/PaymentModal';
+import { PalmerToothBadge } from '../components/PalmerToothBadge';
 
 function aggregateMonthlyRevenue(
   transactions: { status?: string; type?: string; amount?: number; date?: string }[]
@@ -603,7 +604,7 @@ export default function Dashboard() {
               return [
                 'ایمپلنت',
                 p ? `${p.firstName} ${p.lastName}` : imp.patientId,
-                `${imp.brand} · دندان ${imp.toothNumber}`,
+                `${imp.brand} · دندان ${formatPalmerUnicode(imp.toothNumber)}`,
                 imp.stage,
               ];
             }),
@@ -1969,9 +1970,12 @@ export default function Dashboard() {
                   return (
                     <div key={imp.id} className="py-1.5 first:pt-0 last:pb-0 space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <p className="font-bold text-[11px] text-slate-900 dark:text-white truncate">
-                          ایمپلنت {imp.brand} · {p ? `${p.firstName} ${p.lastName}` : imp.patientId}
-                        </p>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p className="font-bold text-[11px] text-slate-900 dark:text-white truncate">
+                            ایمپلنت {imp.brand} · {p ? `${p.firstName} ${p.lastName}` : imp.patientId}
+                          </p>
+                          <PalmerToothBadge toothCode={imp.toothNumber} />
+                        </div>
                         <button
                           type="button"
                           data-testid={`dashboard-next-action-btn-implant-${imp.id}`}
@@ -2009,9 +2013,12 @@ export default function Dashboard() {
                   return (
                     <div key={lab.id} className="py-1.5 first:pt-0 last:pb-0 space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <p className="font-bold text-[11px] text-slate-900 dark:text-white truncate">
-                          {lab.labName} · {p ? `${p.firstName} ${p.lastName}` : lab.patientId}
-                        </p>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p className="font-bold text-[11px] text-slate-900 dark:text-white truncate">
+                            {lab.labName} · {p ? `${p.firstName} ${p.lastName}` : lab.patientId}
+                          </p>
+                          {lab.toothNumber && <PalmerToothBadge toothCode={lab.toothNumber} />}
+                        </div>
                         <button
                           type="button"
                           data-testid={`dashboard-next-action-btn-lab-${lab.id}`}

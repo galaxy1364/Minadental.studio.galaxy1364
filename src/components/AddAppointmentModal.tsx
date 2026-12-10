@@ -957,10 +957,12 @@ export function AddAppointmentModal({
 
   return (
     <div
+      data-testid="add-appointment-modal-shell"
+      data-overlay-mode="fullscreen-mobile"
       className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-gray-900/60 backdrop-blur-sm"
       dir="rtl"
     >
-      <div className="bg-white dark:bg-gray-900 w-full sm:max-w-md rounded-none sm:rounded-3xl shadow-2xl flex flex-col h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[90vh] animate-in slide-in-from-bottom-full sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-200 overflow-hidden">
+      <div className="bg-white dark:bg-gray-900 w-full sm:max-w-lg rounded-none sm:rounded-3xl shadow-2xl flex flex-col h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] animate-in slide-in-from-bottom-full sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-200 overflow-hidden">
         {/* Header */}
         <div className="px-6 py-3.5 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
@@ -970,6 +972,7 @@ export function AddAppointmentModal({
             <h2 className="font-bold text-lg text-gray-900 dark:text-white">ثبت نوبت جدید</h2>
           </div>
           <button
+            data-testid="add-appt-close-btn"
             onClick={onClose}
             className="p-2 bg-gray-50 dark:bg-gray-800 rounded-full hover:bg-gray-100 text-gray-500 transition-colors"
           >

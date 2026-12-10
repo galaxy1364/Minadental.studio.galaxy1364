@@ -20,8 +20,9 @@ import {
 } from 'lucide-react';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
 import { formatJalaliShort, parseNumericInput } from '../utils/financeEngine';
-import { printOfficialClinicReport } from '../utils/exportPrint';
+import { formatPalmerUnicode, printOfficialClinicReport } from '../utils/exportPrint';
 import { LabOrder } from '../types';
+import { PalmerToothBadge } from '../components/PalmerToothBadge';
 
 const LAB_PIPELINE_STEPS: { id: LabOrder['status']; label: string }[] = [
   { id: 'SENT', label: 'ارسال قالب' },
@@ -209,7 +210,7 @@ export default function Lab() {
             return [
               o.trackingCode || o.id,
               p ? `${p.firstName} ${p.lastName}` : '—',
-              o.toothNumber || '—',
+              o.toothNumber ? formatPalmerUnicode(o.toothNumber) : '—',
               o.labName,
               d?.name || '—',
               formatJalaliShort(o.sentDate),
@@ -506,14 +507,7 @@ export default function Lab() {
                         <h3 className="font-black text-sm text-slate-900 dark:text-white">
                           {patient ? `${patient.firstName} ${patient.lastName}` : 'بیمار نامشخص'}
                         </h3>
-                        {order.toothNumber && (
-                          <span
-                            className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700 text-xs font-mono font-bold text-slate-700 dark:text-slate-200"
-                            dir="ltr"
-                          >
-                            {order.toothNumber}
-                          </span>
-                        )}
+                        {order.toothNumber && <PalmerToothBadge toothCode={order.toothNumber} />}
                         <span className={cn('px-2.5 py-0.5 rounded-lg text-[11px] font-bold', st.cls)}>
                           {st.label}
                         </span>

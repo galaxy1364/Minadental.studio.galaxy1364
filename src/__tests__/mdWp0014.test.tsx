@@ -201,4 +201,33 @@ describe('MD-WP-0014 — Ultra-Smart Clinical Scheduling Engine, Next-Available 
       expect(screen.getByTestId('modal-prefilled-slot-banner')).toBeTruthy();
     });
   });
+
+  it('MD-TC-0014-06 / MD-AC-0014-06: Jalali calendar popover renders inside document.body portal with z-[140] outside backdrop-blur header so sibling strips never overlap it', async () => {
+    render(
+      <AppProvider>
+        <MemoryRouter initialEntries={['/appointments']}>
+          <RoleHarness role="MANAGER">
+            <Appointments />
+          </RoleHarness>
+        </MemoryRouter>
+      </AppProvider>
+    );
+
+    const header = screen.getByTestId('appointments-command-header');
+    const toggleBtn = screen.getByTestId('appointments-calendar-toggle-btn');
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+
+    const portal = await screen.findByTestId('appointments-calendar-portal');
+    expect(portal.className).toContain('z-[140]');
+    expect(portal.parentElement).toBe(document.body);
+    expect(header.contains(portal)).toBe(false);
+
+    fireEvent.click(screen.getByTestId('appointments-calendar-close-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('appointments-calendar-portal')).toBeNull();
+    });
+  });
 });

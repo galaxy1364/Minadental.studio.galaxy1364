@@ -4,6 +4,7 @@ import { useAppStore } from '../store';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
 import { format } from 'date-fns-jalali';
 import { PaymentModal } from './PaymentModal';
+import { PalmerToothBadge } from './PalmerToothBadge';
 
 interface PatientTimelineProps {
   patientId: string;
@@ -68,8 +69,9 @@ export function PatientTimeline({ patientId, onOpenSession }: PatientTimelinePro
       type: 'treatment',
       status: tr.category,
       title: tr.title,
+      toothNumber: tr.toothNumber,
       trackingCode: tr.trackingCode,
-      description: `${tr.toothNumber ? `دندان: ${tr.toothNumber} - ` : ''}تعرفه: ${toPersianDigits(tr.fee.toLocaleString())} تومان`,
+      description: `تعرفه: ${toPersianDigits(tr.fee.toLocaleString())} تومان`,
       icon: <Stethoscope className="w-4 h-4 text-white" />,
       color: 'bg-teal-500'
     });
@@ -105,7 +107,8 @@ export function PatientTimeline({ patientId, onOpenSession }: PatientTimelinePro
       type: 'implant',
       status: imp.stage,
       title: 'روند ایمپلنت',
-      description: `برند: ${imp.brand} - دندان: ${imp.toothNumber} - مرحله: ${stageLabels[imp.stage] || imp.stage}`,
+      toothNumber: imp.toothNumber,
+      description: `برند: ${imp.brand} - مرحله: ${stageLabels[imp.stage] || imp.stage}`,
       icon: <Stethoscope className="w-4 h-4 text-white" />,
       color: 'bg-purple-500'
     });
@@ -178,6 +181,7 @@ export function PatientTimeline({ patientId, onOpenSession }: PatientTimelinePro
               <div className="flex justify-between items-start gap-2 mb-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <h4 className="font-bold text-sm text-gray-900 dark:text-white">{event.title}</h4>
+                  {event.toothNumber && <PalmerToothBadge toothCode={event.toothNumber} />}
                   {event.trackingCode && (
                     <span
                       dir="ltr"
