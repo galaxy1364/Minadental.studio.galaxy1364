@@ -21,9 +21,15 @@ interface DentalChartProps {
   onToothClick?: (quadrant: string, number: string | number, surface?: string) => void;
   selectedTooth?: { quadrant: string, number: string | number } | null;
   toothStates?: ToothState[];
+  toothTreatmentCounts?: Record<string, number>;
 }
 
-export function DentalChart({ onToothClick, selectedTooth, toothStates = [] }: DentalChartProps) {
+export function DentalChart({
+  onToothClick,
+  selectedTooth,
+  toothStates = [],
+  toothTreatmentCounts = {},
+}: DentalChartProps) {
   const [chartType, setChartType] = useState<'PERMANENT' | 'PRIMARY'>('PERMANENT');
 
   const quadrants = chartType === 'PERMANENT' ? PERMANENT : PRIMARY;
@@ -33,13 +39,36 @@ export function DentalChart({ onToothClick, selectedTooth, toothStates = [] }: D
     return toothStates.find(ts => ts.toothNumber === toothNumber);
   };
 
+  const archSummary = React.useMemo(() => {
+    let decayed = 0;
+    let rct = 0;
+    let crown = 0;
+    let implant = 0;
+    let extracted = 0;
+    for (const ts of toothStates) {
+      const hasSurface =
+        ts.surfaces?.mesial ||
+        ts.surfaces?.distal ||
+        ts.surfaces?.occlusal ||
+        ts.surfaces?.buccal ||
+        ts.surfaces?.lingual;
+      if (ts.status === 'DECAYED' || hasSurface) decayed += 1;
+      if (ts.status === 'ROOT_CANAL') rct += 1;
+      if (ts.status === 'CROWN') crown += 1;
+      if (ts.status === 'IMPLANT') implant += 1;
+      if (ts.status === 'EXTRACTED' || ts.status === 'MISSING') extracted += 1;
+    }
+    const recordedHistoryCount = Object.values(toothTreatmentCounts).reduce((a, b) => a + b, 0);
+    return { decayed, rct, crown, implant, extracted, recordedHistoryCount };
+  }, [toothStates, toothTreatmentCounts]);
+
   const handleSurfaceClick = (e: React.MouseEvent, quadrant: string, number: string | number, surface: string) => {
     e.stopPropagation();
     triggerHaptic('light');
     if (onToothClick) onToothClick(quadrant, number, surface);
   };
 
-  const renderToothSVG = (quadrant: string, id: string | number) => {
+  const renderToothSVG = (quadrant: string, id: string | number, hasHistory: boolean) => {
     const state = getToothState(quadrant, id);
     const isMolar = typeof id === 'number' ? id >= 4 : ['D', 'E'].includes(id as string);
     const isUpper = quadrant.startsWith('U');
@@ -173,6 +202,11 @@ export function DentalChart({ onToothClick, selectedTooth, toothStates = [] }: D
             </>
           )}
         </g>
+
+        {/* Recorded Treatment History Ring Indicator */}
+        {hasHistory && (
+          <circle cx="84" cy="14" r="7" fill="#0d9488" stroke="#ffffff" strokeWidth="2" />
+        )}
         
         {/* Extracted Cross Overlay */}
         {status === 'EXTRACTED' && (
@@ -187,10 +221,17 @@ export function DentalChart({ onToothClick, selectedTooth, toothStates = [] }: D
   
   const renderTooth = (quadrant: string, number: string | number) => {
     const isSelected = selectedTooth?.quadrant === quadrant && selectedTooth?.number === number;
+    const toothCode = `${quadrant}${number}`;
+    const state = getToothState(quadrant, number);
+    const historyCount = toothTreatmentCounts[toothCode] || 0;
     
     return (
       <button
         key={`${quadrant}-${number}`}
+        data-testid={`tooth-btn-${quadrant}-${number}`}
+        data-tooth-code={toothCode}
+        data-tooth-status={state?.status || 'HEALTHY'}
+        data-has-history={historyCount > 0 ? 'true' : 'false'}
         onClick={() => {
           triggerHaptic('light');
           onToothClick?.(quadrant, number);
@@ -204,9 +245,11 @@ export function DentalChart({ onToothClick, selectedTooth, toothStates = [] }: D
           "relative w-full h-[95px] rounded-2xl flex items-center justify-center transition-all p-1",
           isSelected 
             ? "bg-teal-50 dark:bg-teal-900/30 shadow-[0_0_0_2px_rgba(13,148,136,1)]" 
-            : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
+            : historyCount > 0
+              ? "bg-teal-50/40 dark:bg-teal-950/30 ring-1 ring-teal-500/30"
+              : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
         )}>
-          {renderToothSVG(quadrant, number)}
+          {renderToothSVG(quadrant, number, historyCount > 0)}
         </div>
         <span className={cn(
           "text-xs font-bold mt-2 font-mono",
@@ -222,8 +265,8 @@ export function DentalChart({ onToothClick, selectedTooth, toothStates = [] }: D
     <div className="bg-white dark:bg-[#1e293b] p-6 rounded-3xl shadow-sm ring-1 ring-slate-900/5 dark:ring-slate-100/10" dir="ltr">
       
       {/* Chart Header & Toggle */}
-      <div className="flex justify-between items-center mb-10">
-        <h3 className="font-bold text-slate-900 dark:text-white" dir="rtl">چارت تعاملی دندان (استاندارد جهانی)</h3>
+      <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
+        <h3 className="font-bold text-slate-900 dark:text-white" dir="rtl">چارت تعاملی دندان (استاندارد جهانی پالمر)</h3>
         <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
           <button
             onClick={() => { triggerHaptic('light'); setChartType('PERMANENT'); }}
@@ -245,6 +288,28 @@ export function DentalChart({ onToothClick, selectedTooth, toothStates = [] }: D
           >
             شیری (Primary)
           </button>
+        </div>
+      </div>
+
+      {/* Live Clinical Arch Status Summary Bar */}
+      <div
+        data-testid="dental-chart-summary"
+        dir="rtl"
+        className="mb-8 px-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-3 text-xs"
+      >
+        <span className="font-black text-slate-700 dark:text-slate-200">خلاصه وضعیت دندان‌ها:</span>
+        <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-300 font-bold tabular-nums">
+          <span>پوسیدگی/سطح: <strong className="text-rose-600 dark:text-rose-400">{toPersianDigits(archSummary.decayed)}</strong></span>
+          <span aria-hidden="true">·</span>
+          <span>عصب‌کشی: <strong className="text-amber-600 dark:text-amber-400">{toPersianDigits(archSummary.rct)}</strong></span>
+          <span aria-hidden="true">·</span>
+          <span>روکش: <strong className="text-orange-600 dark:text-orange-400">{toPersianDigits(archSummary.crown)}</strong></span>
+          <span aria-hidden="true">·</span>
+          <span>ایمپلنت: <strong className="text-indigo-600 dark:text-indigo-400">{toPersianDigits(archSummary.implant)}</strong></span>
+          <span aria-hidden="true">·</span>
+          <span>کشیده‌شده: <strong className="text-slate-700 dark:text-slate-200">{toPersianDigits(archSummary.extracted)}</strong></span>
+          <span aria-hidden="true">·</span>
+          <span>سابقه ثبت‌شده: <strong className="text-teal-600 dark:text-teal-400">{toPersianDigits(archSummary.recordedHistoryCount)}</strong></span>
         </div>
       </div>
 

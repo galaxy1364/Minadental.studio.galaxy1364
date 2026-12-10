@@ -1,0 +1,39 @@
+name: MinaDental Unified Quality Gate (MD-GITHUB-CI-001)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  quality-gate:
+    name: Typecheck, 360 Tests, Production Build & Mobile Packaging Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Static Type Check (tsc --noEmit)
+        run: npm run lint
+
+      - name: Execute Full Regression & 360 Test Suite
+        run: npm test
+
+      - name: Build Production Web & PWA Bundle
+        run: npm run build
+
+      - name: Verify Multiplatform Mobile Packaging (PWA + Capacitor + TWA AssetLinks)
+        run: npm run mobile:check

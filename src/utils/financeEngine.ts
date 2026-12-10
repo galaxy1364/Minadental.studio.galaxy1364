@@ -2,6 +2,7 @@ import {
   Appointment,
   ChequeRecord,
   CustomReminder,
+  DoctorPayout,
   DoctorProfile,
   DoctorShareModel,
   FinanceTransaction,
@@ -15,7 +16,7 @@ import {
   TreatmentRecord,
 } from '../types';
 import { differenceInCalendarDays, format, isSameDay, startOfDay } from 'date-fns-jalali';
-import { toPersianDigits } from '../utils';
+import { toEnglishDigits, toPersianDigits } from '../utils';
 
 /**
  * Computes a doctor's share strictly from clinical production (کارکرد),
@@ -147,6 +148,28 @@ export interface LiveReminderItem {
   refId: string;
   secondaryRefId?: string;
   badgeText: string;
+  customCategory?: CustomReminder['category'];
+}
+
+const FINANCIAL_REMINDER_KINDS = new Set<LiveReminderKind>([
+  'CLEARING_CHEQUE',
+  'GUARANTEE_CHEQUE',
+  'INSTALLMENT',
+  'PERSONAL_FINANCE',
+]);
+
+const FINANCIAL_CUSTOM_CATEGORIES = new Set<CustomReminder['category']>([
+  'CHEQUE',
+  'INSTALLMENT',
+  'DEBT',
+]);
+
+export function isFinancialReminderItem(item: LiveReminderItem): boolean {
+  if (FINANCIAL_REMINDER_KINDS.has(item.kind)) return true;
+  if (item.kind === 'CUSTOM' && item.customCategory && FINANCIAL_CUSTOM_CATEGORIES.has(item.customCategory)) {
+    return true;
+  }
+  return false;
 }
 
 function safeValidDate(iso?: string): Date | null {
@@ -560,6 +583,7 @@ export function buildLiveReminders(params: {
         patientName: pInfo.name,
         patientMobile: pInfo.mobile,
         refId: rem.id,
+        customCategory: rem.category,
         badgeText:
           daysDiff < 0
             ? `${toPersianDigits(Math.abs(daysDiff))} روز گذشته`
@@ -619,6 +643,170 @@ export function detectAppointmentConflict(
     }
   }
   return null;
+}
+
+/**
+ * Validates an Iranian Central Bank 16-digit Sayadi cheque identifier.
+ * Accepts Persian/Arabic/English digits and optional spaces/dashes.
+ */
+export function validateSayadiNumber(raw: string): {
+  valid: boolean;
+  normalized: string;
+  formatted: string;
+  error: string | null;
+} {
+  const cleaned = toEnglishDigits(raw || '').replace(/[\s\-_]/g, '');
+  if (!cleaned) {
+    return { valid: false, normalized: '', formatted: '', error: 'شناسه صیادی ۱۶ رقمی الزامی است.' };
+  }
+  if (!/^\d{16}$/.test(cleaned)) {
+    return {
+      valid: false,
+      normalized: cleaned,
+      formatted: cleaned,
+      error: `شناسه صیادی باید دقیقاً ۱۶ رقم عددی باشد (ورودی فعلی: ${toPersianDigits(cleaned.length)} رقم).`,
+    };
+  }
+  const formatted = cleaned.replace(/(\d{4})(?=\d)/g, '$1-');
+  return { valid: true, normalized: cleaned, formatted, error: null };
+}
+
+export interface DailyCashRegisterSummary {
+  dateIso: string;
+  posCardTotal: number;
+  posCardCount: number;
+  cashTotal: number;
+  cashCount: number;
+  transferTotal: number;
+  transferCount: number;
+  chequeClearedTotal: number;
+  chequeClearedCount: number;
+  insuranceTotal: number;
+  insuranceCount: number;
+  grossInflow: number;
+  totalPaymentCount: number;
+  doctorPayoutsOut: number;
+  doctorPayoutsCount: number;
+  netCashFlow: number;
+}
+
+export function computeDailyCashRegister(
+  targetDate: Date | string,
+  financeTransactions: FinanceTransaction[],
+  doctorPayouts: DoctorPayout[] = []
+): DailyCashRegisterSummary {
+  const refDate = typeof targetDate === 'string' ? safeValidDate(targetDate) || new Date() : targetDate;
+  const summary: DailyCashRegisterSummary = {
+    dateIso: refDate.toISOString(),
+    posCardTotal: 0,
+    posCardCount: 0,
+    cashTotal: 0,
+    cashCount: 0,
+    transferTotal: 0,
+    transferCount: 0,
+    chequeClearedTotal: 0,
+    chequeClearedCount: 0,
+    insuranceTotal: 0,
+    insuranceCount: 0,
+    grossInflow: 0,
+    totalPaymentCount: 0,
+    doctorPayoutsOut: 0,
+    doctorPayoutsCount: 0,
+    netCashFlow: 0,
+  };
+
+  for (const tx of financeTransactions) {
+    if (tx.type !== 'PAYMENT' || tx.status !== 'COMPLETED') continue;
+    const d = safeValidDate(tx.date);
+    if (!d || !isSameDay(d, refDate)) continue;
+    const amt = Math.max(0, Number(tx.amount) || 0);
+    summary.grossInflow += amt;
+    summary.totalPaymentCount += 1;
+    switch (tx.method) {
+      case 'CARD':
+        summary.posCardTotal += amt;
+        summary.posCardCount += 1;
+        break;
+      case 'CASH':
+        summary.cashTotal += amt;
+        summary.cashCount += 1;
+        break;
+      case 'TRANSFER':
+        summary.transferTotal += amt;
+        summary.transferCount += 1;
+        break;
+      case 'CHEQUE':
+        summary.chequeClearedTotal += amt;
+        summary.chequeClearedCount += 1;
+        break;
+      case 'INSURANCE':
+        summary.insuranceTotal += amt;
+        summary.insuranceCount += 1;
+        break;
+    }
+  }
+
+  for (const payout of doctorPayouts) {
+    const d = safeValidDate(payout.date);
+    if (!d || !isSameDay(d, refDate)) continue;
+    summary.doctorPayoutsOut += Math.max(0, Number(payout.amount) || 0);
+    summary.doctorPayoutsCount += 1;
+  }
+
+  summary.netCashFlow = summary.grossInflow - summary.doctorPayoutsOut;
+  return summary;
+}
+
+export interface LabLedgerRow {
+  labName: string;
+  orderCount: number;
+  activeCount: number;
+  deliveredCount: number;
+  totalCost: number;
+  activeCost: number;
+}
+
+export function computeLabFinancialLedger(labOrders: LabOrder[]): {
+  totalLabCost: number;
+  activeLabCost: number;
+  deliveredLabCost: number;
+  byLab: LabLedgerRow[];
+} {
+  const map = new Map<string, LabLedgerRow>();
+  let totalLabCost = 0;
+  let activeLabCost = 0;
+  let deliveredLabCost = 0;
+
+  for (const order of labOrders) {
+    const labName = (order.labName || 'لابراتوار ثبت‌نشده').trim();
+    const cost = Math.max(0, Number(order.cost) || 0);
+    const isDelivered = order.status === 'DELIVERED';
+
+    totalLabCost += cost;
+    if (isDelivered) deliveredLabCost += cost;
+    else activeLabCost += cost;
+
+    const existing = map.get(labName) || {
+      labName,
+      orderCount: 0,
+      activeCount: 0,
+      deliveredCount: 0,
+      totalCost: 0,
+      activeCost: 0,
+    };
+    existing.orderCount += 1;
+    existing.totalCost += cost;
+    if (isDelivered) {
+      existing.deliveredCount += 1;
+    } else {
+      existing.activeCount += 1;
+      existing.activeCost += cost;
+    }
+    map.set(labName, existing);
+  }
+
+  const byLab = Array.from(map.values()).sort((a, b) => b.totalCost - a.totalCost);
+  return { totalLabCost, activeLabCost, deliveredLabCost, byLab };
 }
 
 export function formatJalaliShort(isoDate: string): string {

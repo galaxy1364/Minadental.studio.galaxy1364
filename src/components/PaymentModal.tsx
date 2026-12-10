@@ -3,7 +3,7 @@ import { X, DollarSign, CreditCard, Wallet, FileText, ShieldCheck, FileCheck2, B
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
 import { useAppStore } from '../store';
 import { ChequeKind } from '../types';
-import { formatJalaliShort, parseNumericInput } from '../utils/financeEngine';
+import { formatJalaliShort, parseNumericInput, validateSayadiNumber } from '../utils/financeEngine';
 
 interface PaymentModalProps {
   patientId?: string;
@@ -53,11 +53,24 @@ export function PaymentModal({ patientId, defaultAmount = 0, onClose }: PaymentM
   }, [chequeKind, reminderSettings]);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [sayadiError, setSayadiError] = useState<string | null>(null);
 
   const parsedAmount = parseNumericInput(amount);
 
   const handleSubmit = async () => {
     if (!selectedPatientId || parsedAmount <= 0 || submitLockRef.current || isSubmitting) return;
+
+    let finalSayadi = 'ثبت‌نشده';
+    if (method === 'CHEQUE' && chequeDetails.sayadiNumber.trim()) {
+      const check = validateSayadiNumber(chequeDetails.sayadiNumber);
+      if (!check.valid) {
+        setSayadiError(check.error);
+        triggerHaptic('error');
+        return;
+      }
+      finalSayadi = check.normalized;
+      setSayadiError(null);
+    }
 
     submitLockRef.current = true;
     triggerHaptic('light');
@@ -72,7 +85,7 @@ export function PaymentModal({ patientId, defaultAmount = 0, onClose }: PaymentM
         const savedCheque = await addCheque({
           patientId: selectedPatientId,
           chequeKind,
-          sayadiNumber: chequeDetails.sayadiNumber.trim() || 'ثبت‌نشده',
+          sayadiNumber: finalSayadi,
           bankName: chequeDetails.bankName.trim() || 'نامشخص',
           issuerName:
             chequeDetails.issuerName.trim() ||
@@ -317,10 +330,23 @@ export function PaymentModal({ patientId, defaultAmount = 0, onClose }: PaymentM
                   type="text"
                   dir="ltr"
                   value={chequeDetails.sayadiNumber}
-                  onChange={(e) => setChequeDetails((s) => ({ ...s, sayadiNumber: e.target.value }))}
+                  onChange={(e) => {
+                    setSayadiError(null);
+                    setChequeDetails((s) => ({ ...s, sayadiNumber: e.target.value }));
+                  }}
                   placeholder="1403123456789012"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-left"
+                  className={cn(
+                    'w-full px-3 py-2 rounded-xl border bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-left',
+                    sayadiError
+                      ? 'border-rose-500 ring-1 ring-rose-500'
+                      : 'border-slate-200 dark:border-slate-600'
+                  )}
                 />
+                {sayadiError && (
+                  <p data-testid="payment-sayadi-error" className="text-[11px] font-bold text-rose-600 dark:text-rose-400 mt-1">
+                    {sayadiError}
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">

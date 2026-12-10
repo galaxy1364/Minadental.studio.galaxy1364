@@ -12,6 +12,7 @@ export default function Appointments() {
   const {
     appointments,
     patients,
+    doctors,
     updateAppointmentStatus,
     convertTempAppointmentToPatient,
     canManageAppointments,
@@ -29,8 +30,10 @@ export default function Appointments() {
   const initialPatientId = searchParams.get('patientId');
   const initialCallerPhone = searchParams.get('callerPhone') || '';
   const [isModalOpen, setIsModalOpen] = useState(() => Boolean(initialPatientId || initialCallerPhone));
+  const [prefilledSlot, setPrefilledSlot] = useState<{ unitId?: string; time?: string } | null>(null);
   const [isWaitlistOpen, setIsWaitlistOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<'LIST' | 'UNIT'>('LIST');
+  const [viewMode, setViewMode] = useState<'LIST' | 'UNIT' | 'TIMELINE' | 'WEEK'>('LIST');
+  const [doctorFilter, setDoctorFilter] = useState<string>('ALL');
   const [isCalendarExpanded, setIsCalendarExpanded] = useState(false);
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get('q') || '');
   const [isSearchOpen, setIsSearchOpen] = useState(() => Boolean(searchParams.get('q')));
@@ -71,6 +74,10 @@ export default function Appointments() {
              apptDate.getFullYear() === selectedDate.getFullYear();
     });
 
+    if (doctorFilter !== 'ALL') {
+      filtered = filtered.filter((a) => a.doctorId === doctorFilter);
+    }
+
     if (activeFilter !== 'ALL') {
       if (activeFilter === 'CANCELLED_NO_SHOW') {
         filtered = filtered.filter(a => a.status === 'CANCELLED' || a.status === 'NO_SHOW');
@@ -95,7 +102,26 @@ export default function Appointments() {
     }
 
     return filtered.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-  }, [appointments, selectedDate, activeFilter, searchQuery, patients]);
+  }, [appointments, selectedDate, doctorFilter, activeFilter, searchQuery, patients]);
+
+  const timelineHours = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+  const weekDays = useMemo(() => {
+    return Array.from({ length: 7 }, (_, idx) => {
+      const dayDate = addDays(selectedDate, idx);
+      const dayAppts = appointments
+        .filter((a) => {
+          const d = new Date(a.date);
+          return (
+            d.getDate() === dayDate.getDate() &&
+            d.getMonth() === dayDate.getMonth() &&
+            d.getFullYear() === dayDate.getFullYear() &&
+            (doctorFilter === 'ALL' || a.doctorId === doctorFilter)
+          );
+        })
+        .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+      return { offset: idx, date: dayDate, appointments: dayAppts };
+    });
+  }, [selectedDate, appointments, doctorFilter]);
 
   const units = ['BLUE', 'YELLOW', 'PURPLE'];
   const unitNames: Record<string, string> = { 'BLUE': 'یونیت آبی', 'YELLOW': 'یونیت زرد', 'PURPLE': 'یونیت بنفش', 'NONE': 'بدون یونیت' };
@@ -197,12 +223,64 @@ export default function Appointments() {
 
 
 
-      {/* Filter Chips */}
+      {/* Filter Chips & View Switcher */}
       <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1 items-center">
-        <div className="flex bg-gray-100 dark:bg-gray-800 p-0.5 rounded-lg shrink-0 ml-1">
-          <button onClick={() => { triggerHaptic('light'); setViewMode('LIST'); }} className={cn("p-1.5 rounded-md flex items-center justify-center transition-all", viewMode === 'LIST' ? "bg-white dark:bg-gray-700 shadow-sm text-teal-600" : "text-gray-500")}><List className="w-3.5 h-3.5" /></button>
-          <button onClick={() => { triggerHaptic('light'); setViewMode('UNIT'); }} className={cn("p-1.5 rounded-md flex items-center justify-center transition-all", viewMode === 'UNIT' ? "bg-white dark:bg-gray-700 shadow-sm text-teal-600" : "text-gray-500")}><LayoutGrid className="w-3.5 h-3.5" /></button>
+        <div className="flex bg-gray-100 dark:bg-gray-800 p-0.5 rounded-lg shrink-0 ml-1 gap-0.5">
+          <button
+            type="button"
+            data-testid="appointments-view-list"
+            onClick={() => { triggerHaptic('light'); setViewMode('LIST'); }}
+            className={cn("px-2 py-1.5 rounded-md flex items-center gap-1 text-[11px] font-bold transition-all whitespace-nowrap", viewMode === 'LIST' ? "bg-white dark:bg-gray-700 shadow-sm text-teal-600" : "text-gray-500")}
+          >
+            <List className="w-3.5 h-3.5" />
+            <span>لیست</span>
+          </button>
+          <button
+            type="button"
+            data-testid="appointments-view-timeline"
+            onClick={() => { triggerHaptic('light'); setViewMode('TIMELINE'); }}
+            className={cn("px-2 py-1.5 rounded-md flex items-center gap-1 text-[11px] font-bold transition-all whitespace-nowrap", viewMode === 'TIMELINE' ? "bg-white dark:bg-gray-700 shadow-sm text-teal-600" : "text-gray-500")}
+          >
+            <Clock className="w-3.5 h-3.5" />
+            <span>تایم‌لاین روز</span>
+          </button>
+          <button
+            type="button"
+            data-testid="appointments-view-week"
+            onClick={() => { triggerHaptic('light'); setViewMode('WEEK'); }}
+            className={cn("px-2 py-1.5 rounded-md flex items-center gap-1 text-[11px] font-bold transition-all whitespace-nowrap", viewMode === 'WEEK' ? "bg-white dark:bg-gray-700 shadow-sm text-teal-600" : "text-gray-500")}
+          >
+            <CalendarIcon className="w-3.5 h-3.5" />
+            <span>هفتگی</span>
+          </button>
+          <button
+            type="button"
+            data-testid="appointments-view-unit"
+            onClick={() => { triggerHaptic('light'); setViewMode('UNIT'); }}
+            className={cn("px-2 py-1.5 rounded-md flex items-center gap-1 text-[11px] font-bold transition-all whitespace-nowrap", viewMode === 'UNIT' ? "bg-white dark:bg-gray-700 shadow-sm text-teal-600" : "text-gray-500")}
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+            <span>یونیت‌ها</span>
+          </button>
         </div>
+
+        <select
+          data-testid="appointments-doctor-filter"
+          value={doctorFilter}
+          onChange={(e) => {
+            triggerHaptic('light');
+            setDoctorFilter(e.target.value);
+          }}
+          className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700 shrink-0"
+          dir="rtl"
+        >
+          <option value="ALL">همه پزشکان</option>
+          {doctors.map((doc) => (
+            <option key={doc.id} value={doc.id}>
+              {doc.name}
+            </option>
+          ))}
+        </select>
         {[
           { id: 'ALL', label: 'همه' },
           { id: 'BOOKED', label: 'در انتظار' },
@@ -394,6 +472,180 @@ export default function Appointments() {
               })
             )}
           </div>
+        ) : viewMode === 'TIMELINE' ? (
+          <div
+            data-testid="appointments-day-timeline"
+            className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm ring-1 ring-gray-900/5 dark:ring-gray-100/10 overflow-hidden mb-8"
+          >
+            <div className="grid grid-cols-4 border-b border-gray-100 dark:border-gray-700 bg-gray-50/80 dark:bg-gray-900/50 text-xs font-black text-gray-700 dark:text-gray-200">
+              <div className="p-2.5 text-center border-l border-gray-100 dark:border-gray-700">ساعت</div>
+              {units.map((unitId) => (
+                <div
+                  key={unitId}
+                  className={cn(
+                    "p-2.5 text-center border-l last:border-l-0 border-gray-100 dark:border-gray-700",
+                    unitId === 'BLUE' ? "text-blue-700 dark:text-blue-300" :
+                    unitId === 'YELLOW' ? "text-amber-700 dark:text-amber-300" :
+                    "text-purple-700 dark:text-purple-300"
+                  )}
+                >
+                  {unitNames[unitId]}
+                </div>
+              ))}
+            </div>
+
+            <div className="divide-y divide-gray-100 dark:divide-gray-700/70">
+              {timelineHours.map((hour) => {
+                const timeLabel = `${String(hour).padStart(2, '0')}:00`;
+                return (
+                  <div key={hour} className="grid grid-cols-4 min-h-[64px]">
+                    <div className="p-2 flex items-center justify-center font-mono text-xs font-bold text-gray-500 dark:text-gray-400 bg-gray-50/40 dark:bg-gray-900/20 border-l border-gray-100 dark:border-gray-700/60 tabular-nums">
+                      {toPersianDigits(timeLabel)}
+                    </div>
+                    {units.map((unitId) => {
+                      const slotAppts = todayAppointments.filter(
+                        (a) => a.unitId === unitId && new Date(a.date).getHours() === hour
+                      );
+                      return (
+                        <div
+                          key={`${unitId}-${hour}`}
+                          className="p-1.5 border-l last:border-l-0 border-gray-100 dark:border-gray-700/60 flex flex-col gap-1 justify-center"
+                        >
+                          {slotAppts.length > 0 ? (
+                            slotAppts.map((appt) => {
+                              const patient = patients.find((p) => p.id === appt.patientId);
+                              const pName = patient
+                                ? `${patient.firstName} ${patient.lastName}`
+                                : appt.tempPatient
+                                  ? `${appt.tempPatient.firstName} ${appt.tempPatient.lastName}`
+                                  : 'بیمار';
+                              return (
+                                <div
+                                  key={appt.id}
+                                  className={cn(
+                                    "p-2 rounded-xl text-[11px] border transition-all",
+                                    unitId === 'BLUE'
+                                      ? "bg-blue-50/80 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800/60"
+                                      : unitId === 'YELLOW'
+                                        ? "bg-amber-50/80 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/60"
+                                        : "bg-purple-50/80 dark:bg-purple-950/40 border-purple-200 dark:border-purple-800/60"
+                                  )}
+                                >
+                                  <div className="flex items-center justify-between gap-1 font-bold text-gray-900 dark:text-white">
+                                    <span className="truncate">{pName}</span>
+                                    <span className="font-mono text-[10px] text-gray-500 tabular-nums shrink-0">
+                                      {toPersianDigits(format(new Date(appt.date), 'HH:mm'))}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-1 mt-1 text-[10px] text-gray-600 dark:text-gray-300">
+                                    <span className="truncate">{appt.type}</span>
+                                    {patient && (
+                                      <Link
+                                        to={`/treatments?patientId=${patient.id}`}
+                                        className="font-bold text-teal-600 dark:text-teal-400 hover:underline shrink-0"
+                                      >
+                                        چارت
+                                      </Link>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          ) : (
+                            <button
+                              type="button"
+                              data-testid={`timeline-slot-${unitId}-${hour}`}
+                              onClick={() => {
+                                triggerHaptic('light');
+                                setPrefilledSlot({ unitId, time: timeLabel });
+                                setIsModalOpen(true);
+                              }}
+                              className="w-full h-full min-h-[44px] rounded-xl border border-dashed border-gray-200 dark:border-gray-700 hover:border-teal-500 hover:bg-teal-50/40 dark:hover:bg-teal-950/20 text-[10px] font-bold text-gray-400 hover:text-teal-700 dark:hover:text-teal-300 transition-all flex items-center justify-center gap-1"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>رزرو {toPersianDigits(timeLabel)}</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : viewMode === 'WEEK' ? (
+          <div
+            data-testid="appointments-week-timeline"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pb-8"
+          >
+            {weekDays.map((day) => {
+              const blueCount = day.appointments.filter((a) => a.unitId === 'BLUE').length;
+              const yellowCount = day.appointments.filter((a) => a.unitId === 'YELLOW').length;
+              const purpleCount = day.appointments.filter((a) => a.unitId === 'PURPLE').length;
+              return (
+                <div
+                  key={day.offset}
+                  data-testid={`week-day-card-${day.offset}`}
+                  className="bg-white dark:bg-gray-800 rounded-2xl p-3.5 shadow-sm ring-1 ring-gray-900/5 dark:ring-gray-100/10 flex flex-col justify-between gap-3"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-gray-100 dark:border-gray-700">
+                      <div>
+                        <h3 className="font-black text-xs text-gray-900 dark:text-white">
+                          {toPersianDigits(format(day.date, 'EEEE d MMMM'))}
+                        </h3>
+                        <p className="text-[10px] text-gray-500 mt-0.5 tabular-nums">
+                          آبی: {toPersianDigits(blueCount)} · زرد: {toPersianDigits(yellowCount)} · بنفش: {toPersianDigits(purpleCount)}
+                        </p>
+                      </div>
+                      <span className="text-xs font-black text-teal-600 dark:text-teal-400 tabular-nums">
+                        {toPersianDigits(day.appointments.length)} نوبت
+                      </span>
+                    </div>
+
+                    {day.appointments.length === 0 ? (
+                      <p className="text-[11px] text-gray-400 py-4 text-center">بدون نوبت ثبت‌شده</p>
+                    ) : (
+                      <div className="space-y-1.5 max-h-44 overflow-y-auto no-scrollbar">
+                        {day.appointments.map((appt) => {
+                          const patient = patients.find((p) => p.id === appt.patientId);
+                          const pName = patient
+                            ? `${patient.firstName} ${patient.lastName}`
+                            : appt.tempPatient
+                              ? `${appt.tempPatient.firstName} ${appt.tempPatient.lastName}`
+                              : 'بیمار';
+                          return (
+                            <div
+                              key={appt.id}
+                              className="flex items-center justify-between gap-2 text-[11px] px-2.5 py-1.5 rounded-xl bg-gray-50 dark:bg-gray-900/60 border border-gray-100 dark:border-gray-700"
+                            >
+                              <span className="font-bold text-gray-800 dark:text-gray-200 truncate">{pName}</span>
+                              <span className="font-mono text-[10px] text-gray-500 tabular-nums shrink-0">
+                                {toPersianDigits(format(new Date(appt.date), 'HH:mm'))}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setSelectedDate(day.date);
+                      setViewMode('TIMELINE');
+                    }}
+                    className="w-full py-2 rounded-xl bg-teal-50 dark:bg-teal-900/30 hover:bg-teal-100 text-teal-700 dark:text-teal-300 text-xs font-bold transition-colors"
+                  >
+                    مشاهده تایم‌لاین این روز
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         ) : (
           <div className="flex gap-4 h-full overflow-x-auto snap-x snap-mandatory pb-4 pt-2">
             {units.map((unitId) => {
@@ -448,6 +700,7 @@ export default function Appointments() {
                             
                             <div className="relative">
                               <select
+                                data-testid={`unit-status-select-${appt.id}`}
                                 className="opacity-0 absolute inset-0 w-full h-full cursor-pointer z-10"
                                 value={appt.status}
                                 onChange={(e) => {
@@ -462,9 +715,9 @@ export default function Appointments() {
                                 <option value="IN_UNIT">درمانگاه (روی یونیت)</option>
                                 <option value="CONSULTATION_ONLY">فقط مشاوره</option>
                                 <option value="TREATED">درمان انجام شد</option>
-                                <option value="PENDING_PAYMENT">ارجاع به صندوق</option>
-                                <option value="COMPLETED">تسویه و بایگانی</option>
-                                <option value="CANCELLED">کنسل شده</option>
+                                {canManageAppointments && <option value="PENDING_PAYMENT">ارجاع به صندوق</option>}
+                                {canManageAppointments && <option value="COMPLETED">تسویه و بایگانی</option>}
+                                {canManageAppointments && <option value="CANCELLED">کنسل شده</option>}
                                 <option value="NO_SHOW">عدم حضور</option>
                               </select>
                               <div className="flex gap-2">
@@ -495,7 +748,13 @@ export default function Appointments() {
         <AddAppointmentModal
           initialPatientId={initialPatientId}
           initialCallerPhone={initialCallerPhone}
-          onClose={() => setIsModalOpen(false)}
+          initialUnitId={prefilledSlot?.unitId}
+          initialTime={prefilledSlot?.time}
+          initialDate={selectedDate}
+          onClose={() => {
+            setIsModalOpen(false);
+            setPrefilledSlot(null);
+          }}
         />
       )}
       {isWaitlistOpen && <WaitlistModal onClose={() => setIsWaitlistOpen(false)} />}

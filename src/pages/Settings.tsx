@@ -317,20 +317,48 @@ export default function Settings() {
             </button>
           </div>
 
-          {/* PWA Installation Card */}
-          <div className="bg-white dark:bg-slate-800 p-5 rounded-3xl border border-slate-100 dark:border-slate-700 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-teal-50 dark:bg-teal-900/40 text-teal-600 dark:text-teal-300 flex items-center justify-center">
-                <Smartphone className="w-5 h-5" />
+          {/* Unified Mobile Packaging Card (PWA / Android APK / iOS IPA) */}
+          <div
+            data-testid="settings-mobile-packaging-card"
+            className="bg-white dark:bg-slate-800 p-5 rounded-3xl border border-slate-100 dark:border-slate-700 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-teal-50 dark:bg-teal-900/40 text-teal-600 dark:text-teal-300 flex items-center justify-center">
+                  <Smartphone className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+                    نسخه موبایل و نصب روی گوشی (PWA / Android APK / iOS IPA)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    اجرای تمام‌صفحه با میان‌برهای صفحه اصلی، هپتیک بومی و زیرساخت خروجی Capacitor و TWA
+                  </p>
+                </div>
               </div>
-              <div>
-                <h3 className="font-bold text-sm text-slate-900 dark:text-white">نصب اپلیکیشن روی آیفون و اندروید (PWA)</h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  اجرای تمام‌صفحه، آیکون اختصاصی روی صفحه اصلی و دسترسی سریع در مطب
+              <PWAInstallButton />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+              <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/50">
+                <p className="text-[11px] font-black text-emerald-800 dark:text-emerald-300">PWA (آیفون و اندروید)</p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
+                  فعال و آماده نصب فوری با ۴ میان‌بر صفحه اصلی و کش آفلاین.
+                </p>
+              </div>
+              <div className="p-3 rounded-2xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-800/50">
+                <p className="text-[11px] font-black text-sky-800 dark:text-sky-300">Android APK / TWA</p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
+                  پیکربندی <span dir="ltr" className="font-mono">capacitor.config.ts</span> و <span dir="ltr" className="font-mono">assetlinks.json</span> آماده ساخت در Android Studio.
+                </p>
+              </div>
+              <div className="p-3 rounded-2xl bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200/70 dark:border-violet-800/50">
+                <p className="text-[11px] font-black text-violet-800 dark:text-violet-300">iOS IPA (آیفون)</p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
+                  پیکربندی <span dir="ltr" className="font-mono">ir.minadental.clinic</span> و پل هپتیک آماده آرشیو در Xcode.
                 </p>
               </div>
             </div>
-            <PWAInstallButton />
           </div>
 
           {/* Account Card */}

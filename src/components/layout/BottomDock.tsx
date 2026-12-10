@@ -1,35 +1,59 @@
 import React, { useState } from 'react';
 import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, Users, Calendar, CircleDollarSign, FlaskConical, Stethoscope, Wallet, Megaphone, Package, Globe, Bot, LayoutGrid, X, Image, UserCog, PieChart, ShieldPlus, TrendingUp } from 'lucide-react';
+import {
+  LayoutDashboard,
+  Users,
+  Calendar,
+  CircleDollarSign,
+  FlaskConical,
+  Stethoscope,
+  Wallet,
+  Megaphone,
+  Package,
+  Globe,
+  Bot,
+  LayoutGrid,
+  X,
+  Image,
+  UserCog,
+  PieChart,
+  ShieldPlus,
+  TrendingUp,
+  ChevronLeft,
+} from 'lucide-react';
 import { cn, toPersianDigits, triggerHaptic } from '../../utils';
 import { useAppStore } from '../../store';
+import { MODULE_THEMES } from '../../config/moduleThemes';
 
 const mainNavItems = [
-  { path: '/', icon: LayoutDashboard, label: 'داشبورد' },
-  { path: '/appointments', icon: Calendar, label: 'نوبت‌دهی', badge: 'appointments' },
-  { path: '/patients', icon: Users, label: 'بیماران' },
-  { path: '/treatments', icon: Stethoscope, label: 'درمان', badge: 'treatments' },
-  { path: '/finance', icon: CircleDollarSign, label: 'مالی', badge: 'finance' },
+  { path: '/', icon: LayoutDashboard, label: 'داشبورد', themeKey: 'dashboard' },
+  { path: '/appointments', icon: Calendar, label: 'نوبت‌دهی', badge: 'appointments', themeKey: 'appointments' },
+  { path: '/patients', icon: Users, label: 'بیماران', themeKey: 'patients' },
+  { path: '/treatments', icon: Stethoscope, label: 'درمان', badge: 'treatments', themeKey: 'treatments' },
+  { path: '/finance', icon: CircleDollarSign, label: 'مالی', badge: 'finance', themeKey: 'finance', requiresFinance: true },
 ];
 
 const moreNavItems = [
-  { path: '/imaging', icon: Image, label: 'رادیوگرافی' },
-  { path: '/insurances', icon: ShieldPlus, label: 'بیمه و تعرفه' },
-  { path: '/hr', icon: UserCog, label: 'پرسنل و پزشکان' },
-  { path: '/reports', icon: PieChart, label: 'گزارش‌ساز' },
-  { path: '/marketing', icon: TrendingUp, label: 'بازاریابی' },
-  { path: '/implants', icon: Stethoscope, label: 'ایمپلنت', badge: 'implants' },
-  { path: '/lab', icon: FlaskConical, label: 'لابراتوار', badge: 'lab' },
-  { path: '/personal-finance', icon: Wallet, label: 'مالی شخصی' },
-  { path: '/crm', icon: Megaphone, label: 'ارتباطات' },
-  { path: '/inventory', icon: Package, label: 'انبار', badge: 'inventory' },
-  { path: '/online-booking', icon: Globe, label: 'نوبت آنلاین' },
-  { path: '/ai-assistant', icon: Bot, label: 'دستیار AI' },
+  { path: '/lab', icon: FlaskConical, label: 'لابراتوار', badge: 'lab', themeKey: 'lab' },
+  { path: '/implants', icon: Stethoscope, label: 'ایمپلنت', badge: 'implants', themeKey: 'implants' },
+  { path: '/imaging', icon: Image, label: 'رادیوگرافی', themeKey: 'imaging' },
+  { path: '/inventory', icon: Package, label: 'انبار', badge: 'inventory', themeKey: 'inventory' },
+  { path: '/insurances', icon: ShieldPlus, label: 'بیمه و تعرفه', themeKey: 'insurances' },
+  { path: '/hr', icon: UserCog, label: 'پرسنل و پزشکان', themeKey: 'hr' },
+  { path: '/reports', icon: PieChart, label: 'گزارش‌ساز', themeKey: 'reports', requiresFinance: true },
+  { path: '/personal-finance', icon: Wallet, label: 'مالی شخصی', themeKey: 'personalFinance', requiresFinance: true },
+  { path: '/crm', icon: Megaphone, label: 'ارتباطات', themeKey: 'crm' },
+  { path: '/marketing', icon: TrendingUp, label: 'بازاریابی', themeKey: 'marketing' },
+  { path: '/online-booking', icon: Globe, label: 'نوبت آنلاین', themeKey: 'onlineBooking' },
+  { path: '/ai-assistant', icon: Bot, label: 'دستیار هوشمند', themeKey: 'aiAssistant' },
 ];
 
 export function BottomDock() {
-  const { appointments, labOrders, implantCases, inventoryItems } = useAppStore();
+  const { appointments, labOrders, implantCases, inventoryItems, canViewFinance } = useAppStore();
   const [isMoreOpen, setIsMoreOpen] = useState(false);
+
+  const visibleMainItems = mainNavItems.filter((item) => !item.requiresFinance || canViewFinance);
+  const visibleMoreItems = moreNavItems.filter((item) => !item.requiresFinance || canViewFinance);
 
   const getBadgeCount = (badgeType?: string) => {
     if (!badgeType) return 0;
@@ -43,7 +67,7 @@ export function BottomDock() {
       case 'inventory':
         return inventoryItems.filter((i) => i.stock <= i.minStock).length;
       case 'finance':
-        return appointments.filter((a) => a.status === 'PENDING_PAYMENT').length;
+        return canViewFinance ? appointments.filter((a) => a.status === 'PENDING_PAYMENT').length : 0;
       case 'appointments':
         return appointments.filter((a) => a.status === 'BOOKED' || a.status === 'CONFIRMED').length;
       default:
@@ -55,111 +79,172 @@ export function BottomDock() {
     <>
       {/* More Menu Overlay */}
       {isMoreOpen && (
-        <div className="fixed inset-0 z-40 bg-gray-900/40 backdrop-blur-sm animate-in fade-in" onClick={() => setIsMoreOpen(false)} />
+        <div
+          className="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-sm animate-in fade-in"
+          onClick={() => {
+            triggerHaptic('light');
+            setIsMoreOpen(false);
+          }}
+        />
       )}
 
-      {/* More Menu Sheet */}
-      <div className={cn(
-        "fixed bottom-[88px] left-4 right-4 z-40 bg-white dark:bg-gray-800 rounded-3xl shadow-2xl p-4 transition-transform duration-300 transform",
-        isMoreOpen ? "translate-y-0 opacity-100" : "translate-y-10 opacity-0 pointer-events-none"
-      )} dir="rtl">
-        <div className="flex justify-between items-center mb-4">
-          <h3 className="font-bold text-gray-900 dark:text-white">سایر بخش‌ها</h3>
-          <button onClick={() => { triggerHaptic('light'); setIsMoreOpen(false); }} className="p-2 bg-gray-100 dark:bg-gray-700 rounded-full text-gray-500">
-            <X className="w-5 h-5" />
+      {/* More Menu Sheet — 2-Column Edge-to-Edge QBank Curved Tactile Tiles */}
+      <div
+        className={cn(
+          'fixed bottom-[86px] left-2 right-2 sm:left-4 sm:right-4 max-w-3xl mx-auto z-40 liquid-glass rounded-[28px] p-3.5 transition-all duration-300 ease-out max-h-[70vh] overflow-y-auto no-scrollbar',
+          isMoreOpen
+            ? 'translate-y-0 opacity-100 scale-100'
+            : 'translate-y-6 opacity-0 scale-[0.98] pointer-events-none'
+        )}
+        dir="rtl"
+      >
+        <div className="flex justify-between items-center mb-3 px-1">
+          <div>
+            <h3 className="font-black text-sm text-slate-900 dark:text-white">ماژول‌های کلینیک</h3>
+            <p className="text-[10px] text-slate-500 dark:text-slate-400">
+              هر بخش با رنگ اختصاصی و دسترسی مستقیم
+            </p>
+          </div>
+          <button
+            onClick={() => {
+              triggerHaptic('light');
+              setIsMoreOpen(false);
+            }}
+            aria-label="بستن منوی ماژول‌ها"
+            className="tactile-key p-2 bg-slate-100/90 dark:bg-slate-800 rounded-2xl text-slate-500 hover:text-slate-900 dark:hover:text-white"
+          >
+            <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="grid grid-cols-3 gap-3">
-          {moreNavItems.map(item => {
+
+        <div data-testid="bottom-dock-more-grid" className="grid grid-cols-2 gap-2.5">
+          {visibleMoreItems.map((item) => {
             const badgeCount = getBadgeCount(item.badge);
+            const theme = MODULE_THEMES[item.themeKey] || MODULE_THEMES.dashboard;
             return (
               <NavLink
                 key={item.path}
                 to={item.path}
-                onClick={() => { triggerHaptic('light'); setIsMoreOpen(false); }}
-                className={({ isActive }) => cn(
-                  "flex flex-col items-center justify-center p-2 sm:p-3 rounded-2xl gap-1 sm:gap-2 transition-colors",
-                  isActive ? "bg-teal-50 text-teal-600 dark:bg-teal-900/30" : "bg-gray-50 hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-300"
-                )}
+                onClick={() => {
+                  triggerHaptic('medium');
+                  setIsMoreOpen(false);
+                }}
+                className={({ isActive }) =>
+                  cn(
+                    'tactile-key qbank-tile relative flex items-center justify-between px-3.5 py-3.5 border transition-all min-h-[60px]',
+                    theme.tileBg,
+                    theme.tileBorder,
+                    isActive && 'ring-2 ring-offset-1 ring-slate-900/20 dark:ring-white/30'
+                  )
+                }
               >
-                <div className="relative">
-                  <item.icon className="w-6 h-6" />
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={cn(
+                      'w-10 h-10 rounded-2xl flex items-center justify-center shrink-0',
+                      theme.iconBg,
+                      theme.iconText
+                    )}
+                  >
+                    <item.icon className="w-5 h-5" strokeWidth={2.2} />
+                  </div>
+                  <span className="text-xs font-black text-slate-800 dark:text-slate-100 truncate">
+                    {item.label}
+                  </span>
+                </div>
+
+                {/* Corner Badge / Action Arrow — Never overlaps icon */}
+                <div className="flex items-center gap-1.5 shrink-0">
                   {badgeCount > 0 && (
                     <span
                       data-testid={item.badge ? `dock-badge-${item.badge}` : undefined}
-                      className="absolute -top-1.5 -right-2 bg-red-500 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-full border-2 border-white dark:border-gray-800"
+                      className="min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center tabular-nums"
                     >
                       {toPersianDigits(badgeCount)}
                     </span>
                   )}
+                  <ChevronLeft className={cn('w-4 h-4 opacity-60', theme.iconText)} />
                 </div>
-                <span className="text-xs font-bold text-center">{item.label}</span>
               </NavLink>
             );
           })}
         </div>
       </div>
 
-      {/* Main Dock */}
-      <div className="fixed bottom-0 left-0 right-0 z-50 px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-2 bg-gradient-to-t from-white via-white to-transparent dark:from-gray-900 dark:via-gray-900">
-        <nav className="mx-auto max-w-full flex items-center justify-between bg-white dark:bg-gray-800 px-2 py-3 rounded-2xl shadow-xl shadow-teal-900/5 ring-1 ring-gray-900/5 dark:ring-gray-100/10" dir="rtl">
-          {mainNavItems.map((item) => {
+      {/* Floating 2026 Liquid-Glass Main Bottom Dock */}
+      <div className="fixed bottom-0 left-0 right-0 z-50 px-2.5 sm:px-4 pb-[calc(0.85rem+env(safe-area-inset-bottom))] pt-2 pointer-events-none">
+        <nav
+          data-testid="bottom-dock-nav"
+          className="liquid-dock pointer-events-auto mx-auto max-w-2xl flex items-center justify-between px-1.5 py-1.5 rounded-[26px] gap-1"
+          dir="rtl"
+        >
+          {visibleMainItems.map((item) => {
             const badgeCount = getBadgeCount(item.badge);
+            const theme = MODULE_THEMES[item.themeKey] || MODULE_THEMES.dashboard;
             return (
-            <NavLink
-              key={item.path}
-              to={item.path}
-              className={({ isActive }) =>
-                cn(
-                  "relative flex flex-col items-center justify-center p-2 rounded-xl transition-all duration-300 ease-out flex-1",
-                  isActive 
-                    ? "text-teal-600 dark:text-teal-400 bg-teal-50 dark:bg-teal-900/20" 
-                    : "text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200"
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <div className="relative">
-                    <item.icon 
-                      strokeWidth={isActive ? 2.5 : 2} 
-                      className={cn(
-                        "w-6 h-6 mb-1 transition-transform duration-300",
-                        isActive && "-translate-y-0.5"
-                      )} 
-                    />
+              <NavLink
+                key={item.path}
+                to={item.path}
+                onClick={() => triggerHaptic('light')}
+                className={({ isActive }) =>
+                  cn(
+                    'tactile-key relative flex flex-col items-center justify-center py-2 px-1.5 rounded-[20px] flex-1 min-h-[52px]',
+                    isActive
+                      ? cn(theme.activeBg, theme.activeText, 'shadow-sm')
+                      : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                  )
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    {/* Corner Counter Badge — clean separation from icon */}
                     {badgeCount > 0 && (
                       <span
                         data-testid={item.badge ? `dock-badge-${item.badge}` : undefined}
-                        className="absolute -top-1.5 -right-2 bg-red-500 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-full border-2 border-white dark:border-gray-800"
+                        className="absolute top-1 left-2 min-w-[16px] h-4 px-1 bg-rose-600 text-white text-[9px] font-black rounded-full flex items-center justify-center tabular-nums"
                       >
                         {toPersianDigits(badgeCount)}
                       </span>
                     )}
-                  </div>
-                  <span className={cn(
-                    "text-[10px] font-medium transition-all duration-300 whitespace-nowrap",
-                    isActive ? "opacity-100 font-bold" : "opacity-70"
-                  )}>
-                    {item.label}
-                  </span>
-                </>
-              )}
-            </NavLink>
-          )})}
-          
+                    <item.icon
+                      strokeWidth={isActive ? 2.4 : 1.9}
+                      className={cn(
+                        'w-5 h-5 mb-0.5 transition-transform duration-200',
+                        isActive && 'scale-105'
+                      )}
+                    />
+                    <span
+                      className={cn(
+                        'text-[10px] whitespace-nowrap transition-opacity',
+                        isActive ? 'font-black opacity-100' : 'font-semibold opacity-75'
+                      )}
+                    >
+                      {item.label}
+                    </span>
+                  </>
+                )}
+              </NavLink>
+            );
+          })}
+
           {/* More Button */}
           <button
-            onClick={() => { triggerHaptic('light'); setIsMoreOpen(!isMoreOpen); }}
+            type="button"
+            onClick={() => {
+              triggerHaptic('medium');
+              setIsMoreOpen((v) => !v);
+            }}
             className={cn(
-              "relative flex flex-col items-center justify-center p-2 rounded-xl transition-all duration-300 ease-out flex-1",
+              'tactile-key relative flex flex-col items-center justify-center py-2 px-1.5 rounded-[20px] flex-1 min-h-[52px]',
               isMoreOpen
-                ? "text-teal-600 dark:text-teal-400 bg-teal-50 dark:bg-teal-900/20" 
-                : "text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200"
+                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
+                : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             )}
           >
-            <LayoutGrid strokeWidth={isMoreOpen ? 2.5 : 2} className={cn("w-6 h-6 mb-1 transition-transform duration-300", isMoreOpen && "-translate-y-0.5")} />
-            <span className={cn("text-[10px] font-medium transition-all duration-300 whitespace-nowrap", isMoreOpen ? "opacity-100 font-bold" : "opacity-70")}>بیشتر</span>
+            <LayoutGrid strokeWidth={isMoreOpen ? 2.4 : 1.9} className="w-5 h-5 mb-0.5" />
+            <span className={cn('text-[10px] whitespace-nowrap', isMoreOpen ? 'font-black' : 'font-semibold opacity-75')}>
+              بیشتر
+            </span>
           </button>
         </nav>
       </div>

@@ -23,6 +23,30 @@ export function toEnglishDigits(input: string | number): string {
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632));
 }
 
+// Extract clinical medical safety flags for high-visibility chairside & dashboard alerts
+export function getPatientMedicalFlags(patient?: {
+  allergies?: string;
+  medicalHistory?: string;
+  diabetic?: boolean;
+  bloodPressure?: boolean;
+} | null): string[] {
+  if (!patient) return [];
+  const flags: string[] = [];
+  if (patient.allergies && patient.allergies.trim()) {
+    flags.push(`آلرژی: ${patient.allergies.trim()}`);
+  }
+  if (patient.diabetic) {
+    flags.push('دیابت');
+  }
+  if (patient.bloodPressure) {
+    flags.push('فشار خون بالا');
+  }
+  if (patient.medicalHistory && patient.medicalHistory.trim()) {
+    flags.push(`سابقه پزشکی: ${patient.medicalHistory.trim()}`);
+  }
+  return flags;
+}
+
 export function normalizePhone(phone: string): string | null {
   if (!phone) return null;
   // Convert Persian/Arabic digits to English
@@ -96,27 +120,63 @@ export function searchPatients(patients: any[], query: string) {
   });
 }
 
-export function triggerHaptic(type: 'light' | 'medium' | 'heavy' | 'success' | 'warning' | 'error' = 'light') {
-  if (typeof window !== 'undefined' && window.navigator && window.navigator.vibrate) {
-    switch (type) {
-      case 'light':
-        window.navigator.vibrate(10);
-        break;
-      case 'medium':
-        window.navigator.vibrate(20);
-        break;
-      case 'heavy':
-        window.navigator.vibrate(30);
-        break;
-      case 'success':
-        window.navigator.vibrate([10, 30, 20]);
-        break;
-      case 'warning':
-        window.navigator.vibrate([20, 30, 20]);
-        break;
-      case 'error':
-        window.navigator.vibrate([30, 40, 30, 40, 30]);
-        break;
+type HapticStyle = 'light' | 'medium' | 'heavy' | 'success' | 'warning' | 'error';
+
+interface CapacitorHapticsBridge {
+  impact?: (opts: { style: 'LIGHT' | 'MEDIUM' | 'HEAVY' }) => Promise<void>;
+  notification?: (opts: { type: 'SUCCESS' | 'WARNING' | 'ERROR' }) => Promise<void>;
+  selectionChanged?: () => Promise<void>;
+}
+
+export function triggerHaptic(type: HapticStyle = 'light') {
+  if (typeof window === 'undefined') return;
+
+  // 1. Native Capacitor Haptics bridge (iOS Taptic Engine / Android Native Haptics in IPA/APK)
+  const capPlugins = (
+    window as unknown as {
+      Capacitor?: { Plugins?: { Haptics?: CapacitorHapticsBridge } };
+    }
+  ).Capacitor?.Plugins;
+
+  if (capPlugins?.Haptics) {
+    try {
+      if (type === 'light') void capPlugins.Haptics.impact?.({ style: 'LIGHT' });
+      else if (type === 'medium') void capPlugins.Haptics.impact?.({ style: 'MEDIUM' });
+      else if (type === 'heavy') void capPlugins.Haptics.impact?.({ style: 'HEAVY' });
+      else if (type === 'success') void capPlugins.Haptics.notification?.({ type: 'SUCCESS' });
+      else if (type === 'warning') void capPlugins.Haptics.notification?.({ type: 'WARNING' });
+      else if (type === 'error') void capPlugins.Haptics.notification?.({ type: 'ERROR' });
+      return;
+    } catch {
+      // Fall through to Web Vibration API
+    }
+  }
+
+  // 2. Web Vibration API (Android Chrome PWA & supported browsers)
+  if (window.navigator && typeof window.navigator.vibrate === 'function') {
+    try {
+      switch (type) {
+        case 'light':
+          window.navigator.vibrate(10);
+          break;
+        case 'medium':
+          window.navigator.vibrate(18);
+          break;
+        case 'heavy':
+          window.navigator.vibrate(28);
+          break;
+        case 'success':
+          window.navigator.vibrate([10, 28, 18]);
+          break;
+        case 'warning':
+          window.navigator.vibrate([18, 28, 18]);
+          break;
+        case 'error':
+          window.navigator.vibrate([28, 36, 28, 36, 28]);
+          break;
+      }
+    } catch {
+      // Ignore blocked vibration contexts
     }
   }
 }

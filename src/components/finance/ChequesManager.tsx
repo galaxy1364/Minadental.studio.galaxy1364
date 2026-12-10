@@ -18,7 +18,7 @@ import {
 import { useAppStore } from '../../store';
 import { ChequeKind, ChequeStatus } from '../../types';
 import { cn, toPersianDigits, triggerHaptic } from '../../utils';
-import { formatJalaliShort, parseNumericInput } from '../../utils/financeEngine';
+import { formatJalaliShort, parseNumericInput, validateSayadiNumber } from '../../utils/financeEngine';
 import { differenceInCalendarDays, startOfDay } from 'date-fns-jalali';
 
 const IRANIAN_BANKS = [
@@ -56,6 +56,7 @@ export function ChequesManager({ searchQuery = '' }: ChequesManagerProps) {
   const [newChequeKind, setNewChequeKind] = useState<ChequeKind>('CLEARING');
   const [editingReminderId, setEditingReminderId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [sayadiError, setSayadiError] = useState<string | null>(null);
   const [busyChequeId, setBusyChequeId] = useState<string | null>(null);
   const submitLockRef = useRef(false);
   const idempotencyKeyRef = useRef(`chq-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
@@ -173,6 +174,13 @@ export function ChequesManager({ searchQuery = '' }: ChequesManagerProps) {
     e.preventDefault();
     const numericAmount = parseNumericInput(form.amount);
     if (!form.patientId || !form.sayadiNumber.trim() || numericAmount <= 0) return;
+    const sayadiCheck = validateSayadiNumber(form.sayadiNumber);
+    if (!sayadiCheck.valid) {
+      setSayadiError(sayadiCheck.error);
+      triggerHaptic('error');
+      return;
+    }
+    setSayadiError(null);
     if (submitLockRef.current || isSubmitting) return;
 
     submitLockRef.current = true;
@@ -182,7 +190,7 @@ export function ChequesManager({ searchQuery = '' }: ChequesManagerProps) {
       await addCheque({
         patientId: form.patientId,
         chequeKind: newChequeKind,
-        sayadiNumber: form.sayadiNumber.trim(),
+        sayadiNumber: sayadiCheck.normalized,
         bankName: form.bankName,
         issuerName: form.issuerName.trim() || 'صادرکننده',
         issuerMobile: form.issuerMobile.trim() || undefined,
@@ -722,9 +730,20 @@ export function ChequesManager({ searchQuery = '' }: ChequesManagerProps) {
                     dir="ltr"
                     placeholder="مثلاً 6219861045238912"
                     value={form.sayadiNumber}
-                    onChange={(e) => setForm((f) => ({ ...f, sayadiNumber: e.target.value }))}
-                    className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-mono text-left text-slate-900 dark:text-white"
+                    onChange={(e) => {
+                      setSayadiError(null);
+                      setForm((f) => ({ ...f, sayadiNumber: e.target.value }));
+                    }}
+                    className={cn(
+                      'w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border rounded-xl font-mono text-left text-slate-900 dark:text-white',
+                      sayadiError ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-200 dark:border-slate-700'
+                    )}
                   />
+                  {sayadiError && (
+                    <p data-testid="cheque-sayadi-error" className="text-[11px] font-bold text-rose-600 dark:text-rose-400 mt-1">
+                      {sayadiError}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">نام بانک</label>

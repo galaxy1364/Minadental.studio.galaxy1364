@@ -12,10 +12,24 @@ import {
   X,
   Building2,
   Stethoscope,
+  ChevronDown,
+  ChevronUp,
+  BellPlus,
+  Printer,
+  Sliders,
 } from 'lucide-react';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
 import { formatJalaliShort, parseNumericInput } from '../utils/financeEngine';
+import { printOfficialClinicReport } from '../utils/exportPrint';
 import { LabOrder } from '../types';
+
+const LAB_PIPELINE_STEPS: { id: LabOrder['status']; label: string }[] = [
+  { id: 'SENT', label: 'ارسال قالب' },
+  { id: 'RECEIVED', label: 'دریافت از لابراتوار' },
+  { id: 'QC', label: 'کنترل کیفیت (QC)' },
+  { id: 'REWORK', label: 'اصلاح / عودت' },
+  { id: 'DELIVERED', label: 'تحویل بیمار' },
+];
 
 export default function Lab() {
   const {
@@ -26,16 +40,29 @@ export default function Lab() {
     addLabOrder,
     updateLabOrderStatus,
     addLabDirectoryEntry,
+    addCustomReminder,
   } = useAppStore();
 
   const [searchParams] = useSearchParams();
-  const [activeTab, setActiveTab] = useState<'ALL' | 'SENT' | 'DELAYED' | 'RECEIVED' | 'DELIVERED' | 'DIRECTORY'>('ALL');
+  const [activeTab, setActiveTab] = useState<
+    'ALL' | 'SENT' | 'DELAYED' | 'RECEIVED' | 'QC' | 'DELIVERED' | 'DIRECTORY' | 'SETTINGS'
+  >('ALL');
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get('q') || '');
   const [isSearchOpen, setIsSearchOpen] = useState(() => Boolean(searchParams.get('q')));
   const [isAddOrderOpen, setIsAddOrderOpen] = useState(false);
   const [isAddLabOpen, setIsAddLabOpen] = useState(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
+  const [collapsedOrders, setCollapsedOrders] = useState<Record<string, boolean>>({});
+  const [confirmedReminders, setConfirmedReminders] = useState<Record<string, boolean>>({});
+  const [slaSettings, setSlaSettings] = useState({
+    reminderDaysBefore: 2,
+    fixedDefaultDays: 7,
+    removableDefaultDays: 10,
+    autoFlagOverdue: true,
+  });
+
   const submitOrderLockRef = useRef(false);
+  const reminderLockRef = useRef<Record<string, boolean>>({});
   const orderIdemKeyRef = useRef(`lab-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
 
   useEffect(() => {
@@ -70,17 +97,22 @@ export default function Lab() {
       (o) => o.status === 'DELAYED' || (o.status === 'SENT' && new Date(o.expectedDate).getTime() < Date.now())
     ).length;
     const sent = labOrders.filter((o) => o.status === 'SENT').length;
+    const qcCount = labOrders.filter((o) => o.status === 'QC' || o.status === 'REWORK').length;
     const delivered = labOrders.filter((o) => o.status === 'DELIVERED' || o.status === 'RECEIVED').length;
     const totalCost = labOrders.reduce((s, o) => s + (o.cost || 0), 0);
-    return { delayed, sent, delivered, totalCost };
+    return { delayed, sent, qcCount, delivered, totalCost };
   }, [labOrders]);
 
   const filteredOrders = useMemo(() => {
     return labOrders.filter((order) => {
-      if (activeTab !== 'ALL' && activeTab !== 'DIRECTORY') {
+      if (activeTab !== 'ALL' && activeTab !== 'DIRECTORY' && activeTab !== 'SETTINGS') {
         if (activeTab === 'DELAYED') {
-          const overdue = order.status === 'DELAYED' || (order.status === 'SENT' && new Date(order.expectedDate).getTime() < Date.now());
+          const overdue =
+            order.status === 'DELAYED' ||
+            (order.status === 'SENT' && new Date(order.expectedDate).getTime() < Date.now());
           if (!overdue) return false;
+        } else if (activeTab === 'QC') {
+          if (order.status !== 'QC' && order.status !== 'REWORK') return false;
         } else if (order.status !== activeTab) {
           return false;
         }
@@ -134,6 +166,63 @@ export default function Lab() {
     }
   };
 
+  const handleCreateOrderReminder = async (order: LabOrder) => {
+    if (reminderLockRef.current[order.id]) return;
+    reminderLockRef.current[order.id] = true;
+    try {
+      triggerHaptic('success');
+      const patient = patients.find((p) => p.id === order.patientId);
+      const pName = patient ? `${patient.firstName} ${patient.lastName}` : 'بیمار';
+      setConfirmedReminders((prev) => ({ ...prev, [order.id]: true }));
+      await addCustomReminder({
+        title: `پیگیری سفارش لابراتوار ${order.labName} (${pName}${order.toothNumber ? ` • دندان ${order.toothNumber}` : ''})`,
+        description: `کد پیگیری: ${order.trackingCode || order.id} — تحویل موردانتظار: ${formatJalaliShort(order.expectedDate)}`,
+        dueDate: order.expectedDate,
+        category: 'FOLLOW_UP',
+        patientId: order.patientId,
+        daysBefore: slaSettings.reminderDaysBefore,
+        priority: 'HIGH',
+      });
+    } finally {
+      reminderLockRef.current[order.id] = false;
+    }
+  };
+
+  const handlePrintLabReport = () => {
+    triggerHaptic('light');
+    printOfficialClinicReport({
+      title: 'گزارش رسمی سفارش‌های لابراتوار و وضعیت SLA',
+      subtitle: `تعداد کل سفارش‌ها: ${toPersianDigits(labOrders.length)} | دارای تأخیر: ${toPersianDigits(stats.delayed)}`,
+      summaryItems: [
+        { label: 'در انتظار دریافت', value: `${toPersianDigits(stats.sent)} سفارش`, accent: 'teal' },
+        { label: 'دارای تأخیر SLA', value: `${toPersianDigits(stats.delayed)} سفارش`, accent: 'rose' },
+        { label: 'دریافت و تحویل شده', value: `${toPersianDigits(stats.delivered)} سفارش`, accent: 'emerald' },
+      ],
+      sections: [
+        {
+          heading: 'فهرست سفارش‌های لابراتوار',
+          columns: ['کد پیگیری', 'بیمار', 'دندان', 'لابراتوار', 'پزشک', 'تاریخ ارسال', 'موعد تحویل', 'وضعیت', 'هزینه (تومان)'],
+          rows: labOrders.map((o) => {
+            const p = patients.find((x) => x.id === o.patientId);
+            const d = doctors.find((x) => x.id === o.doctorId);
+            const st = statusLabels[o.status]?.label || o.status;
+            return [
+              o.trackingCode || o.id,
+              p ? `${p.firstName} ${p.lastName}` : '—',
+              o.toothNumber || '—',
+              o.labName,
+              d?.name || '—',
+              formatJalaliShort(o.sentDate),
+              formatJalaliShort(o.expectedDate),
+              st,
+              toPersianDigits((o.cost || 0).toLocaleString()),
+            ];
+          }),
+        },
+      ],
+    });
+  };
+
   const handleSubmitLab = (e: React.FormEvent) => {
     e.preventDefault();
     if (!labForm.name.trim()) return;
@@ -169,7 +258,7 @@ export default function Lab() {
             مدیریت لابراتوار (رفت و برگشت)
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            ثبت سفارش پروتز ثابت و متحرک، پیگیری تأخیرها و اتصال مستقیم به یادآوری کلینیک
+            خط روند تعاملی پروتز ثابت و متحرک، پیگیری SLA و اتصال مستقیم به یادآوری هوشمند کلینیک
           </p>
         </div>
 
@@ -224,15 +313,18 @@ export default function Lab() {
       {/* Horizontal Chips Bar */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
         {[
-          { id: 'ALL', label: `همه سفارش‌ها (${toPersianDigits(labOrders.length)})` },
-          { id: 'SENT', label: 'ارسال‌شده' },
-          { id: 'DELAYED', label: `تأخیردار (${toPersianDigits(stats.delayed)})` },
-          { id: 'RECEIVED', label: 'دریافت‌شده' },
-          { id: 'DELIVERED', label: 'تحویل بیمار' },
-          { id: 'DIRECTORY', label: `لیست لابراتوارها (${toPersianDigits(labDirectory.length)})` },
+          { id: 'ALL', label: `همه سفارش‌ها (${toPersianDigits(labOrders.length)})`, testId: 'lab-tab-all' },
+          { id: 'SENT', label: 'ارسال‌شده', testId: 'lab-tab-sent' },
+          { id: 'DELAYED', label: `تأخیردار (${toPersianDigits(stats.delayed)})`, testId: 'lab-tab-delayed' },
+          { id: 'RECEIVED', label: 'دریافت‌شده', testId: 'lab-tab-received' },
+          { id: 'QC', label: `کنترل کیفیت و اصلاح (${toPersianDigits(stats.qcCount)})`, testId: 'lab-tab-qc' },
+          { id: 'DELIVERED', label: 'تحویل بیمار', testId: 'lab-tab-delivered' },
+          { id: 'DIRECTORY', label: `لیست لابراتوارها (${toPersianDigits(labDirectory.length)})`, testId: 'lab-tab-directory' },
+          { id: 'SETTINGS', label: 'تنظیمات یادآوری و SLA', testId: 'lab-tab-settings' },
         ].map((tab) => (
           <button
             key={tab.id}
+            data-testid={tab.testId}
             onClick={() => {
               triggerHaptic('light');
               setActiveTab(tab.id as any);
@@ -262,8 +354,85 @@ export default function Lab() {
         </div>
       )}
 
-      {/* Lab Directory Tab */}
-      {activeTab === 'DIRECTORY' ? (
+      {/* SLA & Reminder Settings Tab */}
+      {activeTab === 'SETTINGS' ? (
+        <div
+          data-testid="lab-sla-settings-panel"
+          className="bg-white dark:bg-slate-800 rounded-3xl p-5 border border-slate-100 dark:border-slate-700 shadow-sm space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-violet-100 dark:bg-violet-900/40 text-violet-600 flex items-center justify-center">
+                <Sliders className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-black text-slate-900 dark:text-white">
+                  تنظیمات یادآوری ارسال و دریافت لابراتوار (SLA)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  تعیین مهلت استاندارد ساخت پروتزهای ثابت و متحرک و هشدار خودکار پیش از موعد تحویل بیمار
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="lab-print-report-btn"
+              onClick={handlePrintLabReport}
+              className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm"
+            >
+              <Printer className="w-3.5 h-3.5" /> چاپ رسمی گزارش لابراتوار (A4)
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700">
+              <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                یادآوری پیش از موعد تحویل (روز قبل)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={14}
+                value={slaSettings.reminderDaysBefore}
+                onChange={(e) =>
+                  setSlaSettings((p) => ({ ...p, reminderDaysBefore: Math.max(1, parseInt(e.target.value, 10) || 2) }))
+                }
+                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-black text-center"
+              />
+            </div>
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700">
+              <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                زمان استاندارد پروتز ثابت (روز)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={30}
+                value={slaSettings.fixedDefaultDays}
+                onChange={(e) =>
+                  setSlaSettings((p) => ({ ...p, fixedDefaultDays: Math.max(1, parseInt(e.target.value, 10) || 7) }))
+                }
+                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-black text-center"
+              />
+            </div>
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700">
+              <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                زمان استاندارد پروتز متحرک (روز)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={45}
+                value={slaSettings.removableDefaultDays}
+                onChange={(e) =>
+                  setSlaSettings((p) => ({ ...p, removableDefaultDays: Math.max(1, parseInt(e.target.value, 10) || 10) }))
+                }
+                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-black text-center"
+              />
+            </div>
+          </div>
+        </div>
+      ) : activeTab === 'DIRECTORY' ? (
         <div className="space-y-3">
           <div className="flex justify-between items-center">
             <h2 className="text-sm font-black text-slate-800 dark:text-white">لیست لابراتوارهای طرف قرارداد</h2>
@@ -319,12 +488,15 @@ export default function Lab() {
                 order.status === 'DELAYED' ||
                 (order.status === 'SENT' && new Date(order.expectedDate).getTime() < Date.now());
               const st = statusLabels[order.status] || statusLabels.SENT;
+              const isCollapsed = Boolean(collapsedOrders[order.id]);
+              const currentStepIdx = LAB_PIPELINE_STEPS.findIndex((s) => s.id === order.status);
 
               return (
                 <div
                   key={order.id}
+                  data-testid={`lab-order-card-${order.id}`}
                   className={cn(
-                    'bg-white dark:bg-slate-800 p-4 rounded-2xl border shadow-sm transition-all',
+                    'bg-white dark:bg-slate-800 p-4 rounded-2xl border shadow-sm transition-all space-y-3',
                     isOverdue ? 'border-red-300 dark:border-red-800' : 'border-slate-100 dark:border-slate-700'
                   )}
                 >
@@ -335,7 +507,10 @@ export default function Lab() {
                           {patient ? `${patient.firstName} ${patient.lastName}` : 'بیمار نامشخص'}
                         </h3>
                         {order.toothNumber && (
-                          <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700 text-xs font-mono font-bold text-slate-700 dark:text-slate-200" dir="ltr">
+                          <span
+                            className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700 text-xs font-mono font-bold text-slate-700 dark:text-slate-200"
+                            dir="ltr"
+                          >
                             {order.toothNumber}
                           </span>
                         )}
@@ -354,8 +529,105 @@ export default function Lab() {
                           </span>
                         )}
                       </div>
+                    </div>
 
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mt-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {confirmedReminders[order.id] ? (
+                        <span
+                          data-testid={`lab-reminder-confirmed-${order.id}`}
+                          className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> یادآوری ثبت شد
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid={`lab-create-reminder-btn-${order.id}`}
+                          onClick={() => handleCreateOrderReminder(order)}
+                          className="px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800 text-[11px] font-bold flex items-center gap-1 hover:bg-amber-100"
+                        >
+                          <BellPlus className="w-3.5 h-3.5" /> ثبت یادآوری پیگیری
+                        </button>
+                      )}
+                      {order.labPhone && (
+                        <a
+                          href={`tel:${order.labPhone}`}
+                          className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1 hover:bg-slate-200"
+                        >
+                          <Phone className="w-3.5 h-3.5" /> تماس
+                        </a>
+                      )}
+                      <select
+                        value={order.status}
+                        onChange={(e) => {
+                          triggerHaptic('light');
+                          updateLabOrderStatus(order.id, e.target.value as LabOrder['status']);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-violet-50 dark:bg-violet-900/30 text-violet-700 dark:text-violet-200 border border-violet-200 dark:border-violet-800 text-xs font-bold outline-none"
+                      >
+                        <option value="SENT">ارسال شده</option>
+                        <option value="DELAYED">تأخیر دارد</option>
+                        <option value="RECEIVED">دریافت از لابراتوار</option>
+                        <option value="QC">کنترل کیفیت (QC)</option>
+                        <option value="REWORK">عودت جهت اصلاح</option>
+                        <option value="DELIVERED">تحویل به بیمار</option>
+                      </select>
+                      <button
+                        type="button"
+                        data-testid={`lab-card-collapse-btn-${order.id}`}
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setCollapsedOrders((prev) => ({ ...prev, [order.id]: !prev[order.id] }));
+                        }}
+                        className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200"
+                        title={isCollapsed ? 'باز کردن جزئیات کارت' : 'جمع کردن کارت'}
+                      >
+                        {isCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Interactive 5-Stage Pipeline Stepper on Patient Lab Card */}
+                  <div
+                    data-testid={`lab-pipeline-stepper-${order.id}`}
+                    className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-1"
+                  >
+                    {LAB_PIPELINE_STEPS.map((step, idx) => {
+                      const isActive = order.status === step.id;
+                      const isPassed = currentStepIdx >= 0 && idx <= currentStepIdx;
+                      return (
+                        <button
+                          key={step.id}
+                          type="button"
+                          data-testid={`lab-step-btn-${order.id}-${step.id}`}
+                          data-active={isActive ? 'true' : 'false'}
+                          onClick={() => {
+                            triggerHaptic('light');
+                            updateLabOrderStatus(order.id, step.id);
+                          }}
+                          className={cn(
+                            'px-2.5 py-2 rounded-xl text-[11px] font-bold border transition-all flex items-center justify-center gap-1',
+                            isActive
+                              ? 'bg-violet-600 text-white border-violet-600 shadow-sm'
+                              : isPassed
+                                ? 'bg-violet-50 dark:bg-violet-900/30 text-violet-700 dark:text-violet-300 border-violet-200 dark:border-violet-800'
+                                : 'bg-slate-50 dark:bg-slate-900/50 text-slate-500 border-slate-200 dark:border-slate-700 hover:border-violet-300'
+                          )}
+                        >
+                          <CheckCircle2 className={cn('w-3.5 h-3.5 shrink-0', isPassed ? 'opacity-100' : 'opacity-30')} />
+                          <span className="truncate">{step.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Collapsible Card Details */}
+                  {!isCollapsed && (
+                    <div
+                      data-testid={`lab-card-details-${order.id}`}
+                      className="pt-2 border-t border-slate-100 dark:border-slate-700/70 space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                         <span className="font-bold text-slate-700 dark:text-slate-200">{order.labName}</span>
                         {doctor && (
                           <span className="flex items-center gap-1">
@@ -375,38 +647,12 @@ export default function Lab() {
                         ) : null}
                       </div>
                       {order.notes && (
-                        <p className="text-xs text-slate-500 mt-1.5 bg-slate-50 dark:bg-slate-900/50 px-2.5 py-1.5 rounded-lg">
+                        <p className="text-xs text-slate-500 bg-slate-50 dark:bg-slate-900/50 px-2.5 py-1.5 rounded-lg">
                           {order.notes}
                         </p>
                       )}
                     </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {order.labPhone && (
-                        <a
-                          href={`tel:${order.labPhone}`}
-                          className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 hover:bg-slate-200"
-                        >
-                          <Phone className="w-3.5 h-3.5" /> تماس
-                        </a>
-                      )}
-                      <select
-                        value={order.status}
-                        onChange={(e) => {
-                          triggerHaptic('light');
-                          updateLabOrderStatus(order.id, e.target.value as LabOrder['status']);
-                        }}
-                        className="px-3 py-2 rounded-xl bg-violet-50 dark:bg-violet-900/30 text-violet-700 dark:text-violet-200 border border-violet-200 dark:border-violet-800 text-xs font-bold outline-none"
-                      >
-                        <option value="SENT">ارسال شده</option>
-                        <option value="DELAYED">تأخیر دارد</option>
-                        <option value="RECEIVED">دریافت از لابراتوار</option>
-                        <option value="QC">کنترل کیفیت (QC)</option>
-                        <option value="REWORK">عودت جهت اصلاح</option>
-                        <option value="DELIVERED">تحویل به بیمار</option>
-                      </select>
-                    </div>
-                  </div>
+                  )}
                 </div>
               );
             })

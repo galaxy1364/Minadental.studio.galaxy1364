@@ -15,13 +15,14 @@ import {
   PhoneCall,
 } from 'lucide-react';
 import { useAppStore } from '../../store';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useNetworkStatus } from '../../hooks/useNetworkStatus';
 import { NotificationsPopover } from '../NotificationsPopover';
 import { PWAInstallButton } from '../PWAInstallPrompt';
-import { toPersianDigits, triggerHaptic } from '../../utils';
+import { cn, toPersianDigits, triggerHaptic } from '../../utils';
 import { normalizeMobile } from '../../utils/appointmentEngine';
 import { getPatientFinancialSummary } from '../../utils/financeEngine';
+import { getModuleThemeByPath } from '../../config/moduleThemes';
 import type { Role } from '../../types';
 
 const ROLE_LABELS_FA: Record<Role, string> = {
@@ -50,6 +51,13 @@ export function TopBar() {
   } = useAppStore();
   const isOnline = useNetworkStatus();
   const navigate = useNavigate();
+  const location = useLocation();
+  const activeTheme = useMemo(() => getModuleThemeByPath(location.pathname), [location.pathname]);
+
+  useEffect(() => {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', activeTheme.accentHex);
+  }, [activeTheme.accentHex]);
 
   const [isAccountOpen, setIsAccountOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -209,7 +217,8 @@ export function TopBar() {
   const roleLabel = currentUser?.role ? ROLE_LABELS_FA[currentUser.role] || 'کاربر کلینیک' : 'مدیر کلینیک';
 
   return (
-    <header className="sticky top-0 z-40 bg-white/85 dark:bg-gray-900/85 backdrop-blur-md border-b border-gray-200 dark:border-gray-800 flex flex-col">
+    <header className="sticky top-0 z-40 liquid-glass border-x-0 border-t-0 flex flex-col">
+      <div className={cn('h-[3px] w-full bg-gradient-to-l transition-colors duration-300', activeTheme.topAccentBar)} />
       {!isOnline && (
         <div className="bg-red-500 text-white text-xs py-1 px-4 text-center flex items-center justify-center gap-2">
           <WifiOff className="w-3 h-3" />
@@ -217,13 +226,15 @@ export function TopBar() {
         </div>
       )}
       <div className="flex items-center justify-between px-2 sm:px-4 py-2 max-w-7xl mx-auto w-full relative">
-        <Link to="/" className="flex items-center gap-2 sm:gap-3">
-          <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-2xl bg-gradient-to-br from-purple-400 via-violet-500 to-teal-500 flex items-center justify-center text-white font-black shadow-lg shadow-purple-500/25 text-lg sm:text-xl transform hover:scale-105 transition-all duration-300">
+        <Link to="/" onClick={() => triggerHaptic('light')} className="tactile-key flex items-center gap-2 sm:gap-3">
+          <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-2xl bg-gradient-to-br from-purple-400 via-violet-500 to-teal-500 flex items-center justify-center text-white font-black shadow-md shadow-purple-500/20 text-lg sm:text-xl">
             M
           </div>
           <div>
             <h1 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white leading-tight tracking-tight">مینادنتال</h1>
-            <p className="text-[10px] sm:text-xs font-medium text-teal-600 dark:text-teal-400">سامانه مدیریت کلینیک</p>
+            <p className={cn('text-[10px] sm:text-xs font-bold transition-colors', activeTheme.activeText)}>
+              {activeTheme.label} • سامانه کلینیک
+            </p>
           </div>
         </Link>
 

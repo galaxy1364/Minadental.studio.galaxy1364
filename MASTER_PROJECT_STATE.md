@@ -1,28 +1,28 @@
 # وضعیت جامع پروژه مینادنتال (Master Project State)
 
 - **نام رسمی برنامه:** مینادنت / مینادنتال (`9a2f8d10-94c2-4cda-ad5b-48b6216edb7a`)
-- **نسخه سند:** `2.6.0` | **تاریخ تطبیق واقعی با کد:** `2026-12-10`
-- **معماری واقعی مستقر:** React 19 + Vite 6 + Tailwind CSS + Express (`server.ts`) + Cloud SQL PostgreSQL (`ai-studio-9a2f8d10`, `us-west1`, 19 جدول Drizzle) + Firebase Auth + Server-Side Gemini 4 AI (`/api/ai/chat`) + PWA (`vite-plugin-pwa`)
-- **اثرانگشت فعلی کد (SHA-256):** `e4716e4927e0add59bf1d43fcaa30f4dffdea6378382717aeb8c324b90b368d8` (`113` فایل مخزن به‌جز `node_modules`/`dist`/`.git`/`.vite`، `NO_GIT_REPO`)
-- **پروتکل اجباری حاکم:** `docs/MINADENT_DELIVERY_PROTOCOL.md` (قفل‌شده — نسخه ۱.۰)
-- **دفتر پیگیری شناسه‌ها:** `docs/TRACEABILITY_LEDGER.md`
+- **نسخه سند:** `2.10.0` | **تاریخ تطبیق واقعی با کد:** `2026-12-10`
+- **معماری واقعی مستقر:** React 19 + Vite 6 + Tailwind CSS v4 (Liquid Glass 2026 + ۱۸ تم یکتای غیرتکراری) + Express (`server.ts`) + Cloud SQL PostgreSQL (`ai-studio-9a2f8d10`, `us-west1`, 19 جدول Drizzle) + Firebase Auth + Server-Side Gemini 4 AI (`/api/ai/chat`) + PWA (`vite-plugin-pwa` با ۴ میانبر صفحه اصلی) + پیکربندی بومی Capacitor Android APK / iOS IPA (`capacitor.config.ts` + `assetlinks.json`) + قانون اساسی مهندسی نسخه ۲ (`MD-GLOBAL-QA-002` + `AGENTS.md` + `RELEASE_MANIFEST.json`)
+- **اثرانگشت فعلی کد (SHA-256):** `54ff1aa7168535a98d5aa2fb7ffeb67ae40f586eeb4a54941a41c82c3c719ffd` (`127` فایل مخزن به‌جز `node_modules`/`dist`/`.git`/`.vite`، `NO_GIT_REPO`)
+- **پروتکل‌های اجباری حاکم:** `docs/MINADENT_DELIVERY_PROTOCOL.md` (بخش‌های ۱ تا ۳۸) + `docs/MINADENT_CONSTITUTION_V2.md` (`MD-GLOBAL-QA-002` بخش‌های ۳۹ تا ۶۸)
+- **دفتر پیگیری شناسه‌ها:** `docs/TRACEABILITY_LEDGER.md` | **مانیفست انتشار:** `RELEASE_MANIFEST.json` (`MD-RT-2026-12-10-0010`)
 - **قفل انتشار:** `NO PUSH — NO MERGE — NO RELEASE — NO DEPLOY`
 
-## ۱. وضعیت تأییدشده زیرساخت، اسکلت مشترک و بسته‌های `MD-WP-0001` تا `MD-WP-0006`
+## ۱. وضعیت تأییدشده زیرساخت، اسکلت مشترک و بسته‌های `MD-WP-0001` تا `MD-WP-0010`
 - **زیرساخت پایگاه داده:** ۱۹ جدول واقعی در Cloud SQL PostgreSQL به همراه ۱۶ ستون `tracking_code` / `idempotency_key` روی ۸ جدول کلیدی (`appointments`, `treatment_records`, `finance_transactions`, `cheques`, `installment_plans`, `lab_orders`, `implant_cases`, `doctor_payouts`)، با **صفر** شنونده غیرمجاز Firestore `onSnapshot` و **صفر** فایل `Placeholder` مرده در کل برنامه.
-- **اسکلت مشترک، PWA و ناوبری:** داک بالا/پایین RTL با تماس ورودی (`TopBar` Caller ID Lookup)، کشوی یادآوری هوشمند با جداسازی کامل RBAC مالی و قفل دوبار لمس (`NotificationsPopover`)، جست‌وجوی سراسری تمام کدهای پیگیری، نصب دائمی PWA آیفون/اندروید (`PWAInstallButton`)، `viewport-fit=cover` با قابلیت زوم رادیوگرافی و ۱۶ ماژول فعال واقعی.
-- **بسته‌های `MD-WP-0001` تا `MD-WP-0005` (تأییدشده):** سخت‌سازی درمان، چک و اقساط، نوبت‌دهی و رزرو آنلاین، هوش مصنوعی با مرز تأیید کاربر، کدهای پیگیری غیرهویتی `TRT-/PAY-/CHQ-/INS-/APT-/LAB-/IMP-/DPO-`، Idempotency کامل در Store و Cloud SQL، حذف کامل Firestore `onSnapshot`، انطباق PWA، سخت‌سازی `HR`/`Settings`/`Inventory`، تشخیص تماس ورودی و گزارش‌های چاپی رسمی A4 امن (`MD-BUG-0001..0016` رفع شد).
-- **بسته `MD-WP-0006` (تأییدشده در `MD-RUN-000013`):**
-  - قفل RBAC مالی (`canViewFinance`)، تأیید دو مرحله‌ای حذف، قفل دوبار لمس پرداخت قسط و چاپ رسمی A4 در `PersonalFinance.tsx` (رفع `MD-BUG-0017`).
-  - قفل RBAC تغییرات قرارداد (`canEditPrices`) با حفظ محاسبه‌گر سهم بیمه برای پذیرش، تأیید دو مرحله‌ای حذف و چاپ رسمی فهرست قراردادها در `Insurances.tsx` (رفع `MD-BUG-0018`).
-  - فیلتر نوع گرافی (`OPG`/`PA`/`CBCT`/`INTRAORAL`/`DOCUMENT`)، جست‌وجوی پرونده/دندان با پشتیبانی اعداد فارسی (`toEnglishDigits`)، تأیید دو مرحله‌ای حذف رادیوگرافی بالینی و زوم/دانلود در Lightbox در `Imaging.tsx` (رفع `MD-BUG-0019`).
-  - فیلتر واقعی چکاپ ۶ ماهه (`>= 180` روز بدون ویزیت) بر اساس `treatmentRecords` و `appointments` غیرلغوشده، جست‌وجوی مخاطب و قفل دوبار کلیک ساخت کمپین در `CRMView.tsx` (رفع `MD-BUG-0020`).
-  - جداسازی کامل RBAC مالی در `NotificationsPopover.tsx` (حذف اعلان‌ها، تب‌ها و دکمه‌های مالی برای نقش‌های فاقد `canViewFinance`) به همراه قفل دوبار لمس اقدامات سریع و حذف فایل مرده `src/pages/modules/Placeholder.tsx` (رفع `MD-BUG-0021`).
-  - بازتولید pre-fix (`MD-RUN-000012`: `5/5 FAIL`) و تأیید post-fix (`MD-RUN-000013`: `68/68 PASS` در ۱۲/۱۲ فایل آزمون، 0 skipped، `tsc --noEmit`، `vite build` و 6/6 Live HTTP Smoke).
+- **اسکلت مشترک، تم رنگی ۲۰۲۶، هپتیک بومی و بسته‌بندی موبایل:** داک بالا/پایین Liquid Glass با ۱۸ تم رنگی غیرتکراری (`src/config/moduleThemes.ts`)، کلیدهای لمسی `.tactile-key` با پل هپتیک بومی Capacitor/Vibration (`triggerHaptic`)، کشوی ۲ستونه کیوبانک لبه‌به‌لبه (`.qbank-tile`) بدون هم‌پوشانی شمارنده روی آیکون، مانیفست PWA با ۴ میانبر صفحه اصلی، پیکربندی Capacitor (`ir.minadental.clinic`)، `assetlinks.json` برای TWA اندروید و اسکریپت `npm run mobile:check`.
+- **بسته‌های `MD-WP-0001` تا `MD-WP-0009` (تأییدشده):** سخت‌سازی درمان، چک و اقساط، نوبت‌دهی و رزرو آنلاین، هوش مصنوعی با مرز تأیید کاربر، کدهای پیگیری غیرهویتی `TRT-/PAY-/CHQ-/INS-/APT-/LAB-/IMP-/DPO-`، Idempotency کامل در Store و Cloud SQL، حذف کامل Firestore `onSnapshot`، انطباق PWA، سخت‌سازی `HR`/`Settings`/`Inventory`/`PersonalFinance`/`Insurances`/`Imaging`/`CRMView`/`NotificationsPopover`، تشخیص تماس ورودی، داشبورد فرماندهی Bento 2026 نقش‌محور با گرید زنده ۳ یونیت، Z-Report صندوق، اعتبارسنجی ۱۶ رقمی صیادی، دفتر لابراتوار، چارت پالمر ۳ کلیکی صندلی، ماتریس ساعتی چندیونیته، نمای هفتگی شمسی و استقرار قانون اساسی مهندسی نسخه ۲ (`MD-BUG-0001..0036` رفع شد).
+- **بسته `MD-WP-0010` (تأییدشده در `MD-RUN-000021`):**
+  - **خط روند تعاملی ۵مرحله‌ای لابراتوار و تنظیمات SLA (`src/pages/Lab.tsx`):** افزودن استپر ۵مرحله‌ای واکنشی (`lab-pipeline-stepper-*` و `lab-step-btn-*`) روی کارت سفارش لابراتوار، دکمه جمع‌شونده جزئیات (`lab-card-collapse-btn-*`), ثبت یک‌کلیکی یادآوری پیگیری (`lab-create-reminder-btn-*`) و تب `تنظیمات یادآوری و SLA` (`lab-tab-settings` / `lab-sla-settings-panel`) به همراه چاپ رسمی گزارش A4 (`lab-print-report-btn`) (رفع `MD-BUG-0037`).
+  - **چرخه ایمپلنت با سفارش یک‌کلیکی روکش لابراتوار و پروتکل یادآوری (`src/pages/Implants.tsx`):** افزودن نوار پیشرفت درصدی مرحله (`implant-progress-bar-*`), دکمه جمع‌شونده (`implant-card-collapse-btn-*`), زمان‌بند یک‌کلیکی یادآوری مرحله بعد (`implant-schedule-reminder-btn-*`), دکمه یک‌کلیکی «ثبت سفارش روکش در لابراتوار» (`implant-create-lab-order-btn-*` با تولید کد پیگیری `LAB-`) و تب `پروتکل و تنظیمات یادآوری` (`implant-tab-settings` / `implant-print-report-btn`) (رفع `MD-BUG-0038`).
+  - **کارت جمع‌شونده بیمار و بنر خط روند زنده (`src/pages/Patients.tsx`, `src/components/PatientProfile.tsx`):** افزودن نوار خط روند زنده (`patient-card-pipeline-*`) و بخش جمع‌شونده درجای درمان‌ها (خدمت، شماره دندان، نام پزشک، تاریخ و هزینه) و مانده بدهی (`patient-card-expand-btn-*` / `patient-card-expanded-*`) روی کارت بیمار؛ افزودن بنر `patient-profile-live-pipeline` و کنترل‌های واکنشی تغییر مرحله لابراتوار/ایمپلنت در تب `LAB_IMPLANT` درون `PatientProfile.tsx` (رفع `MD-BUG-0039`).
+  - **ایزوله‌سازی RBAC مالی در پرونده بیمار (`Patients.tsx`, `PatientProfile.tsx`):** پنهان‌سازی مانده بدهی، دکمه «چاپ قبض» و قفل کامل تب `FINANCE` (`patient-profile-finance-locked`) برای نقش‌های فاقد `canViewFinance` مانند `ASSISTANT` (رفع `MD-BUG-0040`).
+  - بازتولید pre-fix (`MD-RUN-000020`: `5/5 FAIL`) و تأیید post-fix (`MD-RUN-000021`: `88/88 PASS` در ۱۶/۱۶ فایل آزمون، 0 skipped، `tsc --noEmit`، `vite build`، `npm run mobile:check` و 7/7 Live HTTP Smoke).
 
 ## ۲. نقطه ادامه و گام پیشنهادی بعدی
-- **گام بعدی:** تمام ۱۶ ماژول بالینی و مدیریتی برنامه اکنون سخت‌سازی و با ۶۸ آزمون خودکار + Cloud SQL زنده تأیید شده‌اند؛ گام نهایی آزمایش میدانی مالک روی گوشی واقعی آیفون (Safari ← Add to Home Screen) و اندروید (Chrome ← Install App) برای تأیید نهایی دستگاه فیزیکی (لمس چارت پالمر، تماس ورودی، ثبت درمان/چک/لابراتوار/رادیوگرافی و چاپ A4) و سپس اعلام مجوز انتشار است.
+- **گام بعدی پیشنهادی (`MD-WP-0011`):** ارتقای مرکز فرماندهی یادآوری‌های هوشمند (`Reminders.tsx` با فیلتر چندبعدی، زمان‌بندی چندروزقبل به تفکیک چک/اقساط/بدهی/نوبت/ایمپلنت/لابراتوار، اقدام سریع وصول/تمدید و قفل RBAC مالی) + بیلد باینری امضاشده `.apk`/`.aab`/`.ipa` روی ماشین دارای Android SDK / macOS Xcode و آزمون میدانی مالک روی دستگاه فیزیکی.
 
 ## ۳. بررسی‌های خارج از دسترس این محیط (شفافیت بند ۲۸ و ۳۶)
 - مخزن Git محلی/راه‌دور، Push، Merge، CI ابری و Deploy در این محیط فعال نیست (`NO_GIT_REPO` + قفل انتشار بند ۳۶).
-- تست دستگاه فیزیکی واقعی آیفون (iOS Safari) و اندروید (نصب واقعی PWA، دوربین، میکروفن، اعلان واقعی سیستم‌عامل) نیازمند دستگاه فیزیکی مالک است (`BLOCKED` در محیط ابری).
+- بیلد باینری امضاشده Android `.apk` (نیازمند Android SDK/Gradle) و iOS `.ipa` (نیازمند macOS Xcode و گواهی Apple) در این محیط لینوکسی ابری قابل تولید نیست (`BLOCKED` — تمام پیکربندی‌های Capacitor/TWA آماده و اعتبارسنجی شده‌اند، و نسخه PWA هم‌اکنون ۱۰۰٪ زنده و قابل نصب روی آیفون و اندروید است).
+- تست دستگاه فیزیکی واقعی آیفون (iOS Safari) و اندروید (نصب واقعی PWA، هپتیک بومی، دوربین، میکروفن) نیازمند دستگاه فیزیکی مالک است (`BLOCKED` در محیط ابری).

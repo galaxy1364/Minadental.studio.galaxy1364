@@ -1,8 +1,9 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Stethoscope, User, Search, ChevronLeft, Plus, Check, Pill, FileText, Beaker, Banknote, ShieldAlert, AlertTriangle, Info, Hash } from 'lucide-react';
 import { useAppStore } from '../store';
 import { DentalChart } from '../components/DentalChart';
-import { cn, toPersianDigits, triggerHaptic } from '../utils';
+import { cn, toPersianDigits, triggerHaptic, getPatientMedicalFlags } from '../utils';
 
 import { calculateDoctorShare, getShareModelLabel, parseNumericInput } from '../utils/financeEngine';
 
@@ -20,6 +21,7 @@ export default function Treatments() {
     patients,
     doctors,
     services,
+    treatmentRecords,
     canEditPrices,
     canRecordTreatments,
     updatePatientToothState,
@@ -27,18 +29,31 @@ export default function Treatments() {
     addLabOrder,
     addImplantCase,
   } = useAppStore();
+  const [searchParams] = useSearchParams();
+  const initialPatientParam = searchParams.get('patientId');
+
   const [search, setSearch] = useState('');
-  const [step, setStep] = useState<WizardStep>('PATIENT');
-  const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
+  const [step, setStep] = useState<WizardStep>(() => (initialPatientParam ? 'CHART' : 'PATIENT'));
+  const [selectedPatientId, setSelectedPatientId] = useState<string | null>(() => initialPatientParam || null);
   const [selectedTooth, setSelectedTooth] = useState<{quadrant: string, number: string | number} | null>(null);
   const [treatmentTab, setTreatmentTab] = useState<'GENERAL' | 'IMPLANT' | 'ENDO' | 'RESTORATION' | 'PROSTHESIS' | 'SURGERY'>('GENERAL');
+  const [isChairsideFastMode, setIsChairsideFastMode] = useState(false);
+  const [selectedFastServiceId, setSelectedFastServiceId] = useState<string | null>(null);
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submissionIdempotencyKey, setSubmissionIdempotencyKey] = useState<string>('');
   const [lastTrackingCode, setLastTrackingCode] = useState<string>('');
   const [validationError, setValidationError] = useState<{ doctor?: string; permission?: string; submit?: string }>({});
   const submitLockRef = useRef(false);
-  
+
+  useEffect(() => {
+    const pid = searchParams.get('patientId');
+    if (pid && patients.some((p) => p.id === pid) && selectedPatientId !== pid) {
+      setSelectedPatientId(pid);
+      setStep('CHART');
+    }
+  }, [searchParams, patients, selectedPatientId]);
+
   const [treatmentForm, setTreatmentForm] = useState({
     title: '',
     price: '',
@@ -55,6 +70,26 @@ export default function Treatments() {
     : [];
 
   const selectedPatient = patients.find(p => p.id === selectedPatientId);
+  const selectedPatientMedicalFlags = getPatientMedicalFlags(selectedPatient);
+
+  const toothTreatmentCounts = React.useMemo(() => {
+    const map: Record<string, number> = {};
+    if (!selectedPatientId) return map;
+    for (const tr of treatmentRecords) {
+      if (tr.patientId === selectedPatientId && tr.toothNumber) {
+        map[tr.toothNumber] = (map[tr.toothNumber] || 0) + 1;
+      }
+    }
+    return map;
+  }, [treatmentRecords, selectedPatientId]);
+
+  const selectedToothCode = selectedTooth ? `${selectedTooth.quadrant}${selectedTooth.number}` : null;
+  const selectedToothHistory = React.useMemo(() => {
+    if (!selectedPatientId || !selectedToothCode) return [];
+    return treatmentRecords.filter(
+      (tr) => tr.patientId === selectedPatientId && tr.toothNumber === selectedToothCode
+    );
+  }, [treatmentRecords, selectedPatientId, selectedToothCode]);
 
   const selectedDoctor = doctors.find(d => d.id === treatmentForm.doctorId) || null;
   const parsedFee = parseNumericInput(treatmentForm.price);
@@ -85,8 +120,38 @@ export default function Treatments() {
     });
   };
 
+  const mapCategoryToStatus = (
+    category: string
+  ): 'HEALTHY' | 'DECAYED' | 'ROOT_CANAL' | 'CROWN' | 'IMPLANT' | 'EXTRACTED' | 'MISSING' =>
+    category === 'ENDO'
+      ? 'ROOT_CANAL'
+      : category === 'IMPLANT'
+        ? 'IMPLANT'
+        : category === 'PROSTHESIS'
+          ? 'CROWN'
+          : category === 'SURGERY'
+            ? 'EXTRACTED'
+            : category === 'RESTORATION'
+              ? 'DECAYED'
+              : 'HEALTHY';
+
   const handleSelectTooth = (quadrant: string, number: string | number) => {
-    setSelectedTooth({ quadrant, number });
+    const targetTooth = { quadrant, number };
+    setSelectedTooth(targetTooth);
+    if (isChairsideFastMode && selectedFastServiceId) {
+      const fastSrv = services.find((s) => s.id === selectedFastServiceId);
+      if (fastSrv) {
+        setTreatmentTab(fastSrv.category);
+        selectTreatmentAndProceed(
+          fastSrv.title,
+          fastSrv.defaultFee.toLocaleString(),
+          mapCategoryToStatus(fastSrv.category),
+          fastSrv.defaultLabCost,
+          targetTooth
+        );
+        return;
+      }
+    }
     setStep('TREATMENT_DETAILS');
   };
 
@@ -122,7 +187,8 @@ export default function Treatments() {
     title: string,
     defaultPrice: string,
     status: 'HEALTHY' | 'DECAYED' | 'ROOT_CANAL' | 'CROWN' | 'IMPLANT' | 'EXTRACTED' | 'MISSING',
-    defaultLabCost?: number
+    defaultLabCost?: number,
+    explicitTooth?: { quadrant: string; number: string | number }
   ) => {
     triggerHaptic('medium');
     setTreatmentForm(prev => ({
@@ -133,9 +199,10 @@ export default function Treatments() {
       discount: '',
     }));
     
+    const toothRef = explicitTooth || selectedTooth;
     // Optimistically update tooth status
-    if (selectedPatientId && selectedTooth) {
-      const toothNumber = `${selectedTooth.quadrant}${selectedTooth.number}`;
+    if (selectedPatientId && toothRef) {
+      const toothNumber = `${toothRef.quadrant}${toothRef.number}`;
       const existingState = selectedPatient?.toothStates?.find(ts => ts.toothNumber === toothNumber) || {
         toothNumber,
         status: 'HEALTHY',
@@ -326,6 +393,24 @@ export default function Treatments() {
         </div>
       )}
 
+      {/* High-Visibility Patient Medical Safety Alert Banner */}
+      {selectedPatient && selectedPatientMedicalFlags.length > 0 && step !== 'PATIENT' && (
+        <div
+          data-testid="treatments-medical-alert"
+          className="rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 px-4 py-3 flex items-start gap-2.5 text-rose-800 dark:text-rose-200"
+        >
+          <ShieldAlert className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <p className="text-xs font-black">
+              هشدار پزشکی بیمار ({selectedPatient.firstName} {selectedPatient.lastName})
+            </p>
+            <p className="text-xs font-medium mt-0.5 leading-relaxed">
+              {selectedPatientMedicalFlags.join(' · ')}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* STEP 1: PATIENT SELECTION */}
       {step === 'PATIENT' && (
         <div className="animate-in fade-in slide-in-from-bottom-4">
@@ -386,7 +471,7 @@ export default function Treatments() {
       {/* STEP 2: DENTAL CHART */}
       {step === 'CHART' && selectedPatientId && (
         <div className="animate-in fade-in slide-in-from-right-4 flex flex-col gap-3">
-          <div className="bg-white dark:bg-slate-800 p-3 rounded-xl shadow-sm ring-1 ring-slate-900/5 flex items-center justify-between">
+          <div className="bg-white dark:bg-slate-800 p-3 rounded-xl shadow-sm ring-1 ring-slate-900/5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <div className="w-8 h-8 rounded-full bg-teal-100 text-teal-700 flex items-center justify-center font-bold text-[11px]">
                 {selectedPatient?.firstName[0]}
@@ -396,16 +481,84 @@ export default function Treatments() {
                 <p className="text-[10px] text-slate-500 font-mono">{toPersianDigits(selectedPatient?.fileNumber || '')}</p>
               </div>
             </div>
+
+            <button
+              type="button"
+              data-testid="treatments-chairside-mode-toggle"
+              onClick={() => {
+                triggerHaptic('light');
+                setIsChairsideFastMode((prev) => {
+                  const next = !prev;
+                  if (next && !selectedFastServiceId) {
+                    const firstActive = services.find((s) => s.active);
+                    if (firstActive) setSelectedFastServiceId(firstActive.id);
+                  }
+                  return next;
+                });
+              }}
+              className={cn(
+                "px-3 py-1.5 rounded-xl text-xs font-bold transition-all border whitespace-nowrap",
+                isChairsideFastMode
+                  ? "bg-teal-600 text-white border-teal-600 shadow-sm"
+                  : "bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100"
+              )}
+            >
+              {isChairsideFastMode ? 'ثبت سریع ۳ کلیکی صندلی (فعال)' : 'ثبت سریع ۳ کلیکی صندلی'}
+            </button>
           </div>
+
+          {isChairsideFastMode && (
+            <div
+              data-testid="treatments-fast-procedures"
+              className="bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800/60 rounded-2xl p-3 space-y-2"
+            >
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-black text-teal-900 dark:text-teal-200">
+                  گام ۱: خدمت پرکاربرد را انتخاب کنید · گام ۲: روی دندان در چارت بزنید
+                </span>
+              </div>
+              <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+                {services
+                  .filter((s) => s.active)
+                  .map((srv, idx) => {
+                    const isSelected = selectedFastServiceId === srv.id;
+                    return (
+                      <button
+                        key={srv.id}
+                        type="button"
+                        data-testid={`fast-proc-btn-${idx}`}
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setSelectedFastServiceId(srv.id);
+                        }}
+                        className={cn(
+                          "px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all border",
+                          isSelected
+                            ? "bg-teal-700 text-white border-teal-700 shadow-sm"
+                            : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-teal-500"
+                        )}
+                      >
+                        {srv.title} · {toPersianDigits(srv.defaultFee.toLocaleString())} ت
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
           
           <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm ring-1 ring-slate-900/5 p-2 overflow-hidden">
-            <p className="text-center text-[10px] font-bold text-slate-500 mb-2 mt-1">یک دندان را برای درمان انتخاب کنید</p>
+            <p className="text-center text-[10px] font-bold text-slate-500 mb-2 mt-1">
+              {isChairsideFastMode && selectedFastServiceId
+                ? 'اکنون روی دندان هدف بزنید تا مستقیماً به پیش‌نمایش ثبت نهایی بروید'
+                : 'یک دندان را برای درمان انتخاب کنید'}
+            </p>
             <DentalChart 
-              onToothClick={(quadrant, number, surface) => {
+              onToothClick={(quadrant, number) => {
                 handleSelectTooth(quadrant, number);
               }}
               selectedTooth={selectedTooth}
               toothStates={selectedPatient?.toothStates}
+              toothTreatmentCounts={toothTreatmentCounts}
             />
           </div>
         </div>
@@ -415,10 +568,59 @@ export default function Treatments() {
       {step === 'TREATMENT_DETAILS' && selectedTooth && (
         <div className="animate-in fade-in slide-in-from-right-4">
           <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm ring-1 ring-slate-900/5 mb-3">
-            <h3 className="text-sm font-black text-slate-900 dark:text-white mb-1">
-              دندان <span className="text-teal-600 font-mono mx-1" dir="ltr">{selectedTooth.quadrant}{toPersianDigits(selectedTooth.number)}</span>
-            </h3>
-            <p className="text-[10px] text-slate-500 mb-4">نوع درمان را انتخاب کنید</p>
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div>
+                <h3 className="text-sm font-black text-slate-900 dark:text-white mb-0.5">
+                  دندان <span className="text-teal-600 font-mono mx-1" dir="ltr">{selectedTooth.quadrant}{toPersianDigits(selectedTooth.number)}</span>
+                </h3>
+                <p className="text-[10px] text-slate-500">نوع درمان و سطوح درگیر را انتخاب کنید</p>
+              </div>
+            </div>
+
+            {/* Per-Tooth Clinical History Box */}
+            <div
+              data-testid="treatments-tooth-history"
+              className="mb-4 p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/70"
+            >
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[11px] font-black text-slate-800 dark:text-slate-200">
+                  سابقه بالینی ثبت‌شده روی دندان <span dir="ltr" className="font-mono">{selectedTooth.quadrant}{selectedTooth.number}</span>
+                </span>
+                <span className="text-[10px] font-bold text-teal-600 dark:text-teal-400 tabular-nums">
+                  {toPersianDigits(selectedToothHistory.length)} مورد
+                </span>
+              </div>
+              {selectedToothHistory.length === 0 ? (
+                <p className="text-[11px] text-slate-500">تاکنون درمانی برای این دندان در پرونده ثبت نشده است.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {selectedToothHistory.map((tr) => {
+                    const doc = doctors.find((d) => d.id === tr.doctorId);
+                    return (
+                      <div
+                        key={tr.id}
+                        className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white dark:bg-slate-800 px-3 py-2 rounded-xl border border-slate-100 dark:border-slate-700"
+                      >
+                        <div className="flex items-center gap-2 font-bold text-slate-800 dark:text-slate-100">
+                          <span>{tr.title}</span>
+                          {doc && <span className="text-[10px] text-slate-500">· {doc.name}</span>}
+                        </div>
+                        <div className="flex items-center gap-2 text-[11px] tabular-nums">
+                          <span className="font-bold text-teal-600 dark:text-teal-400">
+                            {toPersianDigits(tr.fee.toLocaleString())} تومان
+                          </span>
+                          {tr.trackingCode && (
+                            <span dir="ltr" className="font-mono text-[10px] text-slate-500">
+                              {tr.trackingCode}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
             <div className="flex gap-1.5 mb-4 overflow-x-auto pb-1 no-scrollbar">
               {[

@@ -22,18 +22,12 @@ import { cn, toPersianDigits, triggerHaptic } from '../utils';
 import {
   buildLiveReminders,
   formatJalaliShort,
+  isFinancialReminderItem,
   LiveReminderItem,
   LiveReminderKind,
 } from '../utils/financeEngine';
 
 type DrawerFilter = 'ALL' | 'CHEQUES' | 'INSTALLMENT' | 'APPOINTMENT' | 'CLINIC' | 'CUSTOM';
-
-const FINANCIAL_REMINDER_KINDS = new Set<LiveReminderKind>([
-  'CLEARING_CHEQUE',
-  'GUARANTEE_CHEQUE',
-  'INSTALLMENT',
-  'PERSONAL_FINANCE',
-]);
 
 export function NotificationsPopover() {
   const {
@@ -72,7 +66,7 @@ export function NotificationsPopover() {
       settings: reminderSettings,
     });
     if (canViewFinance) return all;
-    return all.filter((r) => !FINANCIAL_REMINDER_KINDS.has(r.kind));
+    return all.filter((r) => !isFinancialReminderItem(r));
   }, [
     cheques,
     installmentPlans,
@@ -143,7 +137,7 @@ export function NotificationsPopover() {
   }, [isOpen]);
 
   const handleQuickAction = async (rem: LiveReminderItem) => {
-    if (FINANCIAL_REMINDER_KINDS.has(rem.kind) && !canViewFinance) return;
+    if (isFinancialReminderItem(rem) && !canViewFinance) return;
     if (busyIdsRef.current.has(rem.id)) return;
     busyIdsRef.current.add(rem.id);
     setBusyIds((p) => ({ ...p, [rem.id]: true }));

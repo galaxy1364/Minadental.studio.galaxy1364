@@ -1,0 +1,56 @@
+{
+  "releaseTrainId": "MD-RT-2026-12-10-0009",
+  "latestWorkPackage": "MD-WP-0010",
+  "repository": "minadental-clinic-core (9a2f8d10-94c2-4cda-ad5b-48b6216edb7a)",
+  "branch": "NO_GIT_REPO (Deterministic Workspace SHA-256)",
+  "appVersion": "2.10.0",
+  "buildNumber": "2026121010",
+  "apiVersion": "1.10.0",
+  "databaseSchemaVersion": "19-tables-16-tracking-cols",
+  "constitutionVersion": "MD-GLOBAL-QA-002 (Sections 1-68)",
+  "releaseLock": "NO PUSH — NO MERGE — NO RELEASE — NO DEPLOY",
+  "platforms": {
+    "web": {
+      "buildId": "MD-BUILD-WEB-000009",
+      "status": "READY",
+      "artifactPath": "dist/index.html",
+      "verification": "vite build + tsc --noEmit + 7/7 Live HTTP 200 Smoke"
+    },
+    "pwa": {
+      "buildId": "MD-BUILD-PWA-000009",
+      "status": "READY",
+      "artifactPath": "dist/manifest.webmanifest",
+      "shortcuts": 4,
+      "icons": 3,
+      "verification": "npm run mobile:check + MD-TC-0008-02"
+    },
+    "api": {
+      "buildId": "MD-BUILD-API-000009",
+      "status": "READY",
+      "entryPoint": "server.ts",
+      "databaseInstance": "ai-studio-9a2f8d10 (us-west1)",
+      "verification": "clinicSystem.test.ts + clinic360.api.test.ts + clinic360.db.test.ts"
+    },
+    "androidApk": {
+      "buildId": "MD-BUILD-ANDROID-000009",
+      "packageId": "ir.minadental.clinic",
+      "configPath": "capacitor.config.ts + public/.well-known/assetlinks.json",
+      "status": "BLOCKED_NO_ANDROID_SDK_IN_SANDBOX",
+      "signingStatus": "PENDING_LOCAL_KEYSTORE"
+    },
+    "androidAab": {
+      "buildId": "MD-BUILD-AAB-000009",
+      "packageId": "ir.minadental.clinic",
+      "configPath": "capacitor.config.ts",
+      "status": "BLOCKED_NO_ANDROID_SDK_IN_SANDBOX",
+      "signingStatus": "PENDING_LOCAL_KEYSTORE"
+    },
+    "iosIpa": {
+      "buildId": "MD-BUILD-IOS-000009",
+      "bundleId": "ir.minadental.clinic",
+      "configPath": "capacitor.config.ts",
+      "status": "BLOCKED_NO_MACOS_XCODE_IN_SANDBOX",
+      "signingStatus": "PENDING_APPLE_DEVELOPER_CERTIFICATE"
+    }
+  }
+}

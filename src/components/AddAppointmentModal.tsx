@@ -13,9 +13,20 @@ interface Props {
   onSuccess?: (patientId: string) => void;
   initialPatientId?: string | null;
   initialCallerPhone?: string;
+  initialUnitId?: string;
+  initialTime?: string;
+  initialDate?: Date;
 }
 
-export function AddAppointmentModal({ onClose, onSuccess, initialPatientId = null, initialCallerPhone = '' }: Props) {
+export function AddAppointmentModal({
+  onClose,
+  onSuccess,
+  initialPatientId = null,
+  initialCallerPhone = '',
+  initialUnitId = '',
+  initialTime = '',
+  initialDate,
+}: Props) {
   const { patients, appointments, doctors, addAppointment } = useAppStore();
   const navigate = useNavigate();
 
@@ -34,11 +45,11 @@ export function AddAppointmentModal({ onClose, onSuccess, initialPatientId = nul
   // Form State
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(initialPatient?.id || null);
   const [tempPatient, setTempPatient] = useState({ firstName: '', lastName: '', mobile: initialCallerPhone || '' });
-  const [selectedUnit, setSelectedUnit] = useState<string>('');
+  const [selectedUnit, setSelectedUnit] = useState<string>(initialUnitId || '');
   const [selectedType, setSelectedType] = useState<string>('');
   const [selectedDoctor, setSelectedDoctor] = useState<string>(doctors[0]?.id || '');
-  const [selectedDate, setSelectedDate] = useState<Date>(new Date());
-  const [selectedTime, setSelectedTime] = useState<string>('');
+  const [selectedDate, setSelectedDate] = useState<Date>(initialDate || new Date());
+  const [selectedTime, setSelectedTime] = useState<string>(initialTime || '');
   const [duration, setDuration] = useState<number>(30);
 
   const filteredPatients = search 
@@ -498,7 +509,22 @@ const renderStep1 = () => (
         </div>
 
         {/* Progress Bar */}
-        <div className="px-6 pt-4 shrink-0">
+        <div className="px-6 pt-4 shrink-0 space-y-2">
+          {(initialUnitId || initialTime) && (
+            <div
+              data-testid="modal-prefilled-slot-banner"
+              className="px-3 py-2 rounded-xl bg-teal-50 dark:bg-teal-900/30 border border-teal-200 dark:border-teal-800 text-xs font-bold text-teal-800 dark:text-teal-200 flex items-center justify-between"
+            >
+              <span>
+                اسلات انتخاب‌شده: {selectedUnit === 'BLUE' ? 'یونیت آبی' : selectedUnit === 'YELLOW' ? 'یونیت زرد' : selectedUnit === 'PURPLE' ? 'یونیت بنفش' : ''}
+              </span>
+              {selectedTime && (
+                <span dir="ltr" className="font-mono">
+                  {toPersianDigits(selectedTime)}
+                </span>
+              )}
+            </div>
+          )}
           <div className="flex gap-2">
             {[1, 2, 3, 4].map(i => (
               <div 
