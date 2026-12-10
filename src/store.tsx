@@ -1,9 +1,11 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
 import {
   User,
+  Role,
   Patient,
   Appointment,
   LabOrder,
+  LabDirectoryEntry,
   WaitlistItem,
   ImplantLifecycle,
   FinanceTransaction,
@@ -16,34 +18,113 @@ import {
   InstallmentItem,
   ReminderSettings,
   CustomReminder,
+  ServiceTariff,
+  InventoryItem,
+  StaffMember,
+  PersonalFinanceItem,
+  MarketingCampaign,
+  InsuranceProvider,
+  PatientImage,
 } from './types';
 import { v4 as uuidv4 } from 'uuid';
-import { db, auth, OperationType, handleFirestoreError } from './lib/firebase';
+import { db, auth, authFetch, signInWithGoogle, signOutUser, OperationType, handleFirestoreError } from './lib/firebase';
+import { onAuthStateChanged } from 'firebase/auth';
 import { doc, setDoc, deleteDoc } from 'firebase/firestore';
 import { calculateDoctorShare } from './utils/financeEngine';
 import { addDays } from 'date-fns-jalali';
 
-// Helper to remove undefined values before writing to Firestore
-const sanitizeForFirestore = (obj: any): any => {
-  return JSON.parse(JSON.stringify(obj));
+const sanitizeForFirestore = (obj: any): any => JSON.parse(JSON.stringify(obj));
+
+const TRACKING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateTrackingCode(prefix: 'TRT' | 'PAY' | 'CHQ' | 'INS'): string {
+  let suffix = '';
+  for (let i = 0; i < 8; i++) {
+    suffix += TRACKING_ALPHABET[Math.floor(Math.random() * TRACKING_ALPHABET.length)];
+  }
+  return `${prefix}-${suffix}`;
+}
+
+const CLOUD_SQL_ENDPOINT_MAP: Record<string, string> = {
+  patients: '/api/clinic/patients',
+  appointments: '/api/clinic/appointments',
+  doctors: '/api/clinic/doctors',
+  treatmentRecords: '/api/clinic/treatments',
+  doctorPayouts: '/api/clinic/payouts',
+  installmentPlans: '/api/clinic/installments',
+  cheques: '/api/clinic/cheques',
+  financeTransactions: '/api/clinic/transactions',
+  reminders: '/api/clinic/reminders',
+  labOrders: '/api/clinic/labs',
+  implantCases: '/api/clinic/implants',
+  inventoryItems: '/api/clinic/inventory',
+  services: '/api/clinic/services',
+  staffMembers: '/api/clinic/staff',
+  personalFinance: '/api/clinic/personal-finance',
+  campaigns: '/api/clinic/campaigns',
+  insurances: '/api/clinic/insurances',
+  patientImages: '/api/clinic/images',
 };
 
-async function syncDocToFirestore(collectionName: string, id: string, data: any, merge = false) {
-  if (!auth.currentUser) return;
+const FIRESTORE_MIRROR_COLLECTIONS = new Set([
+  'patients',
+  'appointments',
+  'doctors',
+  'treatmentRecords',
+  'doctorPayouts',
+  'installmentPlans',
+  'cheques',
+  'financeTransactions',
+  'reminders',
+]);
+
+async function syncDocToCloudSql(collectionName: string, id: string, fullData: any) {
+  const endpoint = CLOUD_SQL_ENDPOINT_MAP[collectionName];
+  if (!endpoint || !auth.currentUser) return false;
   try {
-    const sanitized = sanitizeForFirestore(data);
-    await setDoc(doc(db, collectionName, id), sanitized, merge ? { merge: true } : {});
+    const res = await authFetch(`${endpoint}/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(sanitizeForFirestore(fullData)),
+    });
+    if (!res.ok) {
+      console.error(`Cloud SQL sync failed [${collectionName}/${id}]:`, res.status);
+      return false;
+    }
+    return true;
   } catch (error) {
-    handleFirestoreError(error, merge ? OperationType.UPDATE : OperationType.WRITE, `${collectionName}/${id}`);
+    console.error(`Cloud SQL sync error [${collectionName}/${id}]:`, error);
+    return false;
   }
 }
 
-async function deleteDocFromFirestore(collectionName: string, id: string) {
+async function syncDocEverywhere(collectionName: string, id: string, fullData: any) {
   if (!auth.currentUser) return;
-  try {
-    await deleteDoc(doc(db, collectionName, id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `${collectionName}/${id}`);
+  if (FIRESTORE_MIRROR_COLLECTIONS.has(collectionName)) {
+    try {
+      await setDoc(doc(db, collectionName, id), sanitizeForFirestore(fullData));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${collectionName}/${id}`);
+    }
+  }
+  await syncDocToCloudSql(collectionName, id, fullData);
+}
+
+async function deleteDocEverywhere(collectionName: string, id: string) {
+  if (!auth.currentUser) return;
+  if (FIRESTORE_MIRROR_COLLECTIONS.has(collectionName)) {
+    try {
+      await deleteDoc(doc(db, collectionName, id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${collectionName}/${id}`);
+    }
+  }
+  const endpoint = CLOUD_SQL_ENDPOINT_MAP[collectionName];
+  if (endpoint) {
+    try {
+      await authFetch(`${endpoint}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    } catch (error) {
+      console.error(`Cloud SQL delete error [${collectionName}/${id}]:`, error);
+    }
   }
 }
 
@@ -52,6 +133,7 @@ interface AppState {
   patients: Patient[];
   appointments: Appointment[];
   labOrders: LabOrder[];
+  labDirectory: LabDirectoryEntry[];
   implantCases: ImplantLifecycle[];
   financeTransactions: FinanceTransaction[];
   waitlist: WaitlistItem[];
@@ -62,6 +144,14 @@ interface AppState {
   installmentPlans: InstallmentPlan[];
   reminderSettings: ReminderSettings;
   customReminders: CustomReminder[];
+  services: ServiceTariff[];
+  inventoryItems: InventoryItem[];
+  staffMembers: StaffMember[];
+  personalFinance: PersonalFinanceItem[];
+  campaigns: MarketingCampaign[];
+  insurances: InsuranceProvider[];
+  patientImages: PatientImage[];
+  lastCloudSyncAt?: string;
   isAuthenticated: boolean;
   theme: 'light' | 'dark';
 }
@@ -77,6 +167,7 @@ interface AddInstallmentPlanInput {
   startDate: string;
   reminderDaysBefore: number;
   notes?: string;
+  idempotencyKey?: string;
   guaranteeCheque?: {
     sayadiNumber: string;
     bankName: string;
@@ -89,7 +180,13 @@ interface AddInstallmentPlanInput {
 }
 
 interface AppContextType extends AppState {
+  canEditPrices: boolean;
+  canViewFinance: boolean;
+  canManageStaff: boolean;
+  canRecordTreatments: boolean;
   login: (phone: string, code: string) => Promise<void>;
+  loginWithGoogleAccount: () => Promise<boolean>;
+  switchClinicRole: (role: Role, name?: string) => void;
   logout: () => void;
   setTheme: (theme: 'light' | 'dark') => void;
   addPatient: (
@@ -98,22 +195,28 @@ interface AppContextType extends AppState {
       consents?: Patient['consents'];
     }
   ) => Promise<Patient>;
+  updatePatient: (id: string, updates: Partial<Patient>) => void;
   addAppointment: (appointment: Omit<Appointment, 'id' | 'createdAt'>) => Promise<Appointment>;
   updateAppointmentStatus: (id: string, status: Appointment['status']) => void;
   updateAppointment: (id: string, data: Partial<Appointment>) => void;
+  convertTempAppointmentToPatient: (appointmentId: string) => Promise<Patient | null>;
+  // Lab
   addLabOrder: (order: Omit<LabOrder, 'id'>) => Promise<LabOrder>;
   updateLabOrderStatus: (id: string, status: LabOrder['status']) => void;
+  addLabDirectoryEntry: (entry: Omit<LabDirectoryEntry, 'id'>) => void;
+  // Waitlist & Chart
   addToWaitlist: (item: Omit<WaitlistItem, 'id' | 'createdAt' | 'status'>) => Promise<WaitlistItem>;
   updateWaitlistStatus: (id: string, status: WaitlistItem['status']) => void;
   updatePatientToothState: (patientId: string, toothState: any) => void;
+  // Implants
   addImplantCase: (implant: Omit<ImplantLifecycle, 'id'>) => Promise<ImplantLifecycle>;
-  updateImplantStage: (id: string, stage: ImplantLifecycle['stage']) => void;
+  updateImplantStage: (id: string, stage: ImplantLifecycle['stage'], nextStageDate?: string) => void;
+  updateImplantCase: (id: string, updates: Partial<ImplantLifecycle>) => void;
+  // Finance
   addFinanceTransaction: (transaction: Omit<FinanceTransaction, 'id' | 'createdAt'>) => Promise<FinanceTransaction>;
-  // Cheques (Clearing & Guarantee)
   addCheque: (cheque: Omit<ChequeRecord, 'id' | 'createdAt'>) => Promise<ChequeRecord>;
   updateChequeStatus: (id: string, status: ChequeStatus) => Promise<void>;
   updateChequeReminder: (id: string, reminderDaysBefore: number, reminderEnabled: boolean) => void;
-  // Installments
   addInstallmentPlan: (input: AddInstallmentPlanInput) => Promise<InstallmentPlan>;
   payInstallmentItem: (
     planId: string,
@@ -121,7 +224,6 @@ interface AppContextType extends AppState {
     method: 'CASH' | 'CARD' | 'TRANSFER' | 'CHEQUE'
   ) => Promise<void>;
   updateInstallmentReminder: (planId: string, reminderDaysBefore: number) => void;
-  // Doctor Production Share (Independent of patient debt)
   addDoctorProfile: (doctor: Omit<DoctorProfile, 'id'>) => Promise<DoctorProfile>;
   updateDoctorProfile: (id: string, updates: Partial<DoctorProfile>) => void;
   addTreatmentRecord: (
@@ -129,11 +231,41 @@ interface AppContextType extends AppState {
     alsoAddPatientDebt?: boolean
   ) => Promise<TreatmentRecord>;
   addDoctorPayout: (payout: Omit<DoctorPayout, 'id' | 'createdAt'>) => Promise<DoctorPayout>;
-  // Real Connected Reminders
+  // Reminders
   updateReminderSettings: (updates: Partial<ReminderSettings>) => void;
   addCustomReminder: (reminder: Omit<CustomReminder, 'id' | 'createdAt' | 'isDone'>) => Promise<CustomReminder>;
   toggleCustomReminderDone: (id: string) => void;
   deleteCustomReminder: (id: string) => void;
+  // Services / Tariffs
+  addServiceTariff: (service: Omit<ServiceTariff, 'id'>) => Promise<ServiceTariff>;
+  updateServiceTariff: (id: string, updates: Partial<ServiceTariff>) => void;
+  deleteServiceTariff: (id: string) => void;
+  // Inventory
+  addInventoryItem: (item: Omit<InventoryItem, 'id' | 'lastUpdated'>) => Promise<InventoryItem>;
+  adjustInventoryStock: (id: string, delta: number) => void;
+  deleteInventoryItem: (id: string) => void;
+  // Staff / RBAC
+  addStaffMember: (member: Omit<StaffMember, 'id' | 'createdAt'>) => Promise<StaffMember>;
+  updateStaffMember: (id: string, updates: Partial<StaffMember>) => void;
+  deleteStaffMember: (id: string) => void;
+  // Personal Finance
+  addPersonalFinanceItem: (item: Omit<PersonalFinanceItem, 'id' | 'createdAt'>) => Promise<PersonalFinanceItem>;
+  payPersonalFinanceInstallment: (id: string, amount?: number) => void;
+  deletePersonalFinanceItem: (id: string) => void;
+  // Marketing / CRM
+  addCampaign: (campaign: Omit<MarketingCampaign, 'id' | 'createdAt'>) => Promise<MarketingCampaign>;
+  markCampaignSent: (id: string) => void;
+  // Insurances
+  addInsuranceProvider: (ins: Omit<InsuranceProvider, 'id'>) => Promise<InsuranceProvider>;
+  updateInsuranceProvider: (id: string, updates: Partial<InsuranceProvider>) => void;
+  deleteInsuranceProvider: (id: string) => void;
+  // Patient Images (PACS)
+  addPatientImage: (img: Omit<PatientImage, 'id'>) => Promise<PatientImage>;
+  deletePatientImage: (id: string) => void;
+  // Backup & Cloud Sync
+  exportBackupJson: () => string;
+  importBackupJson: (jsonText: string) => { ok: boolean; error?: string };
+  syncAllToCloudSql: () => Promise<{ ok: boolean; syncedCount: number; error?: string }>;
 }
 
 const now = Date.now();
@@ -184,6 +316,58 @@ const defaultDoctors: DoctorProfile[] = [
   },
 ];
 
+const defaultServices: ServiceTariff[] = [
+  { id: 'srv-1', title: 'ویزیت و معاینه تخصصی', category: 'GENERAL', defaultFee: 400000, defaultLabCost: 0, durationMinutes: 20, active: true },
+  { id: 'srv-2', title: 'جرم‌گیری و بروساژ دو فک', category: 'GENERAL', defaultFee: 1800000, defaultLabCost: 0, durationMinutes: 30, active: true },
+  { id: 'srv-3', title: 'کشیدن دندان (Extract)', category: 'SURGERY', defaultFee: 1200000, defaultLabCost: 0, durationMinutes: 30, active: true },
+  { id: 'srv-4', title: 'جراحی دندان عقل نهفته', category: 'SURGERY', defaultFee: 7500000, defaultLabCost: 0, durationMinutes: 60, active: true },
+  { id: 'srv-5', title: 'ترمیم کامپوزیت زیبایی', category: 'RESTORATION', defaultFee: 2400000, defaultLabCost: 0, durationMinutes: 45, active: true },
+  { id: 'srv-6', title: 'ترمیم آمالگام', category: 'RESTORATION', defaultFee: 1600000, defaultLabCost: 0, durationMinutes: 30, active: true },
+  { id: 'srv-7', title: 'درمان ریشه (RCT) یک کاناله', category: 'ENDO', defaultFee: 3200000, defaultLabCost: 0, durationMinutes: 45, active: true },
+  { id: 'srv-8', title: 'درمان ریشه (RCT) سه کاناله', category: 'ENDO', defaultFee: 6000000, defaultLabCost: 0, durationMinutes: 60, active: true },
+  { id: 'srv-9', title: 'جراحی فیکسچر ایمپلنت Straumann', category: 'IMPLANT', defaultFee: 24000000, defaultLabCost: 4000000, durationMinutes: 60, active: true },
+  { id: 'srv-10', title: 'هیلینگ و قالب‌گیری ایمپلنت', category: 'IMPLANT', defaultFee: 3500000, defaultLabCost: 800000, durationMinutes: 30, active: true },
+  { id: 'srv-11', title: 'روکش زیرکونیا تمام سرامیک', category: 'PROSTHESIS', defaultFee: 8500000, defaultLabCost: 2500000, durationMinutes: 45, active: true },
+  { id: 'srv-12', title: 'روکش PFM', category: 'PROSTHESIS', defaultFee: 5500000, defaultLabCost: 1600000, durationMinutes: 45, active: true },
+];
+
+const defaultInventory: InventoryItem[] = [
+  { id: 'inv-1', name: 'کامپوزیت 3M Z350 (رنگ A2)', category: 'مواد ترمیمی', barcode: '8801234501', stock: 3, minStock: 5, unit: 'سرنگ', unitPrice: 1850000, expiryDate: new Date(now + 180 * DAY_MS).toISOString(), supplier: 'تجهیزات دنتال پارس', lastUpdated: new Date().toISOString() },
+  { id: 'inv-2', name: 'کارتریج بی‌حسی لیدوکائین ۲٪', category: 'دارو و بی‌حسی', barcode: '8801234502', stock: 45, minStock: 20, unit: 'بسته ۵۰ عددی', unitPrice: 920000, expiryDate: new Date(now + 240 * DAY_MS).toISOString(), supplier: 'دارو پخش', lastUpdated: new Date().toISOString() },
+  { id: 'inv-3', name: 'فیکسچر ایمپلنت Straumann 4.1x10', category: 'قطعات ایمپلنت', barcode: '8801234503', stock: 2, minStock: 4, unit: 'عدد', unitPrice: 9800000, expiryDate: new Date(now + 400 * DAY_MS).toISOString(), supplier: 'نمایندگی اشترومن', lastUpdated: new Date().toISOString() },
+  { id: 'inv-4', name: 'دستکش نیتریل بدون پودر (سایز M)', category: 'مصرفی عمومی', barcode: '8801234504', stock: 12, minStock: 10, unit: 'جعبه ۱۰۰ عددی', unitPrice: 310000, expiryDate: new Date(now + 20 * DAY_MS).toISOString(), supplier: 'مدیکال تک', lastUpdated: new Date().toISOString() },
+];
+
+const defaultStaff: StaffMember[] = [
+  { id: 'stf-1', name: 'دکتر مهدی امیری', role: 'MANAGER', email: 'galaxy.mehdi1364@gmail.com', mobile: '09120000000', active: true, canEditPrices: true, canViewFinance: true, canManageStaff: true, createdAt: new Date(now - 30 * DAY_MS).toISOString() },
+  { id: 'stf-2', name: 'دکتر مینا مازندرانی', role: 'DOCTOR', email: 'mina.dental@example.com', mobile: '09124445566', active: true, canEditPrices: false, canViewFinance: true, canManageStaff: false, createdAt: new Date(now - 25 * DAY_MS).toISOString() },
+  { id: 'stf-3', name: 'خانم زهرا محمدی', role: 'SECRETARY', email: 'reception.minadent@example.com', mobile: '09128887766', active: true, canEditPrices: false, canViewFinance: true, canManageStaff: false, createdAt: new Date(now - 20 * DAY_MS).toISOString() },
+  { id: 'stf-4', name: 'خانم نسترن کریمی', role: 'ASSISTANT', email: 'assistant.minadent@example.com', mobile: '09125554433', active: true, canEditPrices: false, canViewFinance: false, canManageStaff: false, createdAt: new Date(now - 15 * DAY_MS).toISOString() },
+];
+
+const defaultPersonalFinance: PersonalFinanceItem[] = [
+  { id: 'pf-1', kind: 'LOAN', title: 'وام تجهیزات دندانپزشکی (بانک ملت)', counterparty: 'بانک ملت شعبه ونک', totalAmount: 300000000, remainingAmount: 180000000, monthlyInstallment: 15000000, dueDate: new Date(now + 3 * DAY_MS).toISOString(), status: 'ACTIVE', notes: 'قسط دهم هر ماه', createdAt: new Date(now - 120 * DAY_MS).toISOString() },
+  { id: 'pf-2', kind: 'RENT', title: 'اجاره ماهانه مطب', counterparty: 'مالک ساختمان پزشکان', totalAmount: 35000000, remainingAmount: 35000000, monthlyInstallment: 35000000, dueDate: new Date(now + 10 * DAY_MS).toISOString(), status: 'ACTIVE', notes: 'واریز اول هر ماه', createdAt: new Date(now - 60 * DAY_MS).toISOString() },
+  { id: 'pf-3', kind: 'DEBT', title: 'حساب خرید قطعات ایمپلنت', counterparty: 'شرکت ایمپلنت پارس', totalAmount: 22000000, remainingAmount: 12000000, monthlyInstallment: 6000000, dueDate: new Date(now + 2 * DAY_MS).toISOString(), status: 'ACTIVE', notes: 'تسویه در دو نوبت', createdAt: new Date(now - 15 * DAY_MS).toISOString() },
+];
+
+const defaultCampaigns: MarketingCampaign[] = [
+  { id: 'cmp-1', title: 'یادآوری چکاپ و جرم‌گیری ۶ ماهه', audience: 'RECALL', channel: 'WHATSAPP', messageTemplate: 'سلام {name} عزیز، ۶ ماه از آخرین ویزیت شما در کلینیک مینادنتال گذشت. جهت رزرو وقت چکاپ رایگان پاسخ دهید.', targetCount: 3, sentAt: new Date(now - 7 * DAY_MS).toISOString(), status: 'SENT', createdAt: new Date(now - 7 * DAY_MS).toISOString() },
+  { id: 'cmp-2', title: 'پیگیری اقساط سررسید شده', audience: 'OVERDUE_INSTALLMENTS', channel: 'SMS', messageTemplate: 'بیمار گرامی {name}، یادآوری می‌گردد موعد قسط درمانی شما در کلینیک مینادنتال فرا رسیده است.', targetCount: 2, status: 'DRAFT', createdAt: new Date(now - 2 * DAY_MS).toISOString() },
+];
+
+const defaultInsurances: InsuranceProvider[] = [
+  { id: 'ins-1', name: 'بیمه تکمیلی دانا', coveragePercent: 70, annualCeiling: 25000000, contractNumber: 'DN-1404-88', contactPhone: '02188776655', notes: 'شامل ترمیم، عصب‌کشی و جراحی', active: true },
+  { id: 'ins-2', name: 'بیمه تکمیلی ایران (SOS)', coveragePercent: 80, annualCeiling: 35000000, contractNumber: 'IR-1404-12', contactPhone: '02188554433', notes: 'نیاز به معرفی‌نامه آنلاین', active: true },
+  { id: 'ins-3', name: 'بیمه تکمیلی آسیا', coveragePercent: 65, annualCeiling: 20000000, contractNumber: 'AS-1404-41', contactPhone: '02188221100', active: true },
+];
+
+const defaultLabDirectory: LabDirectoryEntry[] = [
+  { id: 'ld-1', name: 'لابراتوار نجداکی (Najdaki)', type: 'FIXED', phone: '02122334455', address: 'تهران، سعادت‌آباد' },
+  { id: 'ld-2', name: 'لابراتوار هژبری (Hezbari)', type: 'REMOVABLE', phone: '02188665544', address: 'تهران، ونک' },
+  { id: 'ld-3', name: 'لابراتوار دیجیتال پارس دنتال', type: 'BOTH', phone: '02144556677', address: 'تهران، ستارخان' },
+];
+
 const defaultTreatmentRecords: TreatmentRecord[] = [
   {
     id: 'TR-1',
@@ -209,8 +393,8 @@ const defaultTreatmentRecords: TreatmentRecord[] = [
     date: new Date(now - 3 * DAY_MS).toISOString(),
     fee: 14000000,
     labCost: 3000000,
-    calculatedDoctorShare: 5500000, // (14,000,000 - 3,000,000) / 2
-    notes: 'بیمار هنوز ۸ میلیون بدهکار به مطب است، اما سهم ۵۰٪ پزشک کامل ثبت شده است.',
+    calculatedDoctorShare: 5500000,
+    notes: 'بیمار هنوز بدهکار به مطب است، اما سهم ۵۰٪ پزشک کامل ثبت شده است.',
     createdAt: new Date(now - 3 * DAY_MS).toISOString(),
   },
   {
@@ -223,7 +407,7 @@ const defaultTreatmentRecords: TreatmentRecord[] = [
     date: new Date(now - 1 * DAY_MS).toISOString(),
     fee: 6000000,
     labCost: 0,
-    calculatedDoctorShare: 2700000, // 45% of 6,000,000
+    calculatedDoctorShare: 2700000,
     notes: 'درمان تکمیل شد — پرداخت بیمار به صورت اقساط ۲ ماهه.',
     createdAt: new Date(now - 1 * DAY_MS).toISOString(),
   },
@@ -256,7 +440,7 @@ const defaultCheques: ChequeRecord[] = [
     issuerMobile: '09121111111',
     amount: 8000000,
     issueDate: new Date(now - 10 * DAY_MS).toISOString(),
-    dueDate: new Date(now + 2 * DAY_MS).toISOString(), // 2 days from now -> triggers reminder!
+    dueDate: new Date(now + 2 * DAY_MS).toISOString(),
     status: 'PENDING',
     reminderDaysBefore: 3,
     reminderEnabled: true,
@@ -273,7 +457,7 @@ const defaultCheques: ChequeRecord[] = [
     issuerMobile: '09122222222',
     amount: 5000000,
     issueDate: new Date(now - 20 * DAY_MS).toISOString(),
-    dueDate: new Date(now).toISOString(), // Due TODAY -> urgent reminder!
+    dueDate: new Date(now).toISOString(),
     status: 'PENDING',
     reminderDaysBefore: 3,
     reminderEnabled: true,
@@ -334,30 +518,9 @@ const defaultInstallmentPlans: InstallmentPlan[] = [
     notes: 'دارای چک ضمانت ۱۲ میلیونی بانک پاسارگاد',
     createdAt: new Date(now - 15 * DAY_MS).toISOString(),
     items: [
-      {
-        id: 'INST-1-1',
-        index: 1,
-        amount: 3000000,
-        dueDate: new Date(now - 2 * DAY_MS).toISOString(), // 2 days overdue!
-        status: 'OVERDUE',
-        reminderDaysBefore: 3,
-      },
-      {
-        id: 'INST-1-2',
-        index: 2,
-        amount: 3000000,
-        dueDate: new Date(now + 28 * DAY_MS).toISOString(),
-        status: 'PENDING',
-        reminderDaysBefore: 3,
-      },
-      {
-        id: 'INST-1-3',
-        index: 3,
-        amount: 3000000,
-        dueDate: new Date(now + 58 * DAY_MS).toISOString(),
-        status: 'PENDING',
-        reminderDaysBefore: 3,
-      },
+      { id: 'INST-1-1', index: 1, amount: 3000000, dueDate: new Date(now - 2 * DAY_MS).toISOString(), status: 'OVERDUE', reminderDaysBefore: 3 },
+      { id: 'INST-1-2', index: 2, amount: 3000000, dueDate: new Date(now + 28 * DAY_MS).toISOString(), status: 'PENDING', reminderDaysBefore: 3 },
+      { id: 'INST-1-3', index: 3, amount: 3000000, dueDate: new Date(now + 58 * DAY_MS).toISOString(), status: 'PENDING', reminderDaysBefore: 3 },
     ],
   },
   {
@@ -374,36 +537,14 @@ const defaultInstallmentPlans: InstallmentPlan[] = [
     status: 'ACTIVE',
     createdAt: new Date(now - 28 * DAY_MS).toISOString(),
     items: [
-      {
-        id: 'INST-2-1',
-        index: 1,
-        amount: 2000000,
-        dueDate: new Date(now + 1 * DAY_MS).toISOString(), // Tomorrow -> reminder!
-        status: 'PENDING',
-        reminderDaysBefore: 3,
-      },
-      {
-        id: 'INST-2-2',
-        index: 2,
-        amount: 2000000,
-        dueDate: new Date(now + 31 * DAY_MS).toISOString(),
-        status: 'PENDING',
-        reminderDaysBefore: 3,
-      },
+      { id: 'INST-2-1', index: 1, amount: 2000000, dueDate: new Date(now + 1 * DAY_MS).toISOString(), status: 'PENDING', reminderDaysBefore: 3 },
+      { id: 'INST-2-2', index: 2, amount: 2000000, dueDate: new Date(now + 31 * DAY_MS).toISOString(), status: 'PENDING', reminderDaysBefore: 3 },
     ],
   },
 ];
 
 const defaultDoctorPayouts: DoctorPayout[] = [
-  {
-    id: 'PAYOUT-1',
-    doctorId: 'doc-mina',
-    amount: 2000000,
-    date: new Date(now - 1 * DAY_MS).toISOString(),
-    method: 'TRANSFER',
-    notes: 'علی‌الحساب کارکرد هفته جاری',
-    createdAt: new Date(now - 1 * DAY_MS).toISOString(),
-  },
+  { id: 'PAYOUT-1', doctorId: 'doc-mina', amount: 2000000, date: new Date(now - 1 * DAY_MS).toISOString(), method: 'TRANSFER', notes: 'علی‌الحساب کارکرد هفته جاری', createdAt: new Date(now - 1 * DAY_MS).toISOString() },
 ];
 
 const defaultReminderSettings: ReminderSettings = {
@@ -415,174 +556,37 @@ const defaultReminderSettings: ReminderSettings = {
 };
 
 const defaultCustomReminders: CustomReminder[] = [
-  {
-    id: 'REM-1',
-    title: 'پیگیری واریز قسط معوقه مریم احمدی',
-    description: 'تماس جهت هماهنگی پرداخت قسط اول روکش',
-    dueDate: new Date(now).toISOString(),
-    category: 'INSTALLMENT',
-    patientId: '2',
-    daysBefore: 2,
-    priority: 'HIGH',
-    isDone: false,
-    createdAt: new Date(now - DAY_MS).toISOString(),
-  },
+  { id: 'REM-1', title: 'پیگیری واریز قسط معوقه مریم احمدی', description: 'تماس جهت هماهنگی پرداخت قسط اول روکش', dueDate: new Date(now).toISOString(), category: 'INSTALLMENT', patientId: '2', daysBefore: 2, priority: 'HIGH', isDone: false, createdAt: new Date(now - DAY_MS).toISOString() },
 ];
 
 const defaultState: AppState = {
   currentUser: null,
   patients: [
-    {
-      id: '1',
-      fileNumber: 'MD-1000',
-      firstName: 'علی',
-      lastName: 'رضایی',
-      mobile: '09121111111',
-      createdAt: new Date().toISOString(),
-    },
-    {
-      id: '2',
-      fileNumber: 'MD-1001',
-      firstName: 'مریم',
-      lastName: 'احمدی',
-      mobile: '09122222222',
-      createdAt: new Date().toISOString(),
-    },
-    {
-      id: '3',
-      fileNumber: 'MD-1002',
-      firstName: 'سارا',
-      lastName: 'کاظمی',
-      mobile: '09123333333',
-      createdAt: new Date().toISOString(),
-    },
+    { id: '1', fileNumber: 'MD-1000', firstName: 'علی', lastName: 'رضایی', mobile: '09121111111', insuranceId: 'ins-1', createdAt: new Date().toISOString() },
+    { id: '2', fileNumber: 'MD-1001', firstName: 'مریم', lastName: 'احمدی', mobile: '09122222222', insuranceId: 'ins-2', createdAt: new Date().toISOString() },
+    { id: '3', fileNumber: 'MD-1002', firstName: 'سارا', lastName: 'کاظمی', mobile: '09123333333', createdAt: new Date().toISOString() },
   ],
   appointments: [
-    {
-      id: '101',
-      patientId: '1',
-      doctorId: 'doc-mehdi',
-      unitId: 'BLUE',
-      date: new Date(new Date().setHours(10, 0, 0, 0)).toISOString(),
-      durationMinutes: 30,
-      status: 'BOOKED',
-      type: 'ویزیت عمومی',
-      createdAt: new Date().toISOString(),
-    },
-    {
-      id: '102',
-      patientId: '2',
-      doctorId: 'doc-mina',
-      unitId: 'YELLOW',
-      date: new Date(new Date().setHours(11, 30, 0, 0)).toISOString(),
-      durationMinutes: 45,
-      status: 'CONFIRMED',
-      type: 'عصب‌کشی',
-      createdAt: new Date().toISOString(),
-    },
-    {
-      id: '103',
-      patientId: '3',
-      doctorId: 'doc-mehdi',
-      unitId: 'PURPLE',
-      date: new Date(new Date().setHours(14, 0, 0, 0)).toISOString(),
-      durationMinutes: 60,
-      status: 'BOOKED',
-      type: 'قالب‌گیری ایمپلنت',
-      createdAt: new Date().toISOString(),
-    },
+    { id: '101', patientId: '1', doctorId: 'doc-mehdi', unitId: 'BLUE', date: new Date(new Date().setHours(10, 0, 0, 0)).toISOString(), durationMinutes: 30, status: 'BOOKED', type: 'ویزیت عمومی', createdAt: new Date().toISOString() },
+    { id: '102', patientId: '2', doctorId: 'doc-mina', unitId: 'YELLOW', date: new Date(new Date().setHours(11, 30, 0, 0)).toISOString(), durationMinutes: 45, status: 'CONFIRMED', type: 'عصب‌کشی', createdAt: new Date().toISOString() },
+    { id: '103', patientId: '3', doctorId: 'doc-mehdi', unitId: 'PURPLE', date: new Date(new Date().setHours(14, 0, 0, 0)).toISOString(), durationMinutes: 60, status: 'BOOKED', type: 'قالب‌گیری ایمپلنت', createdAt: new Date().toISOString() },
   ],
   labOrders: [
-    {
-      id: 'L1',
-      patientId: '1',
-      doctorId: 'doc-mehdi',
-      labName: 'لابراتوار نجداکی (Najdaki)',
-      type: 'FIXED',
-      sentDate: new Date().toISOString(),
-      expectedDate: new Date(now + 5 * DAY_MS).toISOString(),
-      cost: 4000000,
-      status: 'SENT',
-    },
-    {
-      id: 'L2',
-      patientId: '2',
-      doctorId: 'doc-mina',
-      labName: 'لابراتوار هژبری (Hezbari)',
-      type: 'REMOVABLE',
-      sentDate: new Date(now - 3 * DAY_MS).toISOString(),
-      expectedDate: new Date(now - 1 * DAY_MS).toISOString(),
-      cost: 3000000,
-      status: 'DELAYED',
-    },
+    { id: 'L1', patientId: '1', doctorId: 'doc-mehdi', toothNumber: 'UR6', labName: 'لابراتوار نجداکی (Najdaki)', labPhone: '02122334455', type: 'FIXED', sentDate: new Date().toISOString(), expectedDate: new Date(now + 5 * DAY_MS).toISOString(), cost: 4000000, status: 'SENT' },
+    { id: 'L2', patientId: '2', doctorId: 'doc-mina', toothNumber: 'UL4', labName: 'لابراتوار هژبری (Hezbari)', labPhone: '02188665544', type: 'REMOVABLE', sentDate: new Date(now - 3 * DAY_MS).toISOString(), expectedDate: new Date(now - 1 * DAY_MS).toISOString(), cost: 3000000, status: 'DELAYED' },
   ],
+  labDirectory: defaultLabDirectory,
   implantCases: [
-    {
-      id: 'IMP1',
-      patientId: '1',
-      toothNumber: 'UR6',
-      brand: 'Straumann',
-      model: 'BLX 4.5 x 10mm',
-      stage: 'HEALING',
-      nextStageDate: new Date(now + 60 * DAY_MS).toISOString(),
-    },
-    {
-      id: 'IMP2',
-      patientId: '2',
-      toothNumber: 'LL6',
-      brand: 'Dio',
-      model: 'UF II 4.0 x 11.5mm',
-      stage: 'SURGERY',
-    },
+    { id: 'IMP1', patientId: '1', doctorId: 'doc-mehdi', toothNumber: 'UR6', brand: 'Straumann', model: 'BLX 4.5 x 10mm', stage: 'HEALING', surgeryDate: new Date(now - 30 * DAY_MS).toISOString(), nextStageDate: new Date(now + 5 * DAY_MS).toISOString() },
+    { id: 'IMP2', patientId: '2', doctorId: 'doc-reza', toothNumber: 'LL6', brand: 'Dio', model: 'UF II 4.0 x 11.5mm', stage: 'SURGERY', surgeryDate: new Date(now - 2 * DAY_MS).toISOString(), nextStageDate: new Date(now + 75 * DAY_MS).toISOString() },
   ],
   financeTransactions: [
-    {
-      id: 'F1',
-      patientId: '1',
-      treatmentId: 'TR-1',
-      doctorId: 'doc-mehdi',
-      description: 'پیش‌پرداخت جراحی فیکسچر ایمپلنت',
-      amount: 15000000,
-      type: 'PAYMENT',
-      method: 'CARD',
-      status: 'COMPLETED',
-      date: new Date(now - 5 * DAY_MS).toISOString(),
-    },
-    {
-      id: 'F2',
-      patientId: '2',
-      treatmentId: 'TR-2',
-      doctorId: 'doc-mina',
-      description: 'پیش‌پرداخت روکش زیرکونیا و ترمیم',
-      amount: 5000000,
-      type: 'PAYMENT',
-      method: 'CARD',
-      status: 'COMPLETED',
-      date: new Date(now - 3 * DAY_MS).toISOString(),
-    },
-    {
-      id: 'F3',
-      patientId: '3',
-      treatmentId: 'TR-3',
-      doctorId: 'doc-sara',
-      description: 'پیش‌پرداخت عصب‌کشی سه‌کاناله',
-      amount: 2000000,
-      type: 'PAYMENT',
-      method: 'TRANSFER',
-      status: 'COMPLETED',
-      date: new Date(now - 1 * DAY_MS).toISOString(),
-    },
+    { id: 'F1', patientId: '1', treatmentId: 'TR-1', doctorId: 'doc-mehdi', description: 'پیش‌پرداخت جراحی فیکسچر ایمپلنت', amount: 15000000, type: 'PAYMENT', method: 'CARD', status: 'COMPLETED', date: new Date(now - 5 * DAY_MS).toISOString() },
+    { id: 'F2', patientId: '2', treatmentId: 'TR-2', doctorId: 'doc-mina', description: 'پیش‌پرداخت روکش زیرکونیا و ترمیم', amount: 5000000, type: 'PAYMENT', method: 'CARD', status: 'COMPLETED', date: new Date(now - 3 * DAY_MS).toISOString() },
+    { id: 'F3', patientId: '3', treatmentId: 'TR-3', doctorId: 'doc-sara', description: 'پیش‌پرداخت عصب‌کشی سه‌کاناله', amount: 2000000, type: 'PAYMENT', method: 'TRANSFER', status: 'COMPLETED', date: new Date(now - 1 * DAY_MS).toISOString() },
   ],
   waitlist: [
-    {
-      id: 'W1',
-      patientId: '3',
-      urgency: 'HIGH',
-      preferredDays: 'پنجشنبه و جمعه',
-      notes: 'درد شدید دندان',
-      createdAt: new Date().toISOString(),
-      status: 'WAITING',
-    },
+    { id: 'W1', patientId: '3', urgency: 'HIGH', preferredDays: 'پنجشنبه و جمعه', notes: 'درد شدید دندان', createdAt: new Date().toISOString(), status: 'WAITING' },
   ],
   doctors: defaultDoctors,
   treatmentRecords: defaultTreatmentRecords,
@@ -591,6 +595,13 @@ const defaultState: AppState = {
   installmentPlans: defaultInstallmentPlans,
   reminderSettings: defaultReminderSettings,
   customReminders: defaultCustomReminders,
+  services: defaultServices,
+  inventoryItems: defaultInventory,
+  staffMembers: defaultStaff,
+  personalFinance: defaultPersonalFinance,
+  campaigns: defaultCampaigns,
+  insurances: defaultInsurances,
+  patientImages: [],
   isAuthenticated: false,
   theme: 'light',
 };
@@ -613,6 +624,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
           installmentPlans: parsed.installmentPlans?.length ? parsed.installmentPlans : defaultInstallmentPlans,
           reminderSettings: { ...defaultReminderSettings, ...(parsed.reminderSettings || {}) },
           customReminders: parsed.customReminders ?? defaultCustomReminders,
+          services: parsed.services?.length ? parsed.services : defaultServices,
+          inventoryItems: parsed.inventoryItems?.length ? parsed.inventoryItems : defaultInventory,
+          staffMembers: parsed.staffMembers?.length ? parsed.staffMembers : defaultStaff,
+          personalFinance: parsed.personalFinance?.length ? parsed.personalFinance : defaultPersonalFinance,
+          campaigns: parsed.campaigns?.length ? parsed.campaigns : defaultCampaigns,
+          insurances: parsed.insurances?.length ? parsed.insurances : defaultInsurances,
+          labDirectory: parsed.labDirectory?.length ? parsed.labDirectory : defaultLabDirectory,
+          patientImages: Array.isArray(parsed.patientImages) ? parsed.patientImages : [],
         };
       } catch (e) {
         console.error('Failed to parse state', e);
@@ -621,8 +640,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return defaultState;
   });
 
+  const idempotencyCacheRef = useRef<{
+    treatments: Map<string, TreatmentRecord>;
+    transactions: Map<string, FinanceTransaction>;
+    labs: Map<string, LabOrder>;
+    implants: Map<string, ImplantLifecycle>;
+    cheques: Map<string, ChequeRecord>;
+    installments: Map<string, InstallmentPlan>;
+    inFlightInstallments: Map<string, Promise<InstallmentPlan>>;
+    inFlightActions: Set<string>;
+  }>({
+    treatments: new Map(),
+    transactions: new Map(),
+    labs: new Map(),
+    implants: new Map(),
+    cheques: new Map(),
+    installments: new Map(),
+    inFlightInstallments: new Map(),
+    inFlightActions: new Set(),
+  });
+
   useEffect(() => {
-    localStorage.setItem('minadent_state', JSON.stringify(state));
+    try {
+      localStorage.setItem('minadent_state', JSON.stringify(state));
+    } catch (e) {
+      console.error('Failed to persist local state', e);
+    }
     if (state.theme === 'dark') {
       document.documentElement.classList.add('dark');
     } else {
@@ -630,26 +673,155 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [state]);
 
+  // Hydrate all 18 collections from Cloud SQL when Firebase Auth user is signed in
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!firebaseUser) return;
+      try {
+        const res = await authFetch('/api/clinic/bootstrap');
+        if (!res.ok) return;
+        const data = await res.json();
+        const emailLower = (firebaseUser.email || '').toLowerCase();
+        const isManagerEmail = emailLower === 'galaxy.mehdi1364@gmail.com';
+        setState((prev) => {
+          const matchedStaff = prev.staffMembers.find(
+            (s) => s.email.toLowerCase() === emailLower
+          );
+          const resolvedRole: Role = isManagerEmail
+            ? 'MANAGER'
+            : matchedStaff?.role || (data.user?.role === 'ADMIN' ? 'MANAGER' : 'SECRETARY');
+
+          return {
+            ...prev,
+            isAuthenticated: true,
+            currentUser: {
+              id: firebaseUser.uid,
+              name: firebaseUser.displayName || matchedStaff?.name || (isManagerEmail ? 'دکتر مهدی امیری' : 'کاربر کلینیک'),
+              role: resolvedRole,
+              email: firebaseUser.email || undefined,
+              avatar: firebaseUser.photoURL || undefined,
+            },
+            doctors: Array.isArray(data.doctors) && data.doctors.length > 0 ? data.doctors : prev.doctors,
+            patients: Array.isArray(data.patients) && data.patients.length > 0 ? data.patients : prev.patients,
+            appointments: Array.isArray(data.appointments) && data.appointments.length > 0 ? data.appointments : prev.appointments,
+            treatmentRecords: Array.isArray(data.treatmentRecords) && data.treatmentRecords.length > 0 ? data.treatmentRecords : prev.treatmentRecords,
+            doctorPayouts: Array.isArray(data.doctorPayouts) && data.doctorPayouts.length > 0 ? data.doctorPayouts : prev.doctorPayouts,
+            installmentPlans: Array.isArray(data.installmentPlans) && data.installmentPlans.length > 0 ? data.installmentPlans : prev.installmentPlans,
+            cheques: Array.isArray(data.cheques) && data.cheques.length > 0 ? data.cheques : prev.cheques,
+            financeTransactions: Array.isArray(data.financeTransactions) && data.financeTransactions.length > 0 ? data.financeTransactions : prev.financeTransactions,
+            customReminders: Array.isArray(data.customReminders) && data.customReminders.length > 0 ? data.customReminders : prev.customReminders,
+            labOrders: Array.isArray(data.labOrders) && data.labOrders.length > 0 ? data.labOrders : prev.labOrders,
+            implantCases: Array.isArray(data.implantCases) && data.implantCases.length > 0 ? data.implantCases : prev.implantCases,
+            inventoryItems: Array.isArray(data.inventoryItems) && data.inventoryItems.length > 0 ? data.inventoryItems : prev.inventoryItems,
+            services: Array.isArray(data.services) && data.services.length > 0 ? data.services : prev.services,
+            staffMembers: Array.isArray(data.staffMembers) && data.staffMembers.length > 0 ? data.staffMembers : prev.staffMembers,
+            personalFinance: Array.isArray(data.personalFinance) && data.personalFinance.length > 0 ? data.personalFinance : prev.personalFinance,
+            campaigns: Array.isArray(data.campaigns) && data.campaigns.length > 0 ? data.campaigns : prev.campaigns,
+            insurances: Array.isArray(data.insurances) && data.insurances.length > 0 ? data.insurances : prev.insurances,
+            patientImages: Array.isArray(data.patientImages) && data.patientImages.length > 0 ? data.patientImages : prev.patientImages,
+            lastCloudSyncAt: new Date().toISOString(),
+          };
+        });
+      } catch (error) {
+        console.error('Failed to hydrate clinic snapshot from Cloud SQL:', error);
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Derived RBAC flags
+  const activeRole = state.currentUser?.role || 'MANAGER';
+  const matchedStaffRecord = state.staffMembers.find(
+    (s) =>
+      (state.currentUser?.email && s.email.toLowerCase() === state.currentUser.email.toLowerCase()) ||
+      s.role === activeRole
+  );
+  const canEditPrices = activeRole === 'MANAGER' || Boolean(matchedStaffRecord?.canEditPrices);
+  const canViewFinance =
+    activeRole === 'MANAGER' ||
+    activeRole === 'ACCOUNTANT' ||
+    Boolean(matchedStaffRecord?.canViewFinance);
+  const canManageStaff = activeRole === 'MANAGER' || Boolean(matchedStaffRecord?.canManageStaff);
+  const canRecordTreatments = activeRole === 'MANAGER' || activeRole === 'DOCTOR';
+
   const setTheme = (theme: 'light' | 'dark') => {
     setState((prev) => ({ ...prev, theme }));
   };
 
-  const login = async (_phone: string, _code: string) => {
+  const login = async (phone: string, _code: string) => {
+    const cleanPhone = phone.trim();
+    const staffMatch = state.staffMembers.find((s) => s.mobile === cleanPhone && s.active);
+    setState((prev) => ({
+      ...prev,
+      isAuthenticated: true,
+      currentUser: staffMatch
+        ? {
+            id: staffMatch.id,
+            name: staffMatch.name,
+            role: staffMatch.role,
+            email: staffMatch.email,
+            mobile: staffMatch.mobile,
+          }
+        : {
+            id: 'doc-mehdi',
+            name: 'دکتر مهدی امیری',
+            role: 'MANAGER',
+            email: 'galaxy.mehdi1364@gmail.com',
+            mobile: cleanPhone || '09120000000',
+          },
+    }));
+  };
+
+  const loginWithGoogleAccount = async (): Promise<boolean> => {
+    const cred = await signInWithGoogle();
+    const user = cred?.user;
+    if (user) {
+      const isMgr = (user.email || '').toLowerCase() === 'galaxy.mehdi1364@gmail.com';
+      setState((prev) => ({
+        ...prev,
+        isAuthenticated: true,
+        currentUser: {
+          id: user.uid,
+          name: user.displayName || (isMgr ? 'دکتر مهدی امیری' : 'کاربر کلینیک'),
+          role: isMgr ? 'MANAGER' : 'SECRETARY',
+          email: user.email || undefined,
+          avatar: user.photoURL || undefined,
+        },
+      }));
+      return true;
+    }
+    return false;
+  };
+
+  const switchClinicRole = (role: Role, name?: string) => {
+    const staffForRole = state.staffMembers.find((s) => s.role === role);
     setState((prev) => ({
       ...prev,
       isAuthenticated: true,
       currentUser: {
-        id: 'doc-mehdi',
-        name: 'دکتر مهدی امیری',
-        role: 'MANAGER',
+        id: staffForRole?.id || `role-${role.toLowerCase()}`,
+        name:
+          name ||
+          staffForRole?.name ||
+          (role === 'MANAGER'
+            ? 'دکتر مهدی امیری'
+            : role === 'SECRETARY'
+              ? 'خانم زهرا محمدی (منشی)'
+              : role === 'DOCTOR'
+                ? 'دکتر مینا مازندرانی'
+                : 'دستیار کلینیک'),
+        role,
+        email: staffForRole?.email || prev.currentUser?.email,
       },
     }));
   };
 
   const logout = () => {
+    signOutUser().catch(() => {});
     setState((prev) => ({ ...prev, isAuthenticated: false, currentUser: null }));
   };
 
+  // ================= PATIENTS =================
   const addPatient = async (
     patientData: Omit<Patient, 'id' | 'createdAt' | 'fileNumber' | 'consents'> & {
       fileNumber?: string;
@@ -657,7 +829,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   ) => {
     let nextFileNumber = patientData.fileNumber;
-
     if (!nextFileNumber) {
       let maxNum = 1000;
       state.patients.forEach((p) => {
@@ -676,70 +847,117 @@ export function AppProvider({ children }: { children: ReactNode }) {
       createdAt: new Date().toISOString(),
     };
 
-    await syncDocToFirestore('patients', newPatient.id, newPatient);
-
-    setState((prev) => ({
-      ...prev,
-      patients: [...prev.patients, newPatient],
-    }));
+    await syncDocEverywhere('patients', newPatient.id, newPatient);
+    setState((prev) => ({ ...prev, patients: [...prev.patients, newPatient] }));
     return newPatient;
   };
 
+  const updatePatient = (id: string, updates: Partial<Patient>) => {
+    const target = state.patients.find((p) => p.id === id);
+    if (!target) return;
+    const merged = { ...target, ...updates };
+    setState((prev) => ({
+      ...prev,
+      patients: prev.patients.map((p) => (p.id === id ? merged : p)),
+    }));
+    syncDocEverywhere('patients', id, merged);
+  };
+
+  // ================= APPOINTMENTS =================
   const addAppointment = async (apptData: Omit<Appointment, 'id' | 'createdAt'>) => {
     const newAppt: Appointment = {
       ...apptData,
       id: uuidv4(),
       createdAt: new Date().toISOString(),
     };
-
-    await syncDocToFirestore('appointments', newAppt.id, newAppt);
-
-    setState((prev) => ({
-      ...prev,
-      appointments: [...prev.appointments, newAppt],
-    }));
+    await syncDocEverywhere('appointments', newAppt.id, newAppt);
+    setState((prev) => ({ ...prev, appointments: [...prev.appointments, newAppt] }));
     return newAppt;
   };
 
   const updateAppointmentStatus = (id: string, status: Appointment['status']) => {
+    const target = state.appointments.find((a) => a.id === id);
+    if (!target) return;
+    const merged = { ...target, status };
     setState((prev) => ({
       ...prev,
-      appointments: prev.appointments.map((app) => (app.id === id ? { ...app, status } : app)),
+      appointments: prev.appointments.map((app) => (app.id === id ? merged : app)),
     }));
-    syncDocToFirestore('appointments', id, { status }, true);
+    syncDocEverywhere('appointments', id, merged);
   };
 
   const updateAppointment = (id: string, data: Partial<Appointment>) => {
+    const target = state.appointments.find((a) => a.id === id);
+    if (!target) return;
+    const merged = { ...target, ...data };
     setState((prev) => ({
       ...prev,
-      appointments: prev.appointments.map((app) => (app.id === id ? { ...app, ...data } : app)),
+      appointments: prev.appointments.map((app) => (app.id === id ? merged : app)),
     }));
-    syncDocToFirestore('appointments', id, data, true);
+    syncDocEverywhere('appointments', id, merged);
   };
 
+  const convertTempAppointmentToPatient = async (appointmentId: string) => {
+    const appt = state.appointments.find((a) => a.id === appointmentId);
+    if (!appt || !appt.tempPatient) return null;
+    const created = await addPatient({
+      firstName: appt.tempPatient.firstName,
+      lastName: appt.tempPatient.lastName,
+      mobile: appt.tempPatient.mobile,
+      notes: 'تبدیل‌شده از نوبت آنلاین/موقت',
+    });
+    updateAppointment(appointmentId, { patientId: created.id, tempPatient: undefined });
+    return created;
+  };
+
+  // ================= LAB =================
   const addLabOrder = async (order: Omit<LabOrder, 'id'>) => {
+    const idemKey = order.idempotencyKey?.trim();
+    if (idemKey) {
+      const cached =
+        idempotencyCacheRef.current.labs.get(idemKey) ||
+        state.labOrders.find((l) => l.idempotencyKey === idemKey);
+      if (cached) return cached;
+    }
     const newOrder: LabOrder = {
       ...order,
       id: uuidv4(),
+      ...(idemKey ? { idempotencyKey: idemKey } : {}),
     };
+    if (idemKey) {
+      idempotencyCacheRef.current.labs.set(idemKey, newOrder);
+    }
+    await syncDocEverywhere('labOrders', newOrder.id, newOrder);
     setState((prev) => ({
       ...prev,
-      labOrders: [...prev.labOrders, newOrder],
+      labOrders: prev.labOrders.some((l) => l.id === newOrder.id)
+        ? prev.labOrders
+        : [newOrder, ...prev.labOrders],
     }));
     return newOrder;
   };
 
   const updateLabOrderStatus = (id: string, status: LabOrder['status']) => {
+    const target = state.labOrders.find((o) => o.id === id);
+    if (!target) return;
+    const merged: LabOrder = {
+      ...target,
+      status,
+      ...(status === 'RECEIVED' ? { receivedDate: new Date().toISOString() } : {}),
+    };
     setState((prev) => ({
       ...prev,
-      labOrders: prev.labOrders.map((order) =>
-        order.id === id
-          ? { ...order, status, ...(status === 'RECEIVED' ? { receivedDate: new Date().toISOString() } : {}) }
-          : order
-      ),
+      labOrders: prev.labOrders.map((order) => (order.id === id ? merged : order)),
     }));
+    syncDocEverywhere('labOrders', id, merged);
   };
 
+  const addLabDirectoryEntry = (entry: Omit<LabDirectoryEntry, 'id'>) => {
+    const newEntry: LabDirectoryEntry = { ...entry, id: uuidv4() };
+    setState((prev) => ({ ...prev, labDirectory: [...prev.labDirectory, newEntry] }));
+  };
+
+  // ================= WAITLIST & DENTAL CHART =================
   const addToWaitlist = async (item: Omit<WaitlistItem, 'id' | 'createdAt' | 'status'>) => {
     const newItem: WaitlistItem = {
       ...item,
@@ -747,10 +965,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       createdAt: new Date().toISOString(),
       status: 'WAITING',
     };
-    setState((prev) => ({
-      ...prev,
-      waitlist: [...prev.waitlist, newItem],
-    }));
+    setState((prev) => ({ ...prev, waitlist: [...prev.waitlist, newItem] }));
     return newItem;
   };
 
@@ -762,80 +977,138 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updatePatientToothState = (patientId: string, toothState: any) => {
+    const target = state.patients.find((p) => p.id === patientId);
+    if (!target) return;
+    const existingStates = target.toothStates || [];
+    const existingIndex = existingStates.findIndex((ts) => ts.toothNumber === toothState.toothNumber);
+    const newToothStates =
+      existingIndex >= 0
+        ? existingStates.map((ts, idx) => (idx === existingIndex ? toothState : ts))
+        : [...existingStates, toothState];
+    const merged = { ...target, toothStates: newToothStates };
     setState((prev) => ({
       ...prev,
-      patients: prev.patients.map((p) => {
-        if (p.id === patientId) {
-          const existingStates = p.toothStates || [];
-          const existingIndex = existingStates.findIndex((ts) => ts.toothNumber === toothState.toothNumber);
-
-          let newToothStates;
-          if (existingIndex >= 0) {
-            newToothStates = [...existingStates];
-            newToothStates[existingIndex] = toothState;
-          } else {
-            newToothStates = [...existingStates, toothState];
-          }
-
-          return { ...p, toothStates: newToothStates };
-        }
-        return p;
-      }),
+      patients: prev.patients.map((p) => (p.id === patientId ? merged : p)),
     }));
+    syncDocEverywhere('patients', patientId, merged);
   };
 
+  // ================= IMPLANTS =================
   const addImplantCase = async (implant: Omit<ImplantLifecycle, 'id'>) => {
+    const idemKey = implant.idempotencyKey?.trim();
+    if (idemKey) {
+      const cached =
+        idempotencyCacheRef.current.implants.get(idemKey) ||
+        state.implantCases.find((i) => i.idempotencyKey === idemKey);
+      if (cached) return cached;
+    }
     const newImplant: ImplantLifecycle = {
       ...implant,
       id: uuidv4(),
+      ...(idemKey ? { idempotencyKey: idemKey } : {}),
+      createdAt: new Date().toISOString(),
     };
+    if (idemKey) {
+      idempotencyCacheRef.current.implants.set(idemKey, newImplant);
+    }
+    await syncDocEverywhere('implantCases', newImplant.id, newImplant);
     setState((prev) => ({
       ...prev,
-      implantCases: [...prev.implantCases, newImplant],
+      implantCases: prev.implantCases.some((i) => i.id === newImplant.id)
+        ? prev.implantCases
+        : [newImplant, ...prev.implantCases],
     }));
     return newImplant;
   };
 
-  const updateImplantStage = (id: string, stage: ImplantLifecycle['stage']) => {
+  const updateImplantStage = (id: string, stage: ImplantLifecycle['stage'], nextStageDate?: string) => {
+    const target = state.implantCases.find((i) => i.id === id);
+    if (!target) return;
+    const merged: ImplantLifecycle = {
+      ...target,
+      stage,
+      ...(nextStageDate !== undefined ? { nextStageDate } : {}),
+    };
     setState((prev) => ({
       ...prev,
-      implantCases: prev.implantCases.map((i) => (i.id === id ? { ...i, stage } : i)),
+      implantCases: prev.implantCases.map((i) => (i.id === id ? merged : i)),
     }));
+    syncDocEverywhere('implantCases', id, merged);
   };
 
+  const updateImplantCase = (id: string, updates: Partial<ImplantLifecycle>) => {
+    const target = state.implantCases.find((i) => i.id === id);
+    if (!target) return;
+    const merged = { ...target, ...updates };
+    setState((prev) => ({
+      ...prev,
+      implantCases: prev.implantCases.map((i) => (i.id === id ? merged : i)),
+    }));
+    syncDocEverywhere('implantCases', id, merged);
+  };
+
+  // ================= FINANCE TRANSACTIONS =================
   const addFinanceTransaction = async (transaction: Omit<FinanceTransaction, 'id' | 'createdAt'>) => {
+    const idemKey = transaction.idempotencyKey?.trim();
+    if (idemKey) {
+      const cached =
+        idempotencyCacheRef.current.transactions.get(idemKey) ||
+        state.financeTransactions.find((t) => t.idempotencyKey === idemKey);
+      if (cached) return cached;
+    }
     const newTransaction: FinanceTransaction = {
       ...transaction,
       id: uuidv4(),
       date: transaction.date || new Date().toISOString(),
       status: transaction.status || 'COMPLETED',
+      trackingCode:
+        transaction.trackingCode ||
+        generateTrackingCode(transaction.type === 'PAYMENT' ? 'PAY' : 'TRT'),
+      ...(idemKey ? { idempotencyKey: idemKey } : {}),
     };
-
-    await syncDocToFirestore('financeTransactions', newTransaction.id, newTransaction);
-
+    if (idemKey) {
+      idempotencyCacheRef.current.transactions.set(idemKey, newTransaction);
+    }
+    await syncDocEverywhere('financeTransactions', newTransaction.id, newTransaction);
     setState((prev) => ({
       ...prev,
-      financeTransactions: [newTransaction, ...(prev.financeTransactions || [])],
+      financeTransactions: (prev.financeTransactions || []).some((t) => t.id === newTransaction.id)
+        ? prev.financeTransactions
+        : [newTransaction, ...(prev.financeTransactions || [])],
     }));
     return newTransaction;
   };
 
-  // ================= CHEQUES (CLEARING & GUARANTEE) =================
+  // ================= CHEQUES =================
   const addCheque = async (chequeData: Omit<ChequeRecord, 'id' | 'createdAt'>) => {
+    const idemKey = chequeData.idempotencyKey?.trim();
+    if (idemKey) {
+      const cached =
+        idempotencyCacheRef.current.cheques.get(idemKey) ||
+        state.cheques.find((c) => c.idempotencyKey === idemKey);
+      if (cached) return cached;
+    }
+
+    const trackingCode = chequeData.trackingCode || generateTrackingCode('CHQ');
     const newCheque: ChequeRecord = {
       ...chequeData,
       id: uuidv4(),
+      trackingCode,
+      ...(idemKey ? { idempotencyKey: idemKey } : {}),
       createdAt: new Date().toISOString(),
     };
+    if (idemKey) {
+      idempotencyCacheRef.current.cheques.set(idemKey, newCheque);
+    }
 
-    await syncDocToFirestore('cheques', newCheque.id, newCheque);
-
+    await syncDocEverywhere('cheques', newCheque.id, newCheque);
     setState((prev) => ({
       ...prev,
-      cheques: [newCheque, ...prev.cheques],
+      cheques: prev.cheques.some((c) => c.id === newCheque.id)
+        ? prev.cheques
+        : [newCheque, ...prev.cheques],
     }));
 
-    // If a clearing cheque is registered directly as CLEARED, record payment immediately
     if (newCheque.chequeKind === 'CLEARING' && newCheque.status === 'CLEARED') {
       await addFinanceTransaction({
         patientId: newCheque.patientId,
@@ -853,9 +1126,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         },
         date: new Date().toISOString(),
         status: 'COMPLETED',
+        idempotencyKey: `chq-clear:${newCheque.id}`,
       });
     }
-
     return newCheque;
   };
 
@@ -863,130 +1136,173 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const target = state.cheques.find((c) => c.id === id);
     if (!target) return;
 
+    const clearActionKey = `chq-clear:${id}`;
+    const shouldPostClearingPayment =
+      target.chequeKind === 'CLEARING' &&
+      status === 'CLEARED' &&
+      target.status !== 'CLEARED' &&
+      !idempotencyCacheRef.current.inFlightActions.has(clearActionKey) &&
+      !idempotencyCacheRef.current.transactions.has(clearActionKey) &&
+      !state.financeTransactions.some((t) => t.idempotencyKey === clearActionKey);
+
+    if (shouldPostClearingPayment) {
+      idempotencyCacheRef.current.inFlightActions.add(clearActionKey);
+    }
+
     const clearedDate = status === 'CLEARED' ? new Date().toISOString() : target.clearedDate;
     const updated: ChequeRecord = { ...target, status, clearedDate };
-
     setState((prev) => ({
       ...prev,
-      cheques: prev.cheques.map((c) => (c.id === id ? updated : c)),
+      cheques: prev.cheques.map((c) => (c.id === id ? { ...c, status, clearedDate } : c)),
     }));
-    await syncDocToFirestore('cheques', id, { status, clearedDate }, true);
+    await syncDocEverywhere('cheques', id, updated);
 
-    // When a CLEARING cheque transitions to CLEARED (and wasn't already cleared), log clinic cash receipt!
-    // Guarantee cheques NEVER create clinic cash receipts automatically unless manually settled.
-    if (target.chequeKind === 'CLEARING' && status === 'CLEARED' && target.status !== 'CLEARED') {
-      await addFinanceTransaction({
-        patientId: target.patientId,
-        chequeId: target.id,
-        description: `پاس شدن چک صیادی ${target.sayadiNumber} (${target.bankName})`,
-        amount: target.amount,
-        type: 'PAYMENT',
-        method: 'CHEQUE',
-        chequeDetails: {
-          issuerName: target.issuerName,
-          chequeNumber: target.sayadiNumber,
-          dueDate: target.dueDate,
-          bankName: target.bankName,
-          chequeKind: 'CLEARING',
-        },
-        date: new Date().toISOString(),
-        status: 'COMPLETED',
-      });
+    if (shouldPostClearingPayment) {
+      try {
+        await addFinanceTransaction({
+          patientId: target.patientId,
+          chequeId: target.id,
+          description: `پاس شدن چک صیادی ${target.sayadiNumber} (${target.bankName})`,
+          amount: target.amount,
+          type: 'PAYMENT',
+          method: 'CHEQUE',
+          chequeDetails: {
+            issuerName: target.issuerName,
+            chequeNumber: target.sayadiNumber,
+            dueDate: target.dueDate,
+            bankName: target.bankName,
+            chequeKind: 'CLEARING',
+          },
+          date: new Date().toISOString(),
+          status: 'COMPLETED',
+          idempotencyKey: clearActionKey,
+        });
+      } finally {
+        idempotencyCacheRef.current.inFlightActions.delete(clearActionKey);
+      }
     }
   };
 
   const updateChequeReminder = (id: string, reminderDaysBefore: number, reminderEnabled: boolean) => {
+    const target = state.cheques.find((c) => c.id === id);
+    if (!target) return;
+    const updated = { ...target, reminderDaysBefore, reminderEnabled };
     setState((prev) => ({
       ...prev,
-      cheques: prev.cheques.map((c) =>
-        c.id === id ? { ...c, reminderDaysBefore, reminderEnabled } : c
-      ),
+      cheques: prev.cheques.map((c) => (c.id === id ? updated : c)),
     }));
-    syncDocToFirestore('cheques', id, { reminderDaysBefore, reminderEnabled }, true);
+    syncDocEverywhere('cheques', id, updated);
   };
 
   // ================= INSTALLMENT PLANS =================
   const addInstallmentPlan = async (input: AddInstallmentPlanInput) => {
-    const planId = uuidv4();
-    const remainingPrincipal = Math.max(0, input.totalAmount - input.downPayment);
-    const count = Math.max(1, input.installmentCount);
-    const baseAmount = Math.floor(remainingPrincipal / count);
-    const remainder = remainingPrincipal - baseAmount * count;
+    const idemKey = input.idempotencyKey?.trim();
+    if (idemKey) {
+      const cached =
+        idempotencyCacheRef.current.installments.get(idemKey) ||
+        state.installmentPlans.find((p) => p.idempotencyKey === idemKey);
+      if (cached) return cached;
+      const inFlight = idempotencyCacheRef.current.inFlightInstallments.get(idemKey);
+      if (inFlight) return inFlight;
+    }
 
-    const startDateObj = new Date(input.startDate);
-    const items: InstallmentItem[] = Array.from({ length: count }).map((_, idx) => {
-      const due = addDays(startDateObj, idx * input.intervalDays);
-      return {
+    const createPromise = (async () => {
+      const planId = uuidv4();
+      const trackingCode = generateTrackingCode('INS');
+      const remainingPrincipal = Math.max(0, input.totalAmount - input.downPayment);
+      const count = Math.max(1, input.installmentCount);
+      const baseAmount = Math.floor(remainingPrincipal / count);
+      const remainder = remainingPrincipal - baseAmount * count;
+
+      const startDateObj = new Date(input.startDate);
+      const items: InstallmentItem[] = Array.from({ length: count }).map((_, idx) => ({
         id: uuidv4(),
         index: idx + 1,
         amount: idx === count - 1 ? baseAmount + remainder : baseAmount,
-        dueDate: due.toISOString(),
+        dueDate: addDays(startDateObj, idx * input.intervalDays).toISOString(),
         status: 'PENDING',
         reminderDaysBefore: input.reminderDaysBefore,
+      }));
+
+      let guaranteeChequeId: string | undefined;
+      if (input.guaranteeCheque && input.guaranteeCheque.sayadiNumber.trim()) {
+        const createdGuarantee = await addCheque({
+          patientId: input.patientId,
+          chequeKind: 'GUARANTEE',
+          sayadiNumber: input.guaranteeCheque.sayadiNumber.trim(),
+          bankName: input.guaranteeCheque.bankName || 'بانک نامشخص',
+          issuerName: input.guaranteeCheque.issuerName || 'صادرکننده',
+          issuerMobile: input.guaranteeCheque.issuerMobile,
+          amount: input.guaranteeCheque.amount || remainingPrincipal,
+          issueDate: new Date().toISOString(),
+          dueDate: input.guaranteeCheque.dueDate || items[items.length - 1].dueDate,
+          status: 'HELD',
+          linkedInstallmentPlanId: planId,
+          reminderDaysBefore: state.reminderSettings.guaranteeReviewDaysBefore,
+          reminderEnabled: true,
+          notes: input.guaranteeCheque.notes || `چک ضمانت طرح اقساط: ${input.title}`,
+          idempotencyKey: `${idemKey || planId}:guarantee`,
+        });
+        guaranteeChequeId = createdGuarantee.id;
+      }
+
+      const newPlan: InstallmentPlan = {
+        id: planId,
+        patientId: input.patientId,
+        title: input.title,
+        totalAmount: input.totalAmount,
+        downPayment: input.downPayment,
+        remainingPrincipal,
+        installmentCount: count,
+        intervalDays: input.intervalDays,
+        startDate: input.startDate,
+        reminderDaysBefore: input.reminderDaysBefore,
+        guaranteeChequeId,
+        items,
+        status: remainingPrincipal === 0 ? 'COMPLETED' : 'ACTIVE',
+        notes: input.notes,
+        trackingCode,
+        ...(idemKey ? { idempotencyKey: idemKey } : {}),
+        createdAt: new Date().toISOString(),
       };
-    });
 
-    let guaranteeChequeId: string | undefined;
-    if (input.guaranteeCheque && input.guaranteeCheque.sayadiNumber.trim()) {
-      const createdGuarantee = await addCheque({
-        patientId: input.patientId,
-        chequeKind: 'GUARANTEE',
-        sayadiNumber: input.guaranteeCheque.sayadiNumber.trim(),
-        bankName: input.guaranteeCheque.bankName || 'بانک نامشخص',
-        issuerName: input.guaranteeCheque.issuerName || 'صادرکننده',
-        issuerMobile: input.guaranteeCheque.issuerMobile,
-        amount: input.guaranteeCheque.amount || remainingPrincipal,
-        issueDate: new Date().toISOString(),
-        dueDate: input.guaranteeCheque.dueDate || items[items.length - 1].dueDate,
-        status: 'HELD',
-        linkedInstallmentPlanId: planId,
-        reminderDaysBefore: state.reminderSettings.guaranteeReviewDaysBefore,
-        reminderEnabled: true,
-        notes: input.guaranteeCheque.notes || `چک ضمانت طرح اقساط: ${input.title}`,
-      });
-      guaranteeChequeId = createdGuarantee.id;
-    }
+      if (idemKey) {
+        idempotencyCacheRef.current.installments.set(idemKey, newPlan);
+      }
 
-    const newPlan: InstallmentPlan = {
-      id: planId,
-      patientId: input.patientId,
-      title: input.title,
-      totalAmount: input.totalAmount,
-      downPayment: input.downPayment,
-      remainingPrincipal,
-      installmentCount: count,
-      intervalDays: input.intervalDays,
-      startDate: input.startDate,
-      reminderDaysBefore: input.reminderDaysBefore,
-      guaranteeChequeId,
-      items,
-      status: remainingPrincipal === 0 ? 'COMPLETED' : 'ACTIVE',
-      notes: input.notes,
-      createdAt: new Date().toISOString(),
-    };
+      await syncDocEverywhere('installmentPlans', newPlan.id, newPlan);
+      setState((prev) => ({
+        ...prev,
+        installmentPlans: prev.installmentPlans.some((p) => p.id === newPlan.id)
+          ? prev.installmentPlans
+          : [newPlan, ...prev.installmentPlans],
+      }));
 
-    await syncDocToFirestore('installmentPlans', newPlan.id, newPlan);
+      if (input.downPayment > 0) {
+        await addFinanceTransaction({
+          patientId: input.patientId,
+          installmentPlanId: planId,
+          description: `پیش‌پرداخت طرح اقساط: ${input.title}`,
+          amount: input.downPayment,
+          type: 'PAYMENT',
+          method: input.downPaymentMethod || 'CARD',
+          date: new Date().toISOString(),
+          status: 'COMPLETED',
+          idempotencyKey: `${idemKey || planId}:downpayment`,
+        });
+      }
 
-    setState((prev) => ({
-      ...prev,
-      installmentPlans: [newPlan, ...prev.installmentPlans],
-    }));
+      return newPlan;
+    })();
 
-    // Record down payment immediately if > 0
-    if (input.downPayment > 0) {
-      await addFinanceTransaction({
-        patientId: input.patientId,
-        installmentPlanId: planId,
-        description: `پیش‌پرداخت طرح اقساط: ${input.title}`,
-        amount: input.downPayment,
-        type: 'PAYMENT',
-        method: input.downPaymentMethod || 'CARD',
-        date: new Date().toISOString(),
-        status: 'COMPLETED',
+    if (idemKey) {
+      idempotencyCacheRef.current.inFlightInstallments.set(idemKey, createPromise);
+      createPromise.finally(() => {
+        idempotencyCacheRef.current.inFlightInstallments.delete(idemKey);
       });
     }
 
-    return newPlan;
+    return createPromise;
   };
 
   const payInstallmentItem = async (
@@ -999,38 +1315,67 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const item = plan.items.find((i) => i.id === itemId);
     if (!item || item.status === 'PAID') return;
 
-    const paidDate = new Date().toISOString();
-    const updatedItems: InstallmentItem[] = plan.items.map((i) =>
-      i.id === itemId ? { ...i, status: 'PAID', paidDate, paidMethod: method } : i
-    );
-    const allPaid = updatedItems.every((i) => i.status === 'PAID');
-    const updatedPlan: InstallmentPlan = {
-      ...plan,
-      items: updatedItems,
-      status: allPaid ? 'COMPLETED' : 'ACTIVE',
-    };
+    const payActionKey = `inst-pay:${planId}:${itemId}`;
+    if (
+      idempotencyCacheRef.current.inFlightActions.has(payActionKey) ||
+      idempotencyCacheRef.current.transactions.has(payActionKey) ||
+      state.financeTransactions.some((t) => t.idempotencyKey === payActionKey)
+    ) {
+      return;
+    }
+    idempotencyCacheRef.current.inFlightActions.add(payActionKey);
 
-    setState((prev) => ({
-      ...prev,
-      installmentPlans: prev.installmentPlans.map((p) => (p.id === planId ? updatedPlan : p)),
-    }));
-    await syncDocToFirestore('installmentPlans', planId, updatedPlan);
+    try {
+      const paidDate = new Date().toISOString();
+      let latestUpdatedPlan: InstallmentPlan | null = null;
+      setState((prev) => ({
+        ...prev,
+        installmentPlans: prev.installmentPlans.map((p) => {
+          if (p.id !== planId) return p;
+          const nextItems: InstallmentItem[] = p.items.map((i) =>
+            i.id === itemId ? { ...i, status: 'PAID', paidDate, paidMethod: method } : i
+          );
+          const allPaid = nextItems.every((i) => i.status === 'PAID');
+          latestUpdatedPlan = {
+            ...p,
+            items: nextItems,
+            status: allPaid ? 'COMPLETED' : 'ACTIVE',
+          };
+          return latestUpdatedPlan;
+        }),
+      }));
 
-    await addFinanceTransaction({
-      patientId: plan.patientId,
-      installmentPlanId: planId,
-      description: `پرداخت قسط شماره ${item.index} از ${plan.installmentCount} (${plan.title})`,
-      amount: item.amount,
-      type: 'PAYMENT',
-      method,
-      installmentDetails: {
-        totalInstallments: plan.installmentCount,
-        currentInstallment: item.index,
-        dueDate: item.dueDate,
-      },
-      date: paidDate,
-      status: 'COMPLETED',
-    });
+      const planToSync: InstallmentPlan =
+        latestUpdatedPlan || {
+          ...plan,
+          items: plan.items.map((i) =>
+            i.id === itemId ? { ...i, status: 'PAID', paidDate, paidMethod: method } : i
+          ),
+          status: plan.items.every((i) => i.id === itemId || i.status === 'PAID')
+            ? 'COMPLETED'
+            : 'ACTIVE',
+        };
+      await syncDocEverywhere('installmentPlans', planId, planToSync);
+
+      await addFinanceTransaction({
+        patientId: plan.patientId,
+        installmentPlanId: planId,
+        description: `پرداخت قسط شماره ${item.index} از ${plan.installmentCount} (${plan.title})`,
+        amount: item.amount,
+        type: 'PAYMENT',
+        method,
+        installmentDetails: {
+          totalInstallments: plan.installmentCount,
+          currentInstallment: item.index,
+          dueDate: item.dueDate,
+        },
+        date: paidDate,
+        status: 'COMPLETED',
+        idempotencyKey: payActionKey,
+      });
+    } finally {
+      idempotencyCacheRef.current.inFlightActions.delete(payActionKey);
+    }
   };
 
   const updateInstallmentReminder = (planId: string, reminderDaysBefore: number) => {
@@ -1045,63 +1390,63 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ...prev,
       installmentPlans: prev.installmentPlans.map((p) => (p.id === planId ? updatedPlan : p)),
     }));
-    syncDocToFirestore('installmentPlans', planId, updatedPlan);
+    syncDocEverywhere('installmentPlans', planId, updatedPlan);
   };
 
   // ================= DOCTOR PRODUCTION SHARE =================
   const addDoctorProfile = async (doctorData: Omit<DoctorProfile, 'id'>) => {
-    const newDoctor: DoctorProfile = {
-      ...doctorData,
-      id: `doc-${uuidv4().slice(0, 8)}`,
-    };
-    await syncDocToFirestore('doctors', newDoctor.id, newDoctor);
-    setState((prev) => ({
-      ...prev,
-      doctors: [...prev.doctors, newDoctor],
-    }));
+    const newDoctor: DoctorProfile = { ...doctorData, id: `doc-${uuidv4().slice(0, 8)}` };
+    await syncDocEverywhere('doctors', newDoctor.id, newDoctor);
+    setState((prev) => ({ ...prev, doctors: [...prev.doctors, newDoctor] }));
     return newDoctor;
   };
 
   const updateDoctorProfile = (id: string, updates: Partial<DoctorProfile>) => {
-    setState((prev) => {
-      const updatedDoctors = prev.doctors.map((d) => (d.id === id ? { ...d, ...updates } : d));
-      const updatedDoc = updatedDoctors.find((d) => d.id === id);
+    const existing = state.doctors.find((d) => d.id === id);
+    if (!existing) return;
+    const updatedDoc = { ...existing, ...updates };
+    const updatedRecords = state.treatmentRecords.map((tr) =>
+      tr.doctorId !== id
+        ? tr
+        : {
+            ...tr,
+            calculatedDoctorShare: calculateDoctorShare(
+              tr.fee,
+              tr.labCost,
+              updatedDoc,
+              tr.overrideShareModel,
+              tr.fixedDoctorFee
+            ),
+          }
+    );
 
-      // Recompute production share for this doctor's treatment records so rule changes apply accurately
-      const updatedRecords = updatedDoc
-        ? prev.treatmentRecords.map((tr) => {
-            if (tr.doctorId !== id) return tr;
-            return {
-              ...tr,
-              calculatedDoctorShare: calculateDoctorShare(
-                tr.fee,
-                tr.labCost,
-                updatedDoc,
-                tr.overrideShareModel,
-                tr.fixedDoctorFee
-              ),
-            };
-          })
-        : prev.treatmentRecords;
-
-      if (updatedDoc) {
-        syncDocToFirestore('doctors', id, updatedDoc, true);
-      }
-
-      return {
-        ...prev,
-        doctors: updatedDoctors,
-        treatmentRecords: updatedRecords,
-      };
-    });
+    setState((prev) => ({
+      ...prev,
+      doctors: prev.doctors.map((d) => (d.id === id ? updatedDoc : d)),
+      treatmentRecords: updatedRecords,
+    }));
+    syncDocEverywhere('doctors', id, updatedDoc);
   };
 
   const addTreatmentRecord = async (
     recordData: Omit<TreatmentRecord, 'id' | 'calculatedDoctorShare' | 'createdAt'>,
     alsoAddPatientDebt = false
   ) => {
-    const doctor =
-      state.doctors.find((d) => d.id === recordData.doctorId) || state.doctors[0];
+    if (!canRecordTreatments) {
+      throw new Error('ثبت درمان بالینی فقط برای پزشک یا مدیر مجاز است.');
+    }
+    const doctor = state.doctors.find((d) => d.id === recordData.doctorId);
+    if (!doctor) {
+      throw new Error('پزشک معالج معتبر انتخاب نشده است.');
+    }
+
+    const idemKey = recordData.idempotencyKey?.trim();
+    if (idemKey) {
+      const cached =
+        idempotencyCacheRef.current.treatments.get(idemKey) ||
+        state.treatmentRecords.find((t) => t.idempotencyKey === idemKey);
+      if (cached) return cached;
+    }
 
     const calculatedDoctorShare = calculateDoctorShare(
       recordData.fee,
@@ -1111,18 +1456,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
       recordData.fixedDoctorFee
     );
 
+    const trackingCode = recordData.trackingCode || generateTrackingCode('TRT');
     const newRecord: TreatmentRecord = {
       ...recordData,
       id: uuidv4(),
+      trackingCode,
+      ...(idemKey ? { idempotencyKey: idemKey } : {}),
       calculatedDoctorShare,
       createdAt: new Date().toISOString(),
     };
 
-    await syncDocToFirestore('treatmentRecords', newRecord.id, newRecord);
+    if (idemKey) {
+      idempotencyCacheRef.current.treatments.set(idemKey, newRecord);
+    }
 
+    await syncDocEverywhere('treatmentRecords', newRecord.id, newRecord);
     setState((prev) => ({
       ...prev,
-      treatmentRecords: [newRecord, ...prev.treatmentRecords],
+      treatmentRecords: prev.treatmentRecords.some((t) => t.id === newRecord.id)
+        ? prev.treatmentRecords
+        : [newRecord, ...prev.treatmentRecords],
     }));
 
     if (alsoAddPatientDebt) {
@@ -1136,9 +1489,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         method: 'CASH',
         date: newRecord.date,
         status: 'PENDING',
+        trackingCode,
+        ...(idemKey ? { idempotencyKey: `${idemKey}:debt` } : {}),
       });
     }
-
     return newRecord;
   };
 
@@ -1148,15 +1502,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       id: uuidv4(),
       createdAt: new Date().toISOString(),
     };
-    await syncDocToFirestore('doctorPayouts', newPayout.id, newPayout);
-    setState((prev) => ({
-      ...prev,
-      doctorPayouts: [newPayout, ...prev.doctorPayouts],
-    }));
+    await syncDocEverywhere('doctorPayouts', newPayout.id, newPayout);
+    setState((prev) => ({ ...prev, doctorPayouts: [newPayout, ...prev.doctorPayouts] }));
     return newPayout;
   };
 
-  // ================= REAL REMINDERS =================
+  // ================= REMINDERS =================
   const updateReminderSettings = (updates: Partial<ReminderSettings>) => {
     setState((prev) => ({
       ...prev,
@@ -1164,60 +1515,342 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }));
   };
 
-  const addCustomReminder = async (
-    remData: Omit<CustomReminder, 'id' | 'createdAt' | 'isDone'>
-  ) => {
+  const addCustomReminder = async (remData: Omit<CustomReminder, 'id' | 'createdAt' | 'isDone'>) => {
     const newRem: CustomReminder = {
       ...remData,
       id: uuidv4(),
       isDone: false,
       createdAt: new Date().toISOString(),
     };
-    await syncDocToFirestore('reminders', newRem.id, newRem);
-    setState((prev) => ({
-      ...prev,
-      customReminders: [newRem, ...prev.customReminders],
-    }));
+    await syncDocEverywhere('reminders', newRem.id, newRem);
+    setState((prev) => ({ ...prev, customReminders: [newRem, ...prev.customReminders] }));
     return newRem;
   };
 
   const toggleCustomReminderDone = (id: string) => {
     const target = state.customReminders.find((r) => r.id === id);
     if (!target) return;
-    const isDone = !target.isDone;
+    const merged = { ...target, isDone: !target.isDone };
     setState((prev) => ({
       ...prev,
-      customReminders: prev.customReminders.map((r) => (r.id === id ? { ...r, isDone } : r)),
+      customReminders: prev.customReminders.map((r) => (r.id === id ? merged : r)),
     }));
-    syncDocToFirestore('reminders', id, { isDone }, true);
+    syncDocEverywhere('reminders', id, merged);
   };
 
   const deleteCustomReminder = (id: string) => {
+    setState((prev) => ({ ...prev, customReminders: prev.customReminders.filter((r) => r.id !== id) }));
+    deleteDocEverywhere('reminders', id);
+  };
+
+  // ================= SERVICES / TARIFFS =================
+  const addServiceTariff = async (service: Omit<ServiceTariff, 'id'>) => {
+    const created: ServiceTariff = { ...service, id: `srv-${uuidv4().slice(0, 8)}` };
+    await syncDocEverywhere('services', created.id, created);
+    setState((prev) => ({ ...prev, services: [...prev.services, created] }));
+    return created;
+  };
+
+  const updateServiceTariff = (id: string, updates: Partial<ServiceTariff>) => {
+    const target = state.services.find((s) => s.id === id);
+    if (!target) return;
+    const merged = { ...target, ...updates };
+    setState((prev) => ({ ...prev, services: prev.services.map((s) => (s.id === id ? merged : s)) }));
+    syncDocEverywhere('services', id, merged);
+  };
+
+  const deleteServiceTariff = (id: string) => {
+    setState((prev) => ({ ...prev, services: prev.services.filter((s) => s.id !== id) }));
+    deleteDocEverywhere('services', id);
+  };
+
+  // ================= INVENTORY =================
+  const addInventoryItem = async (item: Omit<InventoryItem, 'id' | 'lastUpdated'>) => {
+    const created: InventoryItem = {
+      ...item,
+      id: `inv-${uuidv4().slice(0, 8)}`,
+      lastUpdated: new Date().toISOString(),
+    };
+    await syncDocEverywhere('inventoryItems', created.id, created);
+    setState((prev) => ({ ...prev, inventoryItems: [created, ...prev.inventoryItems] }));
+    return created;
+  };
+
+  const adjustInventoryStock = (id: string, delta: number) => {
+    const target = state.inventoryItems.find((i) => i.id === id);
+    if (!target) return;
+    const merged: InventoryItem = {
+      ...target,
+      stock: Math.max(0, target.stock + delta),
+      lastUpdated: new Date().toISOString(),
+    };
     setState((prev) => ({
       ...prev,
-      customReminders: prev.customReminders.filter((r) => r.id !== id),
+      inventoryItems: prev.inventoryItems.map((i) => (i.id === id ? merged : i)),
     }));
-    deleteDocFromFirestore('reminders', id);
+    syncDocEverywhere('inventoryItems', id, merged);
+  };
+
+  const deleteInventoryItem = (id: string) => {
+    setState((prev) => ({ ...prev, inventoryItems: prev.inventoryItems.filter((i) => i.id !== id) }));
+    deleteDocEverywhere('inventoryItems', id);
+  };
+
+  // ================= STAFF / RBAC =================
+  const addStaffMember = async (member: Omit<StaffMember, 'id' | 'createdAt'>) => {
+    const created: StaffMember = {
+      ...member,
+      id: `stf-${uuidv4().slice(0, 8)}`,
+      createdAt: new Date().toISOString(),
+    };
+    await syncDocEverywhere('staffMembers', created.id, created);
+    setState((prev) => ({ ...prev, staffMembers: [...prev.staffMembers, created] }));
+    return created;
+  };
+
+  const updateStaffMember = (id: string, updates: Partial<StaffMember>) => {
+    const target = state.staffMembers.find((s) => s.id === id);
+    if (!target) return;
+    const merged = { ...target, ...updates };
+    setState((prev) => ({
+      ...prev,
+      staffMembers: prev.staffMembers.map((s) => (s.id === id ? merged : s)),
+    }));
+    syncDocEverywhere('staffMembers', id, merged);
+  };
+
+  const deleteStaffMember = (id: string) => {
+    setState((prev) => ({ ...prev, staffMembers: prev.staffMembers.filter((s) => s.id !== id) }));
+    deleteDocEverywhere('staffMembers', id);
+  };
+
+  // ================= PERSONAL FINANCE =================
+  const addPersonalFinanceItem = async (item: Omit<PersonalFinanceItem, 'id' | 'createdAt'>) => {
+    const created: PersonalFinanceItem = {
+      ...item,
+      id: `pf-${uuidv4().slice(0, 8)}`,
+      createdAt: new Date().toISOString(),
+    };
+    await syncDocEverywhere('personalFinance', created.id, created);
+    setState((prev) => ({ ...prev, personalFinance: [created, ...prev.personalFinance] }));
+    return created;
+  };
+
+  const payPersonalFinanceInstallment = (id: string, amount?: number) => {
+    const target = state.personalFinance.find((i) => i.id === id);
+    if (!target) return;
+    const payAmt = amount ?? target.monthlyInstallment ?? target.remainingAmount;
+    const nextRemaining = Math.max(0, target.remainingAmount - payAmt);
+    const merged: PersonalFinanceItem = {
+      ...target,
+      remainingAmount: nextRemaining,
+      status: nextRemaining === 0 ? 'PAID' : 'ACTIVE',
+      dueDate: nextRemaining > 0 ? addDays(new Date(target.dueDate), 30).toISOString() : target.dueDate,
+    };
+    setState((prev) => ({
+      ...prev,
+      personalFinance: prev.personalFinance.map((i) => (i.id === id ? merged : i)),
+    }));
+    syncDocEverywhere('personalFinance', id, merged);
+  };
+
+  const deletePersonalFinanceItem = (id: string) => {
+    setState((prev) => ({ ...prev, personalFinance: prev.personalFinance.filter((i) => i.id !== id) }));
+    deleteDocEverywhere('personalFinance', id);
+  };
+
+  // ================= MARKETING / CAMPAIGNS =================
+  const addCampaign = async (campaign: Omit<MarketingCampaign, 'id' | 'createdAt'>) => {
+    const created: MarketingCampaign = {
+      ...campaign,
+      id: `cmp-${uuidv4().slice(0, 8)}`,
+      createdAt: new Date().toISOString(),
+    };
+    await syncDocEverywhere('campaigns', created.id, created);
+    setState((prev) => ({ ...prev, campaigns: [created, ...prev.campaigns] }));
+    return created;
+  };
+
+  const markCampaignSent = (id: string) => {
+    const target = state.campaigns.find((c) => c.id === id);
+    if (!target) return;
+    const merged: MarketingCampaign = {
+      ...target,
+      status: 'SENT',
+      sentAt: new Date().toISOString(),
+    };
+    setState((prev) => ({ ...prev, campaigns: prev.campaigns.map((c) => (c.id === id ? merged : c)) }));
+    syncDocEverywhere('campaigns', id, merged);
+  };
+
+  // ================= INSURANCES =================
+  const addInsuranceProvider = async (ins: Omit<InsuranceProvider, 'id'>) => {
+    const created: InsuranceProvider = { ...ins, id: `ins-${uuidv4().slice(0, 8)}` };
+    await syncDocEverywhere('insurances', created.id, created);
+    setState((prev) => ({ ...prev, insurances: [...prev.insurances, created] }));
+    return created;
+  };
+
+  const updateInsuranceProvider = (id: string, updates: Partial<InsuranceProvider>) => {
+    const target = state.insurances.find((i) => i.id === id);
+    if (!target) return;
+    const merged = { ...target, ...updates };
+    setState((prev) => ({ ...prev, insurances: prev.insurances.map((i) => (i.id === id ? merged : i)) }));
+    syncDocEverywhere('insurances', id, merged);
+  };
+
+  const deleteInsuranceProvider = (id: string) => {
+    setState((prev) => ({ ...prev, insurances: prev.insurances.filter((i) => i.id !== id) }));
+    deleteDocEverywhere('insurances', id);
+  };
+
+  // ================= PATIENT IMAGES =================
+  const addPatientImage = async (img: Omit<PatientImage, 'id'>) => {
+    const created: PatientImage = { ...img, id: `img-${uuidv4().slice(0, 8)}` };
+    await syncDocEverywhere('patientImages', created.id, created);
+    setState((prev) => ({ ...prev, patientImages: [created, ...prev.patientImages] }));
+    return created;
+  };
+
+  const deletePatientImage = (id: string) => {
+    setState((prev) => ({ ...prev, patientImages: prev.patientImages.filter((i) => i.id !== id) }));
+    deleteDocEverywhere('patientImages', id);
+  };
+
+  // ================= BACKUP & CLOUD SYNC =================
+  const exportBackupJson = () => {
+    const payload = {
+      app: 'MinaDental',
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      data: {
+        patients: state.patients,
+        doctors: state.doctors,
+        appointments: state.appointments,
+        treatmentRecords: state.treatmentRecords,
+        doctorPayouts: state.doctorPayouts,
+        cheques: state.cheques,
+        installmentPlans: state.installmentPlans,
+        financeTransactions: state.financeTransactions,
+        customReminders: state.customReminders,
+        reminderSettings: state.reminderSettings,
+        labOrders: state.labOrders,
+        labDirectory: state.labDirectory,
+        implantCases: state.implantCases,
+        inventoryItems: state.inventoryItems,
+        services: state.services,
+        staffMembers: state.staffMembers,
+        personalFinance: state.personalFinance,
+        campaigns: state.campaigns,
+        insurances: state.insurances,
+        patientImages: state.patientImages,
+      },
+    };
+    return JSON.stringify(payload, null, 2);
+  };
+
+  const importBackupJson = (jsonText: string): { ok: boolean; error?: string } => {
+    try {
+      const parsed = JSON.parse(jsonText);
+      const data = parsed?.data || parsed;
+      if (!data || !Array.isArray(data.patients)) {
+        return { ok: false, error: 'فرمت فایل پشتیبان معتبر نیست.' };
+      }
+      setState((prev) => ({
+        ...prev,
+        patients: Array.isArray(data.patients) ? data.patients : prev.patients,
+        doctors: Array.isArray(data.doctors) ? data.doctors : prev.doctors,
+        appointments: Array.isArray(data.appointments) ? data.appointments : prev.appointments,
+        treatmentRecords: Array.isArray(data.treatmentRecords) ? data.treatmentRecords : prev.treatmentRecords,
+        doctorPayouts: Array.isArray(data.doctorPayouts) ? data.doctorPayouts : prev.doctorPayouts,
+        cheques: Array.isArray(data.cheques) ? data.cheques : prev.cheques,
+        installmentPlans: Array.isArray(data.installmentPlans) ? data.installmentPlans : prev.installmentPlans,
+        financeTransactions: Array.isArray(data.financeTransactions) ? data.financeTransactions : prev.financeTransactions,
+        customReminders: Array.isArray(data.customReminders) ? data.customReminders : prev.customReminders,
+        reminderSettings: data.reminderSettings ? { ...prev.reminderSettings, ...data.reminderSettings } : prev.reminderSettings,
+        labOrders: Array.isArray(data.labOrders) ? data.labOrders : prev.labOrders,
+        labDirectory: Array.isArray(data.labDirectory) ? data.labDirectory : prev.labDirectory,
+        implantCases: Array.isArray(data.implantCases) ? data.implantCases : prev.implantCases,
+        inventoryItems: Array.isArray(data.inventoryItems) ? data.inventoryItems : prev.inventoryItems,
+        services: Array.isArray(data.services) ? data.services : prev.services,
+        staffMembers: Array.isArray(data.staffMembers) ? data.staffMembers : prev.staffMembers,
+        personalFinance: Array.isArray(data.personalFinance) ? data.personalFinance : prev.personalFinance,
+        campaigns: Array.isArray(data.campaigns) ? data.campaigns : prev.campaigns,
+        insurances: Array.isArray(data.insurances) ? data.insurances : prev.insurances,
+        patientImages: Array.isArray(data.patientImages) ? data.patientImages : prev.patientImages,
+      }));
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'خطا در خواندن فایل JSON پشتیبان.' };
+    }
+  };
+
+  const syncAllToCloudSql = async (): Promise<{ ok: boolean; syncedCount: number; error?: string }> => {
+    if (!auth.currentUser) {
+      return { ok: false, syncedCount: 0, error: 'برای همگام‌سازی ابری ابتدا با حساب گوگل وارد شوید.' };
+    }
+    let syncedCount = 0;
+    const batches: [string, any[]][] = [
+      ['doctors', state.doctors],
+      ['patients', state.patients],
+      ['appointments', state.appointments],
+      ['treatmentRecords', state.treatmentRecords],
+      ['doctorPayouts', state.doctorPayouts],
+      ['installmentPlans', state.installmentPlans],
+      ['cheques', state.cheques],
+      ['financeTransactions', state.financeTransactions],
+      ['reminders', state.customReminders],
+      ['labOrders', state.labOrders],
+      ['implantCases', state.implantCases],
+      ['inventoryItems', state.inventoryItems],
+      ['services', state.services],
+      ['staffMembers', state.staffMembers],
+      ['personalFinance', state.personalFinance],
+      ['campaigns', state.campaigns],
+      ['insurances', state.insurances],
+      ['patientImages', state.patientImages],
+    ];
+
+    for (const [col, list] of batches) {
+      for (const item of list) {
+        if (item?.id) {
+          const ok = await syncDocToCloudSql(col, item.id, item);
+          if (ok) syncedCount++;
+        }
+      }
+    }
+    setState((prev) => ({ ...prev, lastCloudSyncAt: new Date().toISOString() }));
+    return { ok: true, syncedCount };
   };
 
   return (
     <AppContext.Provider
       value={{
         ...state,
+        canEditPrices,
+        canViewFinance,
+        canManageStaff,
+        canRecordTreatments,
         login,
+        loginWithGoogleAccount,
+        switchClinicRole,
         logout,
         setTheme,
         addPatient,
+        updatePatient,
         addAppointment,
         updateAppointmentStatus,
         updateAppointment,
+        convertTempAppointmentToPatient,
         addLabOrder,
         updateLabOrderStatus,
+        addLabDirectoryEntry,
         addToWaitlist,
         updateWaitlistStatus,
         updatePatientToothState,
         addImplantCase,
         updateImplantStage,
+        updateImplantCase,
         addFinanceTransaction,
         addCheque,
         updateChequeStatus,
@@ -1233,6 +1866,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
         addCustomReminder,
         toggleCustomReminderDone,
         deleteCustomReminder,
+        addServiceTariff,
+        updateServiceTariff,
+        deleteServiceTariff,
+        addInventoryItem,
+        adjustInventoryStock,
+        deleteInventoryItem,
+        addStaffMember,
+        updateStaffMember,
+        deleteStaffMember,
+        addPersonalFinanceItem,
+        payPersonalFinanceInstallment,
+        deletePersonalFinanceItem,
+        addCampaign,
+        markCampaignSent,
+        addInsuranceProvider,
+        updateInsuranceProvider,
+        deleteInsuranceProvider,
+        addPatientImage,
+        deletePatientImage,
+        exportBackupJson,
+        importBackupJson,
+        syncAllToCloudSql,
       }}
     >
       {children}

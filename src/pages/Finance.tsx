@@ -156,10 +156,27 @@ export default function Finance() {
       }))
       .filter(({ patient }) => {
         if (!q) return true;
+        const hasMatchingCode =
+          financeTransactions.some(
+            (tx) => tx.patientId === patient.id && (tx.trackingCode || '').toLowerCase().includes(q)
+          ) ||
+          treatmentRecords.some(
+            (tr) => tr.patientId === patient.id && (tr.trackingCode || '').toLowerCase().includes(q)
+          ) ||
+          cheques.some(
+            (chq) =>
+              chq.patientId === patient.id &&
+              ((chq.trackingCode || '').toLowerCase().includes(q) ||
+                chq.sayadiNumber.toLowerCase().includes(q))
+          ) ||
+          installmentPlans.some(
+            (pl) => pl.patientId === patient.id && (pl.trackingCode || '').toLowerCase().includes(q)
+          );
         return (
           `${patient.firstName} ${patient.lastName}`.toLowerCase().includes(q) ||
-          patient.fileNumber.includes(q) ||
-          patient.mobile.includes(q)
+          patient.fileNumber.toLowerCase().includes(q) ||
+          patient.mobile.includes(q) ||
+          hasMatchingCode
         );
       })
       .sort((a, b) => b.summary.remainingDebt - a.summary.remainingDebt);
@@ -176,7 +193,11 @@ export default function Finance() {
         if (!q) return true;
         const p = patients.find((x) => x.id === t.patientId);
         const name = p ? `${p.firstName} ${p.lastName}`.toLowerCase() : '';
-        return name.includes(q) || (t.description || '').toLowerCase().includes(q);
+        return (
+          name.includes(q) ||
+          (t.description || '').toLowerCase().includes(q) ||
+          (t.trackingCode || '').toLowerCase().includes(q)
+        );
       });
   }, [financeTransactions, overviewFilter, search, patients]);
 
@@ -257,7 +278,7 @@ export default function Finance() {
               <input
                 autoFocus
                 type="text"
-                placeholder="جستجوی بیمار، چک، صیادی، قسط یا درمان..."
+                placeholder="جستجوی بیمار، کد پیگیری، چک، صیادی یا درمان..."
                 className="w-full pl-3 pr-9 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-base focus:ring-2 focus:ring-teal-500"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -523,7 +544,7 @@ export default function Finance() {
                                 {t.description}
                               </p>
                             )}
-                            <div className="flex items-center gap-2 text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
                               <span className="flex items-center gap-0.5">
                                 <CalendarIcon className="w-3 h-3" />
                                 {formatJalaliShort(t.date)}
@@ -536,6 +557,14 @@ export default function Finance() {
                                 )}
                                 {methodLabel(t.method)}
                               </span>
+                              {t.trackingCode && (
+                                <span
+                                  dir="ltr"
+                                  className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded-md bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300 border border-teal-200/60 dark:border-teal-800/60 select-all"
+                                >
+                                  {t.trackingCode}
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>

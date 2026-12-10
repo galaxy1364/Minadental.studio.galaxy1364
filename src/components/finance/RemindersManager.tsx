@@ -36,6 +36,10 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
     appointments,
     customReminders,
     patients,
+    labOrders,
+    implantCases,
+    inventoryItems,
+    personalFinance,
     reminderSettings,
     updateReminderSettings,
     addCustomReminder,
@@ -45,7 +49,7 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
     payInstallmentItem,
   } = useAppStore();
 
-  const [filterKind, setFilterKind] = useState<'ALL' | LiveReminderKind>('ALL');
+  const [filterKind, setFilterKind] = useState<'ALL' | 'CLINIC' | LiveReminderKind>('ALL');
   const [showSettings, setShowSettings] = useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [notifStatusMsg, setNotifStatusMsg] = useState<string | null>(null);
@@ -68,9 +72,24 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
         appointments,
         customReminders,
         patients,
+        labOrders,
+        implantCases,
+        inventoryItems,
+        personalFinance,
         settings: reminderSettings,
       }),
-    [cheques, installmentPlans, appointments, customReminders, patients, reminderSettings]
+    [
+      cheques,
+      installmentPlans,
+      appointments,
+      customReminders,
+      patients,
+      labOrders,
+      implantCases,
+      inventoryItems,
+      personalFinance,
+      reminderSettings,
+    ]
   );
 
   const filteredReminders = useMemo(() => {
@@ -79,6 +98,15 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
       if (filterKind !== 'ALL') {
         if (filterKind === 'CLEARING_CHEQUE') {
           if (item.kind !== 'CLEARING_CHEQUE' && item.kind !== 'GUARANTEE_CHEQUE') return false;
+        } else if (filterKind === 'CLINIC') {
+          if (
+            item.kind !== 'LAB' &&
+            item.kind !== 'IMPLANT' &&
+            item.kind !== 'INVENTORY' &&
+            item.kind !== 'PERSONAL_FINANCE'
+          ) {
+            return false;
+          }
         } else if (item.kind !== filterKind) {
           return false;
         }
@@ -100,7 +128,14 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
     const instCount = liveReminders.filter((r) => r.kind === 'INSTALLMENT').length;
     const apptCount = liveReminders.filter((r) => r.kind === 'APPOINTMENT').length;
     const customCount = liveReminders.filter((r) => r.kind === 'CUSTOM').length;
-    return { urgent, chequesCount, instCount, apptCount, customCount };
+    const clinicCount = liveReminders.filter(
+      (r) =>
+        r.kind === 'LAB' ||
+        r.kind === 'IMPLANT' ||
+        r.kind === 'INVENTORY' ||
+        r.kind === 'PERSONAL_FINANCE'
+    ).length;
+    return { urgent, chequesCount, instCount, apptCount, customCount, clinicCount };
   }, [liveReminders]);
 
   const completedCustom = useMemo(
@@ -195,7 +230,13 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
         return <CreditCard className="w-4 h-4" />;
       case 'APPOINTMENT':
         return <Calendar className="w-4 h-4" />;
+      case 'LAB':
+      case 'IMPLANT':
+      case 'INVENTORY':
+      case 'PERSONAL_FINANCE':
+        return <AlertTriangle className="w-4 h-4" />;
       case 'CUSTOM':
+      default:
         return <BellRing className="w-4 h-4" />;
     }
   };
@@ -223,9 +264,9 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
           </p>
         </div>
         <div className="bg-white dark:bg-slate-800 rounded-2xl p-3 border border-slate-100 dark:border-slate-700/60 shadow-sm">
-          <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">نوبت و یادآوری سفارشی</p>
+          <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">لابراتوار، ایمپلنت و انبار</p>
           <p className="text-lg font-black text-teal-600 dark:text-teal-400 mt-0.5 tabular-nums">
-            {toPersianDigits(counts.apptCount + counts.customCount)} <span className="text-[10px] font-medium">مورد</span>
+            {toPersianDigits(counts.clinicCount + counts.apptCount + counts.customCount)} <span className="text-[10px] font-medium">مورد</span>
           </p>
         </div>
       </div>
@@ -237,6 +278,7 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
             { id: 'ALL', label: `همه (${toPersianDigits(liveReminders.length)})` },
             { id: 'CLEARING_CHEQUE', label: `چک‌ها (${toPersianDigits(counts.chequesCount)})` },
             { id: 'INSTALLMENT', label: `اقساط (${toPersianDigits(counts.instCount)})` },
+            { id: 'CLINIC', label: `کلینیک و انبار (${toPersianDigits(counts.clinicCount)})` },
             { id: 'CUSTOM', label: `سفارشی (${toPersianDigits(counts.customCount)})` },
             { id: 'APPOINTMENT', label: `نوبت امروز (${toPersianDigits(counts.apptCount)})` },
           ].map((chip) => (

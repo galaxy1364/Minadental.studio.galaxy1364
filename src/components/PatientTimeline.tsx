@@ -10,8 +10,23 @@ interface PatientTimelineProps {
   onOpenSession?: (appointmentId: string) => void;
 }
 
+const safeDate = (value?: string | Date | null): Date => {
+  if (!value) return new Date();
+  const d = value instanceof Date ? value : new Date(value);
+  return isNaN(d.getTime()) ? new Date() : d;
+};
+
+const safeFormatJalali = (date: Date): string => {
+  try {
+    if (isNaN(date.getTime())) return '—';
+    return toPersianDigits(format(date, 'yyyy/MM/dd HH:mm'));
+  } catch {
+    return '—';
+  }
+};
+
 export function PatientTimeline({ patientId, onOpenSession }: PatientTimelineProps) {
-  const { appointments, labOrders, implantCases, financeTransactions, updateAppointmentStatus } = useAppStore();
+  const { appointments, labOrders, implantCases, financeTransactions, treatmentRecords, updateAppointmentStatus } = useAppStore();
   
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [selectedAppointmentId, setSelectedAppointmentId] = useState<string | null>(null);
@@ -20,6 +35,7 @@ export function PatientTimeline({ patientId, onOpenSession }: PatientTimelinePro
   const patientLabOrders = labOrders?.filter(l => l.patientId === patientId) || [];
   const patientImplants = implantCases?.filter(i => i.patientId === patientId) || [];
   const patientFinances = financeTransactions?.filter(f => f.patientId === patientId) || [];
+  const patientTreatments = treatmentRecords?.filter(t => t.patientId === patientId) || [];
 
   // Create an array of events
   const events: any[] = [];
@@ -28,7 +44,7 @@ export function PatientTimeline({ patientId, onOpenSession }: PatientTimelinePro
     events.push({
       id: `appt-${appt.id}`,
       originalId: appt.id,
-      date: new Date(appt.date),
+      date: safeDate(appt.date),
       type: 'appointment',
       status: appt.status,
       title: 'نوبت درمانی',
@@ -44,11 +60,26 @@ export function PatientTimeline({ patientId, onOpenSession }: PatientTimelinePro
     });
   });
 
+  patientTreatments.forEach(tr => {
+    events.push({
+      id: `tr-${tr.id}`,
+      originalId: tr.id,
+      date: safeDate(tr.date || tr.createdAt),
+      type: 'treatment',
+      status: tr.category,
+      title: tr.title,
+      trackingCode: tr.trackingCode,
+      description: `${tr.toothNumber ? `دندان: ${tr.toothNumber} - ` : ''}تعرفه: ${toPersianDigits(tr.fee.toLocaleString())} تومان`,
+      icon: <Stethoscope className="w-4 h-4 text-white" />,
+      color: 'bg-teal-500'
+    });
+  });
+
   patientLabOrders.forEach(lab => {
     events.push({
       id: `lab-${lab.id}`,
       originalId: lab.id,
-      date: new Date(lab.sentDate),
+      date: safeDate(lab.sentDate),
       type: 'lab',
       status: lab.status,
       title: 'ارسال به لابراتوار',
@@ -59,14 +90,22 @@ export function PatientTimeline({ patientId, onOpenSession }: PatientTimelinePro
   });
 
   patientImplants.forEach(imp => {
+    const stageLabels: Record<string, string> = {
+      SURGERY: 'جراحی فیکسچر',
+      HEALING: 'دوره هیلینگ',
+      IMPRESSION: 'قالب‌گیری',
+      ABUTMENT: 'نصب اباتمنت',
+      CROWN: 'روکش نهایی',
+      COMPLETED: 'تکمیل شده',
+    };
     events.push({
       id: `imp-${imp.id}`,
       originalId: imp.id,
-      date: new Date(imp.surgeryDate),
+      date: safeDate(imp.nextStageDate),
       type: 'implant',
-      status: imp.status,
-      title: 'جراحی ایمپلنت',
-      description: `برند: ${imp.brand} - دندان: ${imp.toothNumber} - وضعیت: ${imp.status}`,
+      status: imp.stage,
+      title: 'روند ایمپلنت',
+      description: `برند: ${imp.brand} - دندان: ${imp.toothNumber} - مرحله: ${stageLabels[imp.stage] || imp.stage}`,
       icon: <Stethoscope className="w-4 h-4 text-white" />,
       color: 'bg-purple-500'
     });
@@ -76,10 +115,11 @@ export function PatientTimeline({ patientId, onOpenSession }: PatientTimelinePro
     events.push({
       id: `fin-${fin.id}`,
       originalId: fin.id,
-      date: new Date(fin.date || fin.createdAt || new Date()),
+      date: safeDate(fin.date),
       type: 'finance',
       status: fin.type,
       title: fin.type === 'PAYMENT' ? 'پرداخت' : fin.type === 'DEBT' ? 'ثبت بدهی' : fin.type === 'INSTALLMENT' ? 'قسط' : 'چک',
+      trackingCode: fin.trackingCode,
       description: `مبلغ: ${toPersianDigits(fin.amount.toLocaleString())} تومان - روش: ${
         fin.method === 'CASH' ? 'نقدی' :
         fin.method === 'CARD' ? 'کارت‌خوان' :
@@ -124,7 +164,7 @@ export function PatientTimeline({ patientId, onOpenSession }: PatientTimelinePro
       </h3>
       
       <div className="relative border-r-2 border-gray-100 dark:border-gray-700 mr-4 pr-6 space-y-8">
-        {events.map((event, index) => (
+        {events.map((event) => (
           <div key={event.id} className="relative">
             {/* Timeline dot */}
             <div className={cn(
@@ -135,10 +175,20 @@ export function PatientTimeline({ patientId, onOpenSession }: PatientTimelinePro
             </div>
             
             <div className="bg-gray-50 dark:bg-gray-900/50 rounded-2xl p-4 ring-1 ring-gray-900/5 dark:ring-white/5 hover:shadow-md transition-shadow">
-              <div className="flex justify-between items-start mb-2">
-                <h4 className="font-bold text-sm text-gray-900 dark:text-white">{event.title}</h4>
-                <span className="text-xs text-gray-500 font-mono bg-white dark:bg-gray-800 px-2 py-1 rounded-md border border-gray-100 dark:border-gray-700" dir="ltr">
-                  {toPersianDigits(format(event.date, 'yyyy/MM/dd HH:mm'))}
+              <div className="flex justify-between items-start gap-2 mb-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <h4 className="font-bold text-sm text-gray-900 dark:text-white">{event.title}</h4>
+                  {event.trackingCode && (
+                    <span
+                      dir="ltr"
+                      className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300 border border-teal-200/60 dark:border-teal-800/60 select-all"
+                    >
+                      {event.trackingCode}
+                    </span>
+                  )}
+                </div>
+                <span className="text-xs text-gray-500 font-mono bg-white dark:bg-gray-800 px-2 py-1 rounded-md border border-gray-100 dark:border-gray-700 shrink-0" dir="ltr">
+                  {safeFormatJalali(event.date)}
                 </span>
               </div>
               <p className="text-xs text-gray-600 dark:text-gray-400 leading-relaxed mb-3">

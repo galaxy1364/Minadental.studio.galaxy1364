@@ -9,36 +9,59 @@ export default defineConfig(() => {
     plugins: [
       react(), 
       tailwindcss(),
-      /* VitePWA({
+      VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon-192.png', 'icon-512.png'],
+        devOptions: {
+          enabled: true,
+          type: 'module',
+        },
+        includeAssets: [
+          'apple-touch-icon.png',
+          'icon.svg',
+          'icon-192.png',
+          'icon-512.png',
+          'pwa-maskable-512x512.png',
+        ],
         manifest: {
-          name: "MinaDent",
-          short_name: "MinaDent",
-          description: "سامانه مدیریت کلینیک دندانپزشکی",
-          theme_color: "#0d9488",
-          background_color: "#ffffff",
-          display: "standalone",
-          orientation: "portrait",
-          dir: "rtl",
-          lang: "fa-IR",
+          id: '/',
+          name: 'مینادنت — سامانه مدیریت کلینیک دندانپزشکی',
+          short_name: 'مینادنت',
+          description: 'سامانه مدیریت پیشرفته کلینیک دندانپزشکی',
+          theme_color: '#0d9488',
+          background_color: '#f8fafc',
+          display: 'standalone',
+          orientation: 'portrait',
+          start_url: '/',
+          scope: '/',
+          dir: 'rtl',
+          lang: 'fa',
           icons: [
             {
-              src: 'icon-192.png',
+              src: '/icon-192.png',
               sizes: '192x192',
-              type: 'image/png'
+              type: 'image/png',
+              purpose: 'any',
             },
             {
-              src: 'icon-512.png',
+              src: '/icon-512.png',
               sizes: '512x512',
-              type: 'image/png'
-            }
-          ]
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-maskable-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 4 * 1024 * 1024 // 4MB
-        }
-      }) */
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          navigateFallbackDenylist: [/^\/api\//],
+        },
+      }),
     ],
     resolve: {
       alias: {

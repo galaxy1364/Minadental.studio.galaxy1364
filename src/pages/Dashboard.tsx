@@ -4,11 +4,38 @@ import { Users, Calendar, TrendingUp, UserPlus, Clock, Package, Activity, Chevro
 import { format } from 'date-fns-jalali';
 import { Link, useNavigate } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { collection, onSnapshot, query } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 
 import { cn, triggerHaptic, toPersianDigits } from '../utils';
 import { PersianCalendar } from '../components/PersianCalendar';
+
+function aggregateMonthlyRevenue(transactions: { status?: string; type?: string; amount?: number; date?: string }[]) {
+  const monthlyRevenue: Record<string, number> = {};
+  transactions.forEach((t) => {
+    if (t.status === 'COMPLETED' && t.type === 'PAYMENT' && (t.amount || 0) > 0 && t.date) {
+      const dateObj = new Date(t.date);
+      if (!isNaN(dateObj.getTime())) {
+        const month = format(dateObj, 'MMMM');
+        monthlyRevenue[month] = (monthlyRevenue[month] || 0) + (t.amount || 0);
+      }
+    }
+  });
+  const chartData = Object.keys(monthlyRevenue).map((month) => ({
+    month,
+    revenue: monthlyRevenue[month],
+  }));
+  if (chartData.length === 0) {
+    return [
+      { month: 'فروردین', revenue: 12000000 },
+      { month: 'اردیبهشت', revenue: 15000000 },
+      { month: 'خرداد', revenue: 18000000 },
+      { month: 'تیر', revenue: 14000000 },
+    ];
+  }
+  return chartData;
+}
 
 export default function Dashboard() {
   const { patients, appointments, currentUser, updateAppointmentStatus, financeTransactions } = useAppStore();
@@ -19,50 +46,42 @@ export default function Dashboard() {
   const [selectedDate, setSelectedDate] = useState(new Date());
   
   // State for Revenue Chart
-  const [revenueData, setRevenueData] = useState<{ month: string; revenue: number }[]>([]);
+  const [revenueData, setRevenueData] = useState<{ month: string; revenue: number }[]>(() =>
+    aggregateMonthlyRevenue(financeTransactions)
+  );
 
   useEffect(() => {
-    // We could fetch from Firestore directly or use the store
-    // For the dashboard, we'll process the data we have in the store or from Firestore
-    const q = query(collection(db, 'financeTransactions'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const monthlyRevenue: Record<string, number> = {};
-      snapshot.forEach((doc) => {
-        const t = doc.data();
-        if (t.status === 'COMPLETED' && t.type === 'PAYMENT' && t.amount > 0) {
-          try {
-            const dateObj = new Date(t.date);
-            const monthNames = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند'];
-            const month = monthNames[dateObj.getMonth()] || 'نامشخص'; 
-            
-            if (!monthlyRevenue[month]) {
-              monthlyRevenue[month] = 0;
-            }
-            monthlyRevenue[month] += t.amount;
-          } catch (e) {
-            console.error("Invalid date", t.date);
-          }
-        }
-      });
+    setRevenueData(aggregateMonthlyRevenue(financeTransactions));
+  }, [financeTransactions]);
 
-      const chartData = Object.keys(monthlyRevenue).map(month => ({
-        month,
-        revenue: monthlyRevenue[month]
-      }));
-
-      // Default data if empty
-      if (chartData.length === 0) {
-        chartData.push(
-          { month: 'فروردین', revenue: 12000000 },
-          { month: 'اردیبهشت', revenue: 15000000 },
-          { month: 'خرداد', revenue: 18000000 },
-          { month: 'تیر', revenue: 14000000 },
-        );
+  useEffect(() => {
+    let unsubscribeSnapshot: (() => void) | null = null;
+    const unsubscribeAuth = onAuthStateChanged(auth, (firebaseUser) => {
+      if (unsubscribeSnapshot) {
+        unsubscribeSnapshot();
+        unsubscribeSnapshot = null;
       }
-      setRevenueData(chartData);
+      if (!firebaseUser) return;
+
+      const q = query(collection(db, 'financeTransactions'), limit(200));
+      unsubscribeSnapshot = onSnapshot(
+        q,
+        (snapshot) => {
+          const docs = snapshot.docs.map((d) => d.data() as { status?: string; type?: string; amount?: number; date?: string });
+          if (docs.length > 0) {
+            setRevenueData(aggregateMonthlyRevenue(docs));
+          }
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, 'financeTransactions');
+        }
+      );
     });
 
-    return () => unsubscribe();
+    return () => {
+      unsubscribeAuth();
+      if (unsubscribeSnapshot) unsubscribeSnapshot();
+    };
   }, []);
 
   const todayAppointments = appointments.filter(a => {

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   FileCheck2,
   ShieldCheck,
@@ -55,6 +55,10 @@ export function ChequesManager({ searchQuery = '' }: ChequesManagerProps) {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [newChequeKind, setNewChequeKind] = useState<ChequeKind>('CLEARING');
   const [editingReminderId, setEditingReminderId] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [busyChequeId, setBusyChequeId] = useState<string | null>(null);
+  const submitLockRef = useRef(false);
+  const idempotencyKeyRef = useRef(`chq-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
 
   // Add Cheque Form State
   const [form, setForm] = useState({
@@ -116,9 +120,10 @@ export function ChequesManager({ searchQuery = '' }: ChequesManagerProps) {
       .filter((c) => {
         if (!searchQuery.trim()) return true;
         const p = patients.find((x) => x.id === c.patientId);
-        const q = searchQuery.toLowerCase();
+        const q = searchQuery.trim().toLowerCase();
         return (
-          c.sayadiNumber.includes(q) ||
+          c.sayadiNumber.toLowerCase().includes(q) ||
+          (c.trackingCode || '').toLowerCase().includes(q) ||
           c.issuerName.toLowerCase().includes(q) ||
           c.bankName.toLowerCase().includes(q) ||
           (p && `${p.firstName} ${p.lastName}`.toLowerCase().includes(q))
@@ -129,6 +134,7 @@ export function ChequesManager({ searchQuery = '' }: ChequesManagerProps) {
 
   const handleOpenAdd = (kind: ChequeKind) => {
     triggerHaptic('light');
+    idempotencyKeyRef.current = `chq-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     setNewChequeKind(kind);
     const defaultP = patients[0];
     setForm({
@@ -167,29 +173,48 @@ export function ChequesManager({ searchQuery = '' }: ChequesManagerProps) {
     e.preventDefault();
     const numericAmount = parseNumericInput(form.amount);
     if (!form.patientId || !form.sayadiNumber.trim() || numericAmount <= 0) return;
+    if (submitLockRef.current || isSubmitting) return;
 
+    submitLockRef.current = true;
+    setIsSubmitting(true);
     triggerHaptic('success');
-    await addCheque({
-      patientId: form.patientId,
-      chequeKind: newChequeKind,
-      sayadiNumber: form.sayadiNumber.trim(),
-      bankName: form.bankName,
-      issuerName: form.issuerName.trim() || 'صادرکننده',
-      issuerMobile: form.issuerMobile.trim() || undefined,
-      amount: numericAmount,
-      issueDate: new Date().toISOString(),
-      dueDate: new Date(form.dueDate).toISOString(),
-      status: newChequeKind === 'CLEARING' ? 'PENDING' : 'HELD',
-      linkedInstallmentPlanId:
-        newChequeKind === 'GUARANTEE' && form.linkedInstallmentPlanId
-          ? form.linkedInstallmentPlanId
-          : undefined,
-      reminderDaysBefore: form.reminderDaysBefore,
-      reminderEnabled: form.reminderEnabled,
-      notes: form.notes.trim() || undefined,
-    });
+    try {
+      await addCheque({
+        patientId: form.patientId,
+        chequeKind: newChequeKind,
+        sayadiNumber: form.sayadiNumber.trim(),
+        bankName: form.bankName,
+        issuerName: form.issuerName.trim() || 'صادرکننده',
+        issuerMobile: form.issuerMobile.trim() || undefined,
+        amount: numericAmount,
+        issueDate: new Date().toISOString(),
+        dueDate: new Date(form.dueDate).toISOString(),
+        status: newChequeKind === 'CLEARING' ? 'PENDING' : 'HELD',
+        linkedInstallmentPlanId:
+          newChequeKind === 'GUARANTEE' && form.linkedInstallmentPlanId
+            ? form.linkedInstallmentPlanId
+            : undefined,
+        reminderDaysBefore: form.reminderDaysBefore,
+        reminderEnabled: form.reminderEnabled,
+        notes: form.notes.trim() || undefined,
+        idempotencyKey: idempotencyKeyRef.current,
+      });
 
-    setIsAddModalOpen(false);
+      setIsAddModalOpen(false);
+    } finally {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleStatusChange = async (chequeId: string, nextStatus: ChequeStatus) => {
+    if (busyChequeId === chequeId) return;
+    setBusyChequeId(chequeId);
+    try {
+      await updateChequeStatus(chequeId, nextStatus);
+    } finally {
+      setBusyChequeId(null);
+    }
   };
 
   const getStatusMeta = (kind: ChequeKind, status: ChequeStatus) => {
@@ -381,6 +406,17 @@ export function ChequesManager({ searchQuery = '' }: ChequesManagerProps) {
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>صادرکننده: {cheque.issuerName}</span>
+                        {cheque.trackingCode && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              dir="ltr"
+                              className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded-md bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300 border border-teal-200/60 dark:border-teal-800/60 select-all"
+                            >
+                              {cheque.trackingCode}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -525,22 +561,24 @@ export function ChequesManager({ searchQuery = '' }: ChequesManagerProps) {
                     {isClearing && (cheque.status === 'PENDING' || cheque.status === 'BOUNCED') && (
                       <>
                         <button
+                          disabled={busyChequeId === cheque.id}
                           onClick={() => {
                             triggerHaptic('success');
-                            updateChequeStatus(cheque.id, 'CLEARED');
+                            handleStatusChange(cheque.id, 'CLEARED');
                           }}
-                          className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors whitespace-nowrap"
+                          className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition-colors whitespace-nowrap"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           پاس شد (ثبت وصول)
                         </button>
                         {cheque.status === 'PENDING' && (
                           <button
+                            disabled={busyChequeId === cheque.id}
                             onClick={() => {
                               triggerHaptic('error');
-                              updateChequeStatus(cheque.id, 'BOUNCED');
+                              handleStatusChange(cheque.id, 'BOUNCED');
                             }}
-                            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-xs font-bold transition-colors whitespace-nowrap"
+                            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 disabled:opacity-50 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-xs font-bold transition-colors whitespace-nowrap"
                           >
                             <XCircle className="w-3.5 h-3.5" />
                             برگشت خورد
@@ -552,21 +590,23 @@ export function ChequesManager({ searchQuery = '' }: ChequesManagerProps) {
                     {!isClearing && cheque.status === 'HELD' && (
                       <>
                         <button
+                          disabled={busyChequeId === cheque.id}
                           onClick={() => {
                             triggerHaptic('success');
-                            updateChequeStatus(cheque.id, 'RETURNED');
+                            handleStatusChange(cheque.id, 'RETURNED');
                           }}
-                          className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors whitespace-nowrap"
+                          className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition-colors whitespace-nowrap"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                           استرداد به بیمار
                         </button>
                         <button
+                          disabled={busyChequeId === cheque.id}
                           onClick={() => {
                             triggerHaptic('warning');
-                            updateChequeStatus(cheque.id, 'EXECUTED');
+                            handleStatusChange(cheque.id, 'EXECUTED');
                           }}
-                          className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-xs font-bold transition-colors whitespace-nowrap"
+                          className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 disabled:opacity-50 dark:bg-red-900/30 text-red-700 dark:text-red-300 text-xs font-bold transition-colors whitespace-nowrap"
                         >
                           <AlertTriangle className="w-3.5 h-3.5" />
                           به اجرا گذاشتن
@@ -823,14 +863,19 @@ export function ChequesManager({ searchQuery = '' }: ChequesManagerProps) {
 
               <button
                 type="submit"
+                disabled={isSubmitting}
                 className={cn(
-                  'w-full py-3.5 text-white font-bold text-sm rounded-xl transition-colors',
+                  'w-full py-3.5 text-white font-bold text-sm rounded-xl transition-colors disabled:opacity-50',
                   newChequeKind === 'CLEARING'
                     ? 'bg-teal-600 hover:bg-teal-700'
                     : 'bg-indigo-600 hover:bg-indigo-700'
                 )}
               >
-                {newChequeKind === 'CLEARING' ? 'ثبت چک پاس‌شونده و فعال‌سازی یادآور' : 'ثبت چک ضمانت در امانت مطب'}
+                {isSubmitting
+                  ? 'در حال ثبت...'
+                  : newChequeKind === 'CLEARING'
+                    ? 'ثبت چک پاس‌شونده و فعال‌سازی یادآور'
+                    : 'ثبت چک ضمانت در امانت مطب'}
               </button>
             </form>
           </div>

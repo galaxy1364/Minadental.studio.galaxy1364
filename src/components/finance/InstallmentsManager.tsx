@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   CalendarClock,
   Plus,
@@ -47,6 +47,11 @@ export function InstallmentsManager({ searchQuery = '' }: InstallmentsManagerPro
     patientName: string;
   } | null>(null);
   const [payMethod, setPayMethod] = useState<'CARD' | 'CASH' | 'TRANSFER' | 'CHEQUE'>('CARD');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isPaying, setIsPaying] = useState(false);
+  const submitLockRef = useRef(false);
+  const payLockRef = useRef(false);
+  const idempotencyKeyRef = useRef(`ins-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
 
   // Create Installment Plan Form
   const [form, setForm] = useState({
@@ -118,9 +123,10 @@ export function InstallmentsManager({ searchQuery = '' }: InstallmentsManagerPro
       .filter((plan) => {
         if (!searchQuery.trim()) return true;
         const p = patients.find((x) => x.id === plan.patientId);
-        const q = searchQuery.toLowerCase();
+        const q = searchQuery.trim().toLowerCase();
         return (
           plan.title.toLowerCase().includes(q) ||
+          (plan.trackingCode || '').toLowerCase().includes(q) ||
           (p && `${p.firstName} ${p.lastName}`.toLowerCase().includes(q))
         );
       });
@@ -147,51 +153,67 @@ export function InstallmentsManager({ searchQuery = '' }: InstallmentsManagerPro
     const total = parseNumericInput(form.totalAmount);
     const down = parseNumericInput(form.downPayment);
     if (!form.patientId || !form.title.trim() || total <= 0) return;
+    if (submitLockRef.current || isSubmitting) return;
 
+    submitLockRef.current = true;
+    setIsSubmitting(true);
     triggerHaptic('success');
-    const created = await addInstallmentPlan({
-      patientId: form.patientId,
-      title: form.title.trim(),
-      totalAmount: total,
-      downPayment: Math.min(total, down),
-      downPaymentMethod: form.downPaymentMethod,
-      installmentCount: form.installmentCount,
-      intervalDays: form.intervalDays,
-      startDate: new Date(form.startDate).toISOString(),
-      reminderDaysBefore: form.reminderDaysBefore,
-      notes: form.notes.trim() || undefined,
-      guaranteeCheque:
-        form.attachGuaranteeCheque && form.guaranteeSayadi.trim()
-          ? {
-              sayadiNumber: form.guaranteeSayadi.trim(),
-              bankName: form.guaranteeBank,
-              issuerName: form.guaranteeIssuer.trim() || 'صادرکننده',
-              amount: parseNumericInput(form.guaranteeAmount) || Math.max(0, total - down),
-              dueDate:
-                previewSchedule[previewSchedule.length - 1]?.dueDate ||
-                addDays(new Date(form.startDate), form.installmentCount * form.intervalDays).toISOString(),
-            }
-          : undefined,
-    });
+    try {
+      const created = await addInstallmentPlan({
+        patientId: form.patientId,
+        title: form.title.trim(),
+        totalAmount: total,
+        downPayment: Math.min(total, down),
+        downPaymentMethod: form.downPaymentMethod,
+        installmentCount: form.installmentCount,
+        intervalDays: form.intervalDays,
+        startDate: new Date(form.startDate).toISOString(),
+        reminderDaysBefore: form.reminderDaysBefore,
+        notes: form.notes.trim() || undefined,
+        idempotencyKey: idempotencyKeyRef.current,
+        guaranteeCheque:
+          form.attachGuaranteeCheque && form.guaranteeSayadi.trim()
+            ? {
+                sayadiNumber: form.guaranteeSayadi.trim(),
+                bankName: form.guaranteeBank,
+                issuerName: form.guaranteeIssuer.trim() || 'صادرکننده',
+                amount: parseNumericInput(form.guaranteeAmount) || Math.max(0, total - down),
+                dueDate:
+                  previewSchedule[previewSchedule.length - 1]?.dueDate ||
+                  addDays(new Date(form.startDate), form.installmentCount * form.intervalDays).toISOString(),
+              }
+            : undefined,
+      });
 
-    setExpandedPlanId(created.id);
-    setIsCreateOpen(false);
-    setForm((prev) => ({
-      ...prev,
-      title: '',
-      totalAmount: '',
-      downPayment: '',
-      notes: '',
-      guaranteeSayadi: '',
-      guaranteeAmount: '',
-    }));
+      setExpandedPlanId(created.id);
+      setIsCreateOpen(false);
+      setForm((prev) => ({
+        ...prev,
+        title: '',
+        totalAmount: '',
+        downPayment: '',
+        notes: '',
+        guaranteeSayadi: '',
+        guaranteeAmount: '',
+      }));
+    } finally {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   const handleConfirmPayItem = async () => {
-    if (!payingTarget) return;
+    if (!payingTarget || payLockRef.current || isPaying) return;
+    payLockRef.current = true;
+    setIsPaying(true);
     triggerHaptic('success');
-    await payInstallmentItem(payingTarget.planId, payingTarget.itemId, payMethod);
-    setPayingTarget(null);
+    try {
+      await payInstallmentItem(payingTarget.planId, payingTarget.itemId, payMethod);
+      setPayingTarget(null);
+    } finally {
+      payLockRef.current = false;
+      setIsPaying(false);
+    }
   };
 
   return (
@@ -271,6 +293,7 @@ export function InstallmentsManager({ searchQuery = '' }: InstallmentsManagerPro
         <button
           onClick={() => {
             triggerHaptic('light');
+            idempotencyKeyRef.current = `ins-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
             setIsCreateOpen(true);
           }}
           className="flex items-center justify-center gap-1.5 px-4 py-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0"
@@ -323,6 +346,14 @@ export function InstallmentsManager({ searchQuery = '' }: InstallmentsManagerPro
                         <h4 className="font-bold text-sm text-slate-900 dark:text-white">{patientName}</h4>
                         <span className="text-xs text-slate-400">·</span>
                         <span className="text-xs font-medium text-slate-600 dark:text-slate-300">{plan.title}</span>
+                        {plan.trackingCode && (
+                          <span
+                            dir="ltr"
+                            className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded-md bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300 border border-teal-200/60 dark:border-teal-800/60 select-all"
+                          >
+                            {plan.trackingCode}
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center flex-wrap gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                         <span>
@@ -570,10 +601,11 @@ export function InstallmentsManager({ searchQuery = '' }: InstallmentsManagerPro
             </div>
 
             <button
+              disabled={isPaying}
               onClick={handleConfirmPayItem}
-              className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs transition-colors"
+              className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-bold text-xs transition-colors"
             >
-              تأیید و ثبت در صندوق مطب
+              {isPaying ? 'در حال ثبت...' : 'تأیید و ثبت در صندوق مطب'}
             </button>
           </div>
         </div>
@@ -793,9 +825,10 @@ export function InstallmentsManager({ searchQuery = '' }: InstallmentsManagerPro
 
               <button
                 type="submit"
-                className="w-full py-3.5 bg-teal-600 hover:bg-teal-700 text-white font-bold text-sm rounded-xl transition-colors"
+                disabled={isSubmitting}
+                className="w-full py-3.5 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-bold text-sm rounded-xl transition-colors"
               >
-                ثبت نهایی طرح اقساط و فعال‌سازی یادآورها
+                {isSubmitting ? 'در حال ثبت...' : 'ثبت نهایی طرح اقساط و فعال‌سازی یادآورها'}
               </button>
             </form>
           </div>

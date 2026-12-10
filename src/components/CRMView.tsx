@@ -1,233 +1,300 @@
-import React, { useState } from 'react';
-import { cn, toPersianDigits } from '../utils';
-import { 
-  MessageSquare, Send, Users, 
-  Smartphone, Bell, Plus, CheckCircle2,
-  Calendar, Clock, Filter, AlertCircle, FileText
+import React, { useState, useMemo } from 'react';
+import { useAppStore } from '../store';
+import { cn, toPersianDigits, triggerHaptic } from '../utils';
+import { toSmsHref, toWhatsAppHref } from '../utils/exportPrint';
+import { formatJalaliShort, getPatientFinancialSummary } from '../utils/financeEngine';
+import {
+  MessageSquare,
+  Send,
+  Users,
+  Smartphone,
+  Plus,
+  CheckCircle2,
+  X,
 } from 'lucide-react';
-
-interface Campaign {
-  id: string;
-  title: string;
-  channels: ('SMS' | 'WHATSAPP' | 'BALE' | 'RUBIKA')[];
-  status: 'DRAFT' | 'SCHEDULED' | 'RUNNING' | 'COMPLETED';
-  audienceCount: number;
-  sentCount: number;
-  scheduledFor?: Date;
-}
-
-const mockCampaigns: Campaign[] = [
-  {
-    id: '1',
-    title: 'تخفیف ویژه عید نوروز - بلیچینگ',
-    channels: ['SMS', 'WHATSAPP'],
-    status: 'COMPLETED',
-    audienceCount: 1250,
-    sentCount: 1248,
-  },
-  {
-    id: '2',
-    title: 'یادآوری چکاپ ۶ ماهه',
-    channels: ['BALE', 'SMS'],
-    status: 'RUNNING',
-    audienceCount: 300,
-    sentCount: 145,
-  },
-  {
-    id: '3',
-    title: 'اطلاع‌رسانی تغییر ساعت کاری در رمضان',
-    channels: ['RUBIKA', 'WHATSAPP', 'SMS'],
-    status: 'SCHEDULED',
-    audienceCount: 5000,
-    sentCount: 0,
-    scheduledFor: new Date(Date.now() + 86400000 * 2),
-  }
-];
+import { MarketingCampaign, Patient } from '../types';
 
 export function CRMView() {
-  const [activeTab, setActiveTab] = useState<'CAMPAIGNS' | 'TEMPLATES' | 'LOGS'>('CAMPAIGNS');
+  const {
+    patients,
+    campaigns,
+    treatmentRecords,
+    financeTransactions,
+    cheques,
+    installmentPlans,
+    implantCases,
+    addCampaign,
+    markCampaignSent,
+  } = useAppStore();
 
-  const getChannelIcon = (channel: string) => {
-    switch (channel) {
-      case 'SMS': return <Smartphone className="w-4 h-4 text-slate-500" />;
-      case 'WHATSAPP': return <MessageSquare className="w-4 h-4 text-green-500" />;
-      case 'BALE': return <MessageSquare className="w-4 h-4 text-emerald-500" />; // Placeholder for Bale
-      case 'RUBIKA': return <MessageSquare className="w-4 h-4 text-orange-500" />; // Placeholder for Rubika
-      default: return <Bell className="w-4 h-4 text-slate-500" />;
+  const [isAddOpen, setIsAddOpen] = useState(false);
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(campaigns[0]?.id || null);
+
+  const [form, setForm] = useState({
+    title: '',
+    audience: 'ALL' as MarketingCampaign['audience'],
+    channel: 'WHATSAPP' as 'SMS' | 'WHATSAPP',
+    messageTemplate: 'سلام {name} عزیز، از کلینیک دندانپزشکی مینادنتال با شما تماس می‌گیریم. برای هماهنگی نوبت پاسخ دهید.',
+  });
+
+  const resolveAudience = (audience: MarketingCampaign['audience']): Patient[] => {
+    if (audience === 'ALL' || audience === 'RECALL') return patients;
+    if (audience === 'DEBTORS') {
+      return patients.filter(
+        (p) =>
+          getPatientFinancialSummary(p.id, treatmentRecords, financeTransactions, cheques, installmentPlans)
+            .remainingDebt > 0
+      );
     }
+    if (audience === 'OVERDUE_INSTALLMENTS') {
+      const ids = new Set(
+        installmentPlans
+          .filter((pl) => pl.items.some((i) => i.status !== 'PAID' && new Date(i.dueDate).getTime() <= Date.now()))
+          .map((pl) => pl.patientId)
+      );
+      return patients.filter((p) => ids.has(p.id));
+    }
+    if (audience === 'IMPLANT_FOLLOWUP') {
+      const ids = new Set(implantCases.filter((i) => i.stage !== 'COMPLETED').map((i) => i.patientId));
+      return patients.filter((p) => ids.has(p.id));
+    }
+    return patients;
   };
 
-  const getChannelName = (channel: string) => {
-    switch (channel) {
-      case 'SMS': return 'پیامک';
-      case 'WHATSAPP': return 'واتس‌اپ';
-      case 'BALE': return 'بله';
-      case 'RUBIKA': return 'روبیکا';
-      default: return channel;
-    }
+  const selectedCampaign = campaigns.find((c) => c.id === selectedCampaignId) || campaigns[0];
+  const recipients = useMemo(
+    () => (selectedCampaign ? resolveAudience(selectedCampaign.audience) : []),
+    [selectedCampaign, patients, treatmentRecords, financeTransactions, cheques, installmentPlans, implantCases]
+  );
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.title.trim() || !form.messageTemplate.trim()) return;
+    triggerHaptic('success');
+    const targets = resolveAudience(form.audience);
+    const created = await addCampaign({
+      title: form.title.trim(),
+      audience: form.audience,
+      channel: form.channel,
+      messageTemplate: form.messageTemplate.trim(),
+      targetCount: targets.length,
+      status: 'DRAFT',
+    });
+    setSelectedCampaignId(created.id);
+    setIsAddOpen(false);
+    setForm((p) => ({ ...p, title: '' }));
+  };
+
+  const audienceLabel: Record<MarketingCampaign['audience'], string> = {
+    ALL: 'همه بیماران',
+    DEBTORS: 'بیماران بدهکار',
+    IMPLANT_FOLLOWUP: 'بیماران ایمپلنت فعال',
+    OVERDUE_INSTALLMENTS: 'دارندگان اقساط سررسید شده',
+    RECALL: 'یادآوری چکاپ ۶ ماهه',
   };
 
   return (
-    <div className="space-y-6 pb-20 pt-16 px-4 md:px-8 max-w-7xl mx-auto animate-in fade-in slide-in-from-bottom-4 duration-500" dir="rtl">
-      
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+    <div className="space-y-4 pb-24 pt-2 px-3 sm:px-6 max-w-6xl mx-auto" dir="rtl">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl md:text-3xl font-black text-gray-900 dark:text-white flex items-center gap-3">
-            <Send className="w-8 h-8 text-teal-600" />
-            CRM و ارتباطات هوشمند
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-2xl bg-pink-100 dark:bg-pink-900/40 text-pink-600 dark:text-pink-300 flex items-center justify-center">
+              <Send className="w-5 h-5" />
+            </div>
+            پیام‌رسانی، CRM و کمپین‌های بیماران
           </h1>
-          <p className="text-gray-500 dark:text-gray-400 mt-2 text-sm">
-            مدیریت کمپین‌های تبلیغاتی، یادآوری‌ها و پیام‌های چندکاناله
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            دسته‌بندی هوشمند مخاطبین واقعی کلینیک و ارسال تک‌کلیکی واتس‌اپ و پیامک
           </p>
         </div>
-        <button className="bg-teal-600 hover:bg-teal-700 text-white px-5 py-2.5 rounded-xl text-sm font-bold flex items-center justify-center gap-2 transition-all shadow-sm shadow-teal-600/20">
-          <Plus className="w-5 h-5" />
+        <button
+          onClick={() => setIsAddOpen(true)}
+          className="bg-pink-600 hover:bg-pink-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg shadow-pink-600/20"
+        >
+          <Plus className="w-4 h-4" />
           کمپین جدید
         </button>
       </div>
 
-      {/* Stats Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-gray-800 p-5 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
-          <div className="flex items-center gap-3 text-teal-600 dark:text-teal-400 mb-2">
-            <Users className="w-5 h-5" />
-            <span className="font-bold">مخاطبین فعال</span>
-          </div>
-          <div className="text-3xl font-black text-gray-900 dark:text-white">
-            {toPersianDigits(12450)}
-          </div>
+      {/* KPIs */}
+      <div className="grid grid-cols-3 gap-3">
+        <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-100 dark:border-slate-700">
+          <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1"><Users className="w-3.5 h-3.5 text-teal-600" /> کل مخاطبین پرونده‌دار</span>
+          <p className="text-2xl font-black text-slate-900 dark:text-white mt-1">{toPersianDigits(patients.length)}</p>
         </div>
-        <div className="bg-white dark:bg-gray-800 p-5 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
-          <div className="flex items-center gap-3 text-blue-600 dark:text-blue-400 mb-2">
-            <Send className="w-5 h-5" />
-            <span className="font-bold">پیام‌های ارسال شده (ماه)</span>
-          </div>
-          <div className="text-3xl font-black text-gray-900 dark:text-white">
-            {toPersianDigits(45800)}
-          </div>
+        <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-100 dark:border-slate-700">
+          <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1"><Send className="w-3.5 h-3.5 text-pink-600" /> کل کمپین‌ها</span>
+          <p className="text-2xl font-black text-slate-900 dark:text-white mt-1">{toPersianDigits(campaigns.length)}</p>
         </div>
-        <div className="bg-white dark:bg-gray-800 p-5 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
-          <div className="flex items-center gap-3 text-amber-600 dark:text-amber-400 mb-2">
-            <CheckCircle2 className="w-5 h-5" />
-            <span className="font-bold">نرخ موفقیت تحویل</span>
-          </div>
-          <div className="text-3xl font-black text-gray-900 dark:text-white">
-            {toPersianDigits(98.5)}%
-          </div>
-        </div>
-        <div className="bg-white dark:bg-gray-800 p-5 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
-          <div className="flex items-center gap-3 text-purple-600 dark:text-purple-400 mb-2">
-            <MessageSquare className="w-5 h-5" />
-            <span className="font-bold">کمپین‌های فعال</span>
-          </div>
-          <div className="text-3xl font-black text-gray-900 dark:text-white">
-            {toPersianDigits(3)}
-          </div>
+        <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-100 dark:border-slate-700">
+          <span className="text-[11px] font-bold text-emerald-600 flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> ارسال‌شده</span>
+          <p className="text-2xl font-black text-emerald-600 mt-1">{toPersianDigits(campaigns.filter((c) => c.status === 'SENT').length)}</p>
         </div>
       </div>
 
-      {/* Tabs */}
-      <div className="flex gap-2 border-b border-gray-200 dark:border-gray-700 pb-px overflow-x-auto no-scrollbar">
-        {[
-          { id: 'CAMPAIGNS', label: 'کمپین‌ها', icon: Send },
-          { id: 'TEMPLATES', label: 'قالب‌های پیام', icon: FileText },
-          { id: 'LOGS', label: 'تاریخچه ارسال', icon: Clock },
-        ].map(tab => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id as any)}
-            className={cn(
-              "flex items-center gap-2 px-6 py-3 text-sm font-bold border-b-2 transition-colors whitespace-nowrap",
-              activeTab === tab.id 
-                ? "border-teal-600 text-teal-600 dark:text-teal-400" 
-                : "border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300"
-            )}
-          >
-            <tab.icon className="w-4 h-4" />
-            {tab.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Content */}
-      <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden">
-        
-        {/* Toolbar */}
-        <div className="p-4 border-b border-gray-100 dark:border-gray-700 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
-            <div className="relative">
-              <input 
-                type="text" 
-                placeholder="جستجوی کمپین..." 
-                className="pl-4 pr-10 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-sm focus:ring-2 focus:ring-teal-500 outline-none w-64"
-              />
-              <Filter className="w-4 h-4 text-gray-400 absolute right-3 top-1/2 -translate-y-1/2" />
-            </div>
-          </div>
-        </div>
-
-        {/* List */}
-        <div className="divide-y divide-gray-100 dark:divide-gray-700">
-          {mockCampaigns.map(campaign => (
-            <div key={campaign.id} className="p-4 md:p-6 hover:bg-gray-50 dark:hover:bg-gray-900/50 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-4">
-              
-              <div className="flex items-start gap-4">
-                <div className={cn(
-                  "w-10 h-10 rounded-xl flex items-center justify-center shrink-0",
-                  campaign.status === 'RUNNING' ? "bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400" :
-                  campaign.status === 'COMPLETED' ? "bg-green-100 text-green-600 dark:bg-green-900/30 dark:text-green-400" :
-                  "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
-                )}>
-                  <Send className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-gray-900 dark:text-white">{campaign.title}</h3>
-                  <div className="flex items-center gap-3 mt-2 text-xs">
-                    <div className="flex items-center gap-1">
-                      {campaign.channels.map(ch => (
-                        <div key={ch} className="bg-gray-100 dark:bg-gray-700 px-2 py-0.5 rounded-md flex items-center gap-1 text-gray-600 dark:text-gray-300">
-                          {getChannelIcon(ch)}
-                          <span>{getChannelName(ch)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Campaign List */}
+        <div className="lg:col-span-5 space-y-2.5">
+          {campaigns.map((cmp) => (
+            <button
+              key={cmp.id}
+              onClick={() => setSelectedCampaignId(cmp.id)}
+              className={cn(
+                'w-full text-right p-4 rounded-2xl border transition-all space-y-1.5',
+                selectedCampaign?.id === cmp.id
+                  ? 'bg-pink-50/70 dark:bg-pink-900/20 border-pink-400 dark:border-pink-700'
+                  : 'bg-white dark:bg-slate-800 border-slate-100 dark:border-slate-700'
+              )}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-black text-sm text-slate-900 dark:text-white">{cmp.title}</h3>
+                <span
+                  className={cn(
+                    'px-2 py-0.5 rounded-md text-[10px] font-bold',
+                    cmp.status === 'SENT' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
+                  )}
+                >
+                  {cmp.status === 'SENT' ? 'ارسال‌شده' : 'آماده ارسال'}
+                </span>
               </div>
-
-              <div className="flex items-center gap-6 md:min-w-[400px] justify-between bg-gray-50 dark:bg-gray-900/50 p-3 rounded-xl">
-                
-                <div className="text-center">
-                  <div className="text-xs text-gray-500 dark:text-gray-400 mb-1">مخاطبین</div>
-                  <div className="font-bold text-gray-900 dark:text-white font-mono">{toPersianDigits(campaign.audienceCount)}</div>
-                </div>
-                
-                <div className="text-center">
-                  <div className="text-xs text-gray-500 dark:text-gray-400 mb-1">ارسال شده</div>
-                  <div className="font-bold text-gray-900 dark:text-white font-mono">{toPersianDigits(campaign.sentCount)}</div>
-                </div>
-
-                <div className="text-center min-w-[80px]">
-                  <div className="text-xs text-gray-500 dark:text-gray-400 mb-1">وضعیت</div>
-                  <span className={cn(
-                    "text-xs font-bold px-2 py-1 rounded-md",
-                    campaign.status === 'RUNNING' ? "bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-400" :
-                    campaign.status === 'COMPLETED' ? "bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-400" :
-                    "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-400"
-                  )}>
-                    {campaign.status === 'RUNNING' ? 'در حال اجرا' : 
-                     campaign.status === 'COMPLETED' ? 'پایان یافته' : 
-                     campaign.status === 'SCHEDULED' ? 'زمان‌بندی شده' : 'پیش‌نویس'}
-                  </span>
-                </div>
-
-              </div>
-            </div>
+              <p className="text-xs text-slate-500">
+                گروه هدف: {audienceLabel[cmp.audience]} • کانال: {cmp.channel === 'WHATSAPP' ? 'واتس‌اپ' : 'پیامک'}
+              </p>
+              {cmp.sentAt && <p className="text-[10px] text-slate-400">تاریخ ارسال: {formatJalaliShort(cmp.sentAt)}</p>}
+            </button>
           ))}
         </div>
+
+        {/* Live Audience Sender Panel */}
+        <div className="lg:col-span-7 bg-white dark:bg-slate-800 rounded-3xl border border-slate-100 dark:border-slate-700 p-4 space-y-4">
+          {selectedCampaign ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-700 pb-3">
+                <div>
+                  <h2 className="font-black text-sm text-slate-900 dark:text-white">{selectedCampaign.title}</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {toPersianDigits(recipients.length)} بیمار مطابق فیلتر «{audienceLabel[selectedCampaign.audience]}»
+                  </p>
+                </div>
+                {selectedCampaign.status !== 'SENT' && (
+                  <button
+                    onClick={() => {
+                      triggerHaptic('success');
+                      markCampaignSent(selectedCampaign.id);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+                  >
+                    علامت‌گذاری به عنوان ارسال‌شده
+                  </button>
+                )}
+              </div>
+
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                {selectedCampaign.messageTemplate}
+              </div>
+
+              <div className="space-y-2 max-h-80 overflow-y-auto">
+                {recipients.length === 0 ? (
+                  <p className="text-xs text-slate-500 text-center py-6">بیماری در این گروه هدف یافت نشد.</p>
+                ) : (
+                  recipients.map((p) => {
+                    const personalized = selectedCampaign.messageTemplate.replace(
+                      /\{name\}/g,
+                      `${p.firstName} ${p.lastName}`
+                    );
+                    return (
+                      <div
+                        key={p.id}
+                        className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 flex items-center justify-between gap-2"
+                      >
+                        <div>
+                          <p className="font-bold text-xs text-slate-900 dark:text-white">{p.firstName} {p.lastName}</p>
+                          <p className="text-[11px] text-slate-500 font-mono" dir="ltr">{toPersianDigits(p.mobile)}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <a
+                            href={toWhatsAppHref(p.mobile, personalized)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" /> واتس‌اپ
+                          </a>
+                          <a
+                            href={toSmsHref(p.mobile, personalized)}
+                            className="px-2.5 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-[11px] font-bold flex items-center gap-1"
+                          >
+                            <Smartphone className="w-3.5 h-3.5" /> پیامک
+                          </a>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </>
+          ) : (
+            <p className="text-xs text-slate-500 text-center py-10">یک کمپین انتخاب کنید یا کمپین جدید بسازید.</p>
+          )}
+        </div>
       </div>
-      
+
+      {/* Add Campaign Modal */}
+      {isAddOpen && (
+        <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-3xl shadow-2xl overflow-hidden border border-slate-100 dark:border-slate-800">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="font-black text-base">ساخت کمپین پیامکی / واتس‌اپ</h3>
+              <button onClick={() => setIsAddOpen(false)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreate} className="p-5 space-y-3">
+              <input
+                required
+                placeholder="عنوان کمپین"
+                value={form.title}
+                onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+              />
+              <div className="grid grid-cols-2 gap-2.5">
+                <select
+                  value={form.audience}
+                  onChange={(e) => setForm((p) => ({ ...p, audience: e.target.value as any }))}
+                  className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                >
+                  <option value="ALL">همه بیماران</option>
+                  <option value="DEBTORS">بیماران بدهکار</option>
+                  <option value="OVERDUE_INSTALLMENTS">اقساط سررسید شده</option>
+                  <option value="IMPLANT_FOLLOWUP">پیگیری ایمپلنت</option>
+                  <option value="RECALL">چکاپ ۶ ماهه</option>
+                </select>
+                <select
+                  value={form.channel}
+                  onChange={(e) => setForm((p) => ({ ...p, channel: e.target.value as any }))}
+                  className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                >
+                  <option value="WHATSAPP">واتس‌اپ</option>
+                  <option value="SMS">پیامک (SMS)</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-[11px] text-slate-500">متن پیام (از {'{name}'} برای درج خودکار نام بیمار استفاده کنید)</label>
+                <textarea
+                  required
+                  rows={4}
+                  value={form.messageTemplate}
+                  onChange={(e) => setForm((p) => ({ ...p, messageTemplate: e.target.value }))}
+                  className="w-full mt-1 p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+                />
+              </div>
+              <button type="submit" className="w-full py-3 rounded-xl bg-pink-600 hover:bg-pink-700 text-white font-bold text-sm">
+                ذخیره و آماده‌سازی ارسال
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

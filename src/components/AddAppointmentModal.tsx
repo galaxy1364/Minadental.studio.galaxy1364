@@ -11,18 +11,19 @@ interface Props {
 }
 
 export function AddAppointmentModal({ onClose, onSuccess }: Props) {
-  const { patients, appointments, addAppointment } = useAppStore();
+  const { patients, appointments, doctors, addAppointment } = useAppStore();
   
   const [step, setStep] = useState(1);
   const [isSuccess, setIsSuccess] = useState(false);
   const [search, setSearch] = useState('');
+  const [timeConflictError, setTimeConflictError] = useState<string | null>(null);
   
   // Form State
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
   const [tempPatient, setTempPatient] = useState({ firstName: '', lastName: '', mobile: '' });
   const [selectedUnit, setSelectedUnit] = useState<string>('');
   const [selectedType, setSelectedType] = useState<string>('');
-  const [selectedDoctor, setSelectedDoctor] = useState<string>('');
+  const [selectedDoctor, setSelectedDoctor] = useState<string>(doctors[0]?.id || '');
   const [selectedDate, setSelectedDate] = useState<Date>(new Date());
   const [selectedTime, setSelectedTime] = useState<string>('');
   const [duration, setDuration] = useState<number>(30);
@@ -151,18 +152,18 @@ const renderStep1 = () => (
       <div>
         <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-3 flex items-center gap-2"><User className="w-4 h-4 text-teal-600"/> انتخاب پزشک</h3>
         <div className="grid grid-cols-2 gap-2">
-          {['دکتر مینا مازندرانی', 'دکتر مهدی کاظمی'].map(d => (
+          {doctors.map(d => (
             <button
-              key={d}
-              onClick={() => setSelectedDoctor(d)}
+              key={d.id}
+              onClick={() => setSelectedDoctor(d.id)}
               className={cn(
                 "py-3 px-2 rounded-xl text-xs font-bold transition-all text-center border-2",
-                selectedDoctor === d 
+                selectedDoctor === d.id 
                   ? "bg-teal-50 dark:bg-teal-900/30 text-teal-600 border-teal-600" 
                   : "bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 border-gray-100 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700"
               )}
             >
-              {d}
+              {d.name}
             </button>
           ))}
         </div>
@@ -213,7 +214,6 @@ const renderStep1 = () => (
   );
 
   const renderStep3 = () => {
-    // Generate precise time slots every 15 minutes between 08:00 and 20:00
     const timeSlots: string[] = [];
     for (let h = 8; h <= 19; h++) {
       for (let m = 0; m < 60; m += 15) {
@@ -221,7 +221,6 @@ const renderStep1 = () => (
       }
     }
     
-    // Calculate conflicts
     const getConflictReason = (time: string) => {
       const slotDate = new Date(selectedDate);
       const [hours, minutes] = time.split(':').map(Number);
@@ -257,7 +256,7 @@ const renderStep1 = () => (
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
               <Clock className="w-4 h-4 text-teal-600" />
-              ساعت و مدت زمان حضور (زمان ارتقا)
+              ساعت و مدت زمان حضور
             </h3>
           </div>
           
@@ -288,7 +287,7 @@ const renderStep1 = () => (
             </div>
           </div>
 
-          <div className="bg-gray-50 dark:bg-gray-800 p-3 rounded-xl border border-gray-200 dark:border-gray-700 mb-4">
+          <div className="bg-gray-50 dark:bg-gray-800 p-3 rounded-xl border border-gray-200 dark:border-gray-700 mb-4 space-y-2">
              <div className="flex items-center justify-between">
                 <span className="text-sm font-bold text-gray-700 dark:text-gray-300">ساعت دلخواه (گزینه دستی):</span>
                 <input 
@@ -299,13 +298,17 @@ const renderStep1 = () => (
                     const time = e.target.value;
                     const conflict = getConflictReason(time);
                     if (!conflict) {
-                        setSelectedTime(time);
+                      setTimeConflictError(null);
+                      setSelectedTime(time);
                     } else {
-                        alert(`خطا: ${conflict}`);
+                      setTimeConflictError(`تداخل زمانی شناسایی شد: ${conflict}`);
                     }
                   }}
                 />
              </div>
+             {timeConflictError && (
+               <p className="text-xs font-bold text-red-600 dark:text-red-400">{timeConflictError}</p>
+             )}
           </div>
 
           <div className="grid grid-cols-4 sm:grid-cols-5 gap-2 max-h-48 overflow-y-auto pr-1">

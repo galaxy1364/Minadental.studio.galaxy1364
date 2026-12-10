@@ -5,8 +5,12 @@ import {
   DoctorProfile,
   DoctorShareModel,
   FinanceTransaction,
+  ImplantLifecycle,
   InstallmentPlan,
+  InventoryItem,
+  LabOrder,
   Patient,
+  PersonalFinanceItem,
   ReminderSettings,
   TreatmentRecord,
 } from '../types';
@@ -76,14 +80,12 @@ export function getPatientFinancialSummary(
   const patientCheques = cheques.filter((c) => c.patientId === patientId);
   const patientPlans = installmentPlans.filter((p) => p.patientId === patientId);
 
-  // Total billed = sum of treatments + any standalone DEBT transactions not linked to a treatmentId
   const treatmentsSum = patientTreatments.reduce((sum, t) => sum + Math.max(0, t.fee - (t.discount || 0)), 0);
   const standaloneDebts = patientTx
     .filter((t) => t.type === 'DEBT' && !t.treatmentId)
     .reduce((sum, t) => sum + t.amount, 0);
   const totalBilled = treatmentsSum + standaloneDebts;
 
-  // Total actually paid (completed payments, including cleared cheques logged as payments)
   const totalPaid = patientTx
     .filter((t) => t.type === 'PAYMENT' && t.status === 'COMPLETED')
     .reduce((sum, t) => sum + t.amount, 0);
@@ -124,6 +126,10 @@ export type LiveReminderKind =
   | 'GUARANTEE_CHEQUE'
   | 'INSTALLMENT'
   | 'APPOINTMENT'
+  | 'LAB'
+  | 'IMPLANT'
+  | 'INVENTORY'
+  | 'PERSONAL_FINANCE'
   | 'CUSTOM';
 
 export interface LiveReminderItem {
@@ -133,7 +139,7 @@ export interface LiveReminderItem {
   title: string;
   subtitle: string;
   dueDate: string;
-  daysDiff: number; // <0 overdue, 0 today, >0 days remaining
+  daysDiff: number;
   amount?: number;
   patientId?: string;
   patientName?: string;
@@ -143,6 +149,12 @@ export interface LiveReminderItem {
   badgeText: string;
 }
 
+function safeValidDate(iso?: string): Date | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 export function buildLiveReminders(params: {
   cheques: ChequeRecord[];
   installmentPlans: InstallmentPlan[];
@@ -150,8 +162,23 @@ export function buildLiveReminders(params: {
   customReminders: CustomReminder[];
   patients: Patient[];
   settings: ReminderSettings;
+  labOrders?: LabOrder[];
+  implantCases?: ImplantLifecycle[];
+  inventoryItems?: InventoryItem[];
+  personalFinance?: PersonalFinanceItem[];
 }): LiveReminderItem[] {
-  const { cheques, installmentPlans, appointments, customReminders, patients, settings } = params;
+  const {
+    cheques,
+    installmentPlans,
+    appointments,
+    customReminders,
+    patients,
+    settings,
+    labOrders = [],
+    implantCases = [],
+    inventoryItems = [],
+    personalFinance = [],
+  } = params;
   const today = startOfDay(new Date());
   const results: LiveReminderItem[] = [];
 
@@ -165,8 +192,10 @@ export function buildLiveReminders(params: {
 
   // 1. Cheques (Clearing & Guarantee)
   cheques.forEach((cheque) => {
+    const dueRaw = safeValidDate(cheque.dueDate);
+    if (!dueRaw) return;
     const pInfo = getPatientInfo(cheque.patientId);
-    const due = startOfDay(new Date(cheque.dueDate));
+    const due = startOfDay(dueRaw);
     const daysDiff = differenceInCalendarDays(due, today);
     const leadDays =
       cheque.reminderDaysBefore ??
@@ -290,7 +319,9 @@ export function buildLiveReminders(params: {
 
     plan.items.forEach((item) => {
       if (item.status === 'PAID') return;
-      const due = startOfDay(new Date(item.dueDate));
+      const dueRaw = safeValidDate(item.dueDate);
+      if (!dueRaw) return;
+      const due = startOfDay(dueRaw);
       const daysDiff = differenceInCalendarDays(due, today);
       const leadDays = item.reminderDaysBefore ?? plan.reminderDaysBefore ?? settings.installmentDaysBefore;
 
@@ -352,7 +383,8 @@ export function buildLiveReminders(params: {
   // 3. Today's Appointments
   appointments.forEach((appt) => {
     if (appt.status === 'CANCELLED' || appt.status === 'COMPLETED' || appt.status === 'NO_SHOW') return;
-    const apptDate = new Date(appt.date);
+    const apptDate = safeValidDate(appt.date);
+    if (!apptDate) return;
     if (isSameDay(apptDate, today)) {
       const pInfo = appt.patientId
         ? getPatientInfo(appt.patientId)
@@ -379,10 +411,140 @@ export function buildLiveReminders(params: {
     }
   });
 
-  // 4. Custom Reminders
+  // 4. Lab Orders (Delayed or Expected Soon)
+  labOrders.forEach((order) => {
+    if (order.status === 'DELIVERED' || order.status === 'RECEIVED') return;
+    const expRaw = safeValidDate(order.expectedDate);
+    if (!expRaw) return;
+    const daysDiff = differenceInCalendarDays(startOfDay(expRaw), today);
+    const pInfo = getPatientInfo(order.patientId);
+    if (order.status === 'DELAYED' || daysDiff < 0) {
+      results.push({
+        id: `rem-lab-delay-${order.id}`,
+        kind: 'LAB',
+        severity: 'URGENT',
+        title: `تأخیر لابراتوار • ${pInfo.name}`,
+        subtitle: `${order.labName}${order.toothNumber ? ` (دندان ${order.toothNumber})` : ''}`,
+        dueDate: order.expectedDate,
+        daysDiff,
+        amount: order.cost,
+        patientId: order.patientId,
+        patientName: pInfo.name,
+        patientMobile: order.labPhone || pInfo.mobile,
+        refId: order.id,
+        badgeText: daysDiff < 0 ? `${toPersianDigits(Math.abs(daysDiff))} روز تأخیر` : 'تأخیر ثبت‌شده',
+      });
+    } else if (daysDiff <= 2) {
+      results.push({
+        id: `rem-lab-soon-${order.id}`,
+        kind: 'LAB',
+        severity: 'WARNING',
+        title: `تحویل نزدیک لابراتوار • ${pInfo.name}`,
+        subtitle: order.labName,
+        dueDate: order.expectedDate,
+        daysDiff,
+        amount: order.cost,
+        patientId: order.patientId,
+        patientName: pInfo.name,
+        patientMobile: order.labPhone || pInfo.mobile,
+        refId: order.id,
+        badgeText: daysDiff === 0 ? 'تحویل امروز' : `${toPersianDigits(daysDiff)} روز مانده`,
+      });
+    }
+  });
+
+  // 5. Implant Stage Follow-ups
+  implantCases.forEach((imp) => {
+    if (imp.stage === 'COMPLETED' || !imp.nextStageDate) return;
+    const nextRaw = safeValidDate(imp.nextStageDate);
+    if (!nextRaw) return;
+    const daysDiff = differenceInCalendarDays(startOfDay(nextRaw), today);
+    if (daysDiff <= 7) {
+      const pInfo = getPatientInfo(imp.patientId);
+      results.push({
+        id: `rem-imp-${imp.id}`,
+        kind: 'IMPLANT',
+        severity: daysDiff <= 0 ? 'URGENT' : 'WARNING',
+        title: `مرحله بعدی ایمپلنت (${imp.toothNumber}) • ${pInfo.name}`,
+        subtitle: `${imp.brand}${imp.model ? ` ${imp.model}` : ''}`,
+        dueDate: imp.nextStageDate,
+        daysDiff,
+        patientId: imp.patientId,
+        patientName: pInfo.name,
+        patientMobile: pInfo.mobile,
+        refId: imp.id,
+        badgeText:
+          daysDiff < 0
+            ? `${toPersianDigits(Math.abs(daysDiff))} روز گذشته`
+            : daysDiff === 0
+              ? 'موعد امروز'
+              : `${toPersianDigits(daysDiff)} روز مانده`,
+      });
+    }
+  });
+
+  // 6. Inventory Low Stock / Near Expiry
+  inventoryItems.forEach((item) => {
+    if (item.stock <= item.minStock) {
+      results.push({
+        id: `rem-inv-stock-${item.id}`,
+        kind: 'INVENTORY',
+        severity: item.stock === 0 ? 'URGENT' : 'WARNING',
+        title: `کمبود موجودی انبار • ${item.name}`,
+        subtitle: `موجودی فعلی: ${toPersianDigits(item.stock)} ${item.unit} (حداقل مجاز: ${toPersianDigits(item.minStock)})`,
+        dueDate: item.lastUpdated || new Date().toISOString(),
+        daysDiff: 0,
+        refId: item.id,
+        badgeText: item.stock === 0 ? 'اتمام موجودی' : 'کسری انبار',
+      });
+    }
+    const expRaw = safeValidDate(item.expiryDate);
+    if (expRaw) {
+      const daysDiff = differenceInCalendarDays(startOfDay(expRaw), today);
+      if (daysDiff <= 30) {
+        results.push({
+          id: `rem-inv-exp-${item.id}`,
+          kind: 'INVENTORY',
+          severity: daysDiff <= 0 ? 'URGENT' : 'WARNING',
+          title: `انقضای نزدیک کالا • ${item.name}`,
+          subtitle: `دسته: ${item.category}`,
+          dueDate: item.expiryDate!,
+          daysDiff,
+          refId: item.id,
+          badgeText: daysDiff <= 0 ? 'منقضی شده' : `${toPersianDigits(daysDiff)} روز تا انقضا`,
+        });
+      }
+    }
+  });
+
+  // 7. Personal Finance Obligations
+  personalFinance.forEach((pf) => {
+    if (pf.status === 'PAID' || pf.remainingAmount <= 0) return;
+    const dueRaw = safeValidDate(pf.dueDate);
+    if (!dueRaw) return;
+    const daysDiff = differenceInCalendarDays(startOfDay(dueRaw), today);
+    if (daysDiff <= 5) {
+      results.push({
+        id: `rem-pf-${pf.id}`,
+        kind: 'PERSONAL_FINANCE',
+        severity: daysDiff <= 0 ? 'URGENT' : 'WARNING',
+        title: `موعد مالی شخصی • ${pf.title}`,
+        subtitle: `${pf.counterparty}`,
+        dueDate: pf.dueDate,
+        daysDiff,
+        amount: pf.monthlyInstallment || pf.remainingAmount,
+        refId: pf.id,
+        badgeText: daysDiff <= 0 ? 'سررسید رسیده' : `${toPersianDigits(daysDiff)} روز مانده`,
+      });
+    }
+  });
+
+  // 8. Custom Reminders
   customReminders.forEach((rem) => {
     if (rem.isDone) return;
-    const due = startOfDay(new Date(rem.dueDate));
+    const dueRaw = safeValidDate(rem.dueDate);
+    if (!dueRaw) return;
+    const due = startOfDay(dueRaw);
     const daysDiff = differenceInCalendarDays(due, today);
     if (daysDiff <= rem.daysBefore) {
       const pInfo = rem.patientId ? getPatientInfo(rem.patientId) : { name: undefined, mobile: undefined };
@@ -408,7 +570,6 @@ export function buildLiveReminders(params: {
     }
   });
 
-  // Sort: URGENT first, then WARNING, then SUCCESS, then INFO; within same severity by daysDiff ascending
   const rank: Record<LiveReminderItem['severity'], number> = {
     URGENT: 0,
     WARNING: 1,
@@ -422,9 +583,49 @@ export function buildLiveReminders(params: {
   });
 }
 
+export function detectAppointmentConflict(
+  candidate: {
+    date: string;
+    durationMinutes: number;
+    unitId: string;
+    doctorId: string;
+    patientId?: string;
+    excludeId?: string;
+  },
+  existingAppointments: Appointment[]
+): string | null {
+  const start = safeValidDate(candidate.date);
+  if (!start) return 'تاریخ نوبت نامعتبر است';
+  const end = new Date(start.getTime() + Math.max(10, candidate.durationMinutes || 30) * 60000);
+
+  for (const appt of existingAppointments) {
+    if (appt.id === candidate.excludeId) continue;
+    if (appt.status === 'CANCELLED' || appt.status === 'NO_SHOW') continue;
+    const apptStart = safeValidDate(appt.date);
+    if (!apptStart) continue;
+    const apptEnd = new Date(apptStart.getTime() + (appt.durationMinutes || 30) * 60000);
+
+    const overlaps = start < apptEnd && apptStart < end;
+    if (overlaps) {
+      if (candidate.unitId && candidate.unitId !== 'NONE' && appt.unitId === candidate.unitId) {
+        return 'تداخل زمانی روی همین یونیت درمانی';
+      }
+      if (candidate.doctorId && appt.doctorId === candidate.doctorId) {
+        return 'تداخل زمانی با برنامه همین پزشک';
+      }
+      if (candidate.patientId && appt.patientId === candidate.patientId) {
+        return 'بیمار در همین بازه نوبت دیگری دارد';
+      }
+    }
+  }
+  return null;
+}
+
 export function formatJalaliShort(isoDate: string): string {
   try {
-    return toPersianDigits(format(new Date(isoDate), 'yyyy/MM/dd'));
+    const d = new Date(isoDate);
+    if (Number.isNaN(d.getTime())) return '—';
+    return toPersianDigits(format(d, 'yyyy/MM/dd'));
   } catch {
     return '—';
   }

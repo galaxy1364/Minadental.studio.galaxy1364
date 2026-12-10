@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useAppStore } from '../store';
 import { Search, Plus, UserPlus, Phone, FileText, ChevronLeft, Users, Megaphone, BarChart3, X } from 'lucide-react';
 import { format } from 'date-fns-jalali';
@@ -17,6 +17,8 @@ export default function Patients() {
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
   const [searchParams] = useSearchParams();
   const [activeFilter, setActiveFilter] = useState<'all' | 'recent' | 'with-appt'>('all');
+  const PAGE_SIZE = 48;
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   useEffect(() => {
     const id = searchParams.get('id');
@@ -26,25 +28,52 @@ export default function Patients() {
     }
   }, [searchParams, patients]);
 
-  const filteredPatients = patients.filter(p => {
-    const matchesSearch = search ? (
-      p.firstName.includes(search) || 
-      p.lastName.includes(search) || 
-      p.mobile.includes(search) || 
-      p.fileNumber.includes(search)
-    ) : true;
-    
-    let matchesFilter = true;
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [search, activeFilter]);
+
+  const patientIdsWithAppointments = useMemo(() => {
+    const set = new Set<string>();
+    appointments.forEach((a) => {
+      if (a.patientId) set.add(a.patientId);
+    });
+    return set;
+  }, [appointments]);
+
+  const filteredPatients = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const thirtyDaysAgoMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
+
+    const list = patients.filter((p) => {
+      const matchesSearch = q
+        ? `${p.firstName} ${p.lastName}`.toLowerCase().includes(q) ||
+          p.mobile.includes(q) ||
+          p.fileNumber.toLowerCase().includes(q)
+        : true;
+
+      let matchesFilter = true;
+      if (activeFilter === 'recent') {
+        const createdMs = p.createdAt ? new Date(p.createdAt).getTime() : 0;
+        matchesFilter = Number.isFinite(createdMs) && createdMs >= thirtyDaysAgoMs;
+      } else if (activeFilter === 'with-appt') {
+        matchesFilter = patientIdsWithAppointments.has(p.id);
+      }
+
+      return matchesSearch && matchesFilter;
+    });
+
     if (activeFilter === 'recent') {
-      // Simulate recent by checking if they have a recent creation date (mocked logic as we don't have createdAt)
-      // We'll just show a subset for demo
-      matchesFilter = true; 
-    } else if (activeFilter === 'with-appt') {
-      matchesFilter = appointments.some(a => a.patientId === p.id);
+      return [...list].sort(
+        (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      );
     }
-    
-    return matchesSearch && matchesFilter;
-  });
+    return list;
+  }, [patients, search, activeFilter, patientIdsWithAppointments]);
+
+  const visiblePatients = useMemo(
+    () => filteredPatients.slice(0, visibleCount),
+    [filteredPatients, visibleCount]
+  );
 
   return (
     <div className="pt-2 px-2 sm:px-4 max-w-7xl mx-auto h-full flex flex-col gap-1.5">
@@ -62,6 +91,7 @@ export default function Patients() {
                   triggerHaptic('light');
                   setIsSearchExpanded(true);
                 }}
+                title="جستجوی بیمار"
                 className="p-1.5 text-gray-500 hover:text-gray-900 dark:hover:text-white rounded-full transition-colors shrink-0"
               >
                 <Search className="w-4 h-4" />
@@ -169,38 +199,54 @@ export default function Patients() {
             </button>
           </div>
         ) : (
-          <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3 mt-1.5">
-            {filteredPatients.map(patient => (
-              <div 
-                key={patient.id}
-                onClick={() => {
-                  triggerHaptic('medium');
-                  setSelectedPatient(patient);
-                }}
-                className="bg-white dark:bg-gray-800 p-2 rounded-lg shadow-sm ring-1 ring-gray-900/5 dark:ring-gray-100/10 hover:shadow hover:border-teal-200 transition-all cursor-pointer group flex items-center justify-between border border-transparent"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-8 h-8 bg-gradient-to-br from-teal-500 to-teal-700 text-white rounded-md flex items-center justify-center font-bold text-[12px] shadow-inner shrink-0">
-                    {patient.firstName[0]}
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="font-bold text-[12px] text-gray-900 dark:text-white group-hover:text-teal-600 transition-colors truncate">
-                      {patient.firstName} {patient.lastName}
-                    </h3>
-                    <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-gray-500">
-                       <span className="flex items-center gap-1 font-mono bg-gray-100 dark:bg-gray-700 px-1 py-0.5 rounded text-gray-600 dark:text-gray-300">
-                         {toPersianDigits(patient.fileNumber)}
-                       </span>
-                       <span className="flex items-center truncate" dir="ltr">{toPersianDigits(patient.mobile)}</span>
+          <>
+            <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3 mt-1.5">
+              {visiblePatients.map(patient => (
+                <div 
+                  key={patient.id}
+                  data-testid="patient-card"
+                  onClick={() => {
+                    triggerHaptic('medium');
+                    setSelectedPatient(patient);
+                  }}
+                  className="bg-white dark:bg-gray-800 p-2 rounded-lg shadow-sm ring-1 ring-gray-900/5 dark:ring-gray-100/10 hover:shadow hover:border-teal-200 transition-all cursor-pointer group flex items-center justify-between border border-transparent"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-8 h-8 bg-gradient-to-br from-teal-500 to-teal-700 text-white rounded-md flex items-center justify-center font-bold text-[12px] shadow-inner shrink-0">
+                      {patient.firstName[0]}
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="font-bold text-[12px] text-gray-900 dark:text-white group-hover:text-teal-600 transition-colors truncate">
+                        {patient.firstName} {patient.lastName}
+                      </h3>
+                      <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-gray-500">
+                         <span className="flex items-center gap-1 font-mono bg-gray-100 dark:bg-gray-700 px-1 py-0.5 rounded text-gray-600 dark:text-gray-300">
+                           {toPersianDigits(patient.fileNumber)}
+                         </span>
+                         <span className="flex items-center truncate" dir="ltr">{toPersianDigits(patient.mobile)}</span>
+                      </div>
                     </div>
                   </div>
+                  <div className="shrink-0 flex items-center justify-center w-6 h-6 rounded-md bg-gray-50 dark:bg-gray-700 text-gray-400 group-hover:bg-teal-50 group-hover:text-teal-600 transition-colors ml-1">
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </div>
                 </div>
-                <div className="shrink-0 flex items-center justify-center w-6 h-6 rounded-md bg-gray-50 dark:bg-gray-700 text-gray-400 group-hover:bg-teal-50 group-hover:text-teal-600 transition-colors ml-1">
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </div>
+              ))}
+            </div>
+            {filteredPatients.length > visibleCount && (
+              <div className="pt-2 pb-4 flex justify-center">
+                <button
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setVisibleCount((prev) => prev + PAGE_SIZE);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-xs font-bold text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-gray-700 transition-colors shadow-sm"
+                >
+                  نمایش بیماران بیشتر ({toPersianDigits(filteredPatients.length - visibleCount)} پرونده باقی‌مانده)
+                </button>
               </div>
-            ))}
-          </div>
+            )}
+          </>
         )}
       </div>
       

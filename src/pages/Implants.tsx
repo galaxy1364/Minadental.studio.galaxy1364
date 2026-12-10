@@ -1,313 +1,447 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useAppStore } from '../store';
-import { toPersianDigits, triggerHaptic, cn } from '../utils';
-import { Search, Plus, Stethoscope, ChevronRight, CheckCircle2, Circle, Clock, Activity, Settings2, Package, ShieldCheck, TriangleAlert, BarChart3, X } from 'lucide-react';
-import { format, differenceInDays } from 'date-fns-jalali';
+import {
+  Wrench,
+  Plus,
+  Search,
+  AlertTriangle,
+  Calendar,
+  CheckCircle2,
+  X,
+  Stethoscope,
+  Clock,
+} from 'lucide-react';
+import { cn, toPersianDigits, triggerHaptic } from '../utils';
+import { formatJalaliShort } from '../utils/financeEngine';
+import { ImplantLifecycle } from '../types';
 
-const STAGES = [
+const STAGES: { id: ImplantLifecycle['stage']; label: string }[] = [
   { id: 'SURGERY', label: 'جراحی فیکسچر' },
-  { id: 'HEALING', label: 'استئواینتگریشن' },
+  { id: 'HEALING', label: 'هیلینگ' },
   { id: 'IMPRESSION', label: 'قالب‌گیری' },
-  { id: 'ABUTMENT', label: 'بستن اباتمنت' },
-  { id: 'CROWN', label: 'تحویل روکش' },
-  { id: 'COMPLETED', label: 'پایان درمان' }
+  { id: 'ABUTMENT', label: 'اباتمنت' },
+  { id: 'CROWN', label: 'روکش نهایی' },
+  { id: 'COMPLETED', label: 'تحویل و تکمیل' },
 ];
 
 export default function Implants() {
-  const { implantCases, patients, updateImplantStage } = useAppStore();
-  const [search, setSearch] = useState('');
-  const [isSearchExpanded, setIsSearchExpanded] = useState(false);
-  const [isKpiModalOpen, setIsKpiModalOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<'ACTIVE' | 'COMPLETED'>('ACTIVE');
-  const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
+  const { implantCases, patients, doctors, addImplantCase, updateImplantStage, updateImplantCase } =
+    useAppStore();
 
-  const filteredCases = implantCases.filter(ic => {
-    const p = patients.find(p => p.id === ic.patientId);
-    const searchMatch = p ? (p.firstName.includes(search) || p.lastName.includes(search) || p.fileNumber.includes(search)) : false;
-    const tabMatch = activeTab === 'ACTIVE' ? ic.stage !== 'COMPLETED' : ic.stage === 'COMPLETED';
-    return (!search || searchMatch) && tabMatch;
+  const [stageFilter, setStageFilter] = useState<'ALL' | ImplantLifecycle['stage']>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [complicationCase, setComplicationCase] = useState<ImplantLifecycle | null>(null);
+  const [complicationText, setComplicationText] = useState('');
+
+  const [form, setForm] = useState({
+    patientId: patients[0]?.id || '',
+    doctorId: doctors[0]?.id || '',
+    toothNumber: 'UR6',
+    brand: 'Straumann',
+    model: 'BLX 4.1 x 10mm',
+    stage: 'SURGERY' as ImplantLifecycle['stage'],
+    nextDays: '60',
+    notes: '',
   });
 
-  const selectedCase = implantCases.find(c => c.id === selectedCaseId);
-  const selectedPatient = selectedCase ? patients.find(p => p.id === selectedCase.patientId) : null;
+  const filteredCases = useMemo(() => {
+    return implantCases.filter((item) => {
+      if (stageFilter !== 'ALL' && item.stage !== stageFilter) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const p = patients.find((x) => x.id === item.patientId);
+        const pName = p ? `${p.firstName} ${p.lastName}`.toLowerCase() : '';
+        return (
+          pName.includes(q) ||
+          item.brand.toLowerCase().includes(q) ||
+          item.toothNumber.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [implantCases, stageFilter, searchQuery, patients]);
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.patientId || !form.toothNumber.trim() || !form.brand.trim()) return;
+    triggerHaptic('success');
+    const nextDays = Math.max(1, parseInt(form.nextDays, 10) || 60);
+    await addImplantCase({
+      patientId: form.patientId,
+      doctorId: form.doctorId || doctors[0]?.id,
+      toothNumber: form.toothNumber.trim().toUpperCase(),
+      brand: form.brand.trim(),
+      model: form.model.trim() || undefined,
+      stage: form.stage,
+      surgeryDate: new Date().toISOString(),
+      nextStageDate: new Date(Date.now() + nextDays * 86400000).toISOString(),
+      notes: form.notes.trim() || undefined,
+    });
+    setIsAddModalOpen(false);
+    setForm((prev) => ({ ...prev, notes: '' }));
+  };
+
+  const handleSaveComplication = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!complicationCase) return;
+    triggerHaptic('medium');
+    updateImplantCase(complicationCase.id, {
+      complication: complicationText.trim() || undefined,
+    });
+    setComplicationCase(null);
+    setComplicationText('');
+  };
 
   return (
-    <div className="pt-2 px-2 sm:px-4 max-w-7xl mx-auto h-full flex flex-col gap-1.5" dir="rtl">
-      {/* Header Row */}
-      <div className="flex items-center justify-between gap-1.5 shrink-0">
-        {!isSearchExpanded ? (
-          <>
-            <div className="flex items-center gap-1">
-              <h2 className="text-sm sm:text-base font-bold text-gray-900 dark:text-white shrink-0 mr-1">ایمپلنت</h2>
-              <button 
-                onClick={() => {
-                  triggerHaptic('light');
-                  setIsSearchExpanded(true);
-                }}
-                className="p-1.5 text-gray-500 hover:text-gray-900 dark:hover:text-white rounded-full transition-colors shrink-0"
-              >
-                <Search className="w-4 h-4" />
-              </button>
+    <div className="space-y-4 pb-24 pt-2 px-3 sm:px-6 max-w-6xl mx-auto" dir="rtl">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-2xl bg-sky-100 dark:bg-sky-900/40 text-sky-600 dark:text-sky-300 flex items-center justify-center">
+              <Wrench className="w-5 h-5" />
             </div>
-            
-            <div className="flex items-center gap-1.5">
-              <button 
-                onClick={() => {
-                  triggerHaptic('light');
-                  setIsKpiModalOpen(true);
-                }}
-                className="flex items-center justify-center bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 p-1.5 sm:px-2 sm:py-1.5 rounded-lg font-medium transition-all text-xs shrink-0"
-              >
-                <BarChart3 className="w-4 h-4 sm:mr-1" />
-                <span className="hidden sm:inline">آمار</span>
-              </button>
-            </div>
-          </>
-        ) : (
-          <div className="flex items-center gap-1.5 w-full">
-            <div className="relative flex-1">
-              <input
-                type="text"
-                autoFocus
-                className="block w-full pl-2 pr-8 py-1.5 bg-white dark:bg-gray-800 border-none rounded-lg text-base font-medium text-gray-900 dark:text-white placeholder-gray-400 focus:ring-1 focus:ring-teal-500 shadow-sm ring-1 ring-gray-900/5 dark:ring-gray-100/10"
-                placeholder="جستجوی بیمار..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-              <button 
-                onClick={() => {
-                  triggerHaptic('light');
-                  setIsSearchExpanded(false);
-                  setSearch('');
-                }}
-                className="absolute right-1 top-1/2 -translate-y-1/2 p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
+            چرخه درمان ایمپلنت
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            پیگیری مرحله‌به‌مرحله جراحی تا تحویل روکش، ثبت عوارض و یادآوری خودکار مراجعات
+          </p>
+        </div>
 
-      {/* Chips Row */}
-      <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-hide shrink-0">
-        {[
-          { id: 'ACTIVE', label: 'جاری' },
-          { id: 'COMPLETED', label: 'تکمیل‌شده' }
-        ].map((filter) => (
+        <div className="flex items-center gap-2">
           <button
-            key={filter.id}
+            onClick={() => setIsSearchOpen((v) => !v)}
+            className="p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+          <button
             onClick={() => {
               triggerHaptic('light');
-              setActiveTab(filter.id as any);
+              setIsAddModalOpen(true);
             }}
+            className="flex items-center gap-2 bg-sky-600 hover:bg-sky-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold shadow-lg shadow-sky-600/20"
+          >
+            <Plus className="w-4 h-4" />
+            ثبت کیس جدید ایمپلنت
+          </button>
+        </div>
+      </div>
+
+      {/* Stage Filter Chips */}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+        <button
+          onClick={() => setStageFilter('ALL')}
+          className={cn(
+            'px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap border',
+            stageFilter === 'ALL'
+              ? 'bg-sky-600 text-white border-sky-600'
+              : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+          )}
+        >
+          همه کیس‌ها ({toPersianDigits(implantCases.length)})
+        </button>
+        {STAGES.map((st) => (
+          <button
+            key={st.id}
+            onClick={() => setStageFilter(st.id)}
             className={cn(
-              "px-3 py-1 rounded-full text-[11px] font-bold whitespace-nowrap transition-colors",
-              activeTab === filter.id
-                ? "bg-teal-100 text-teal-700 dark:bg-teal-900/40 dark:text-teal-300"
-                : "bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-400"
+              'px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap border',
+              stageFilter === st.id
+                ? 'bg-sky-600 text-white border-sky-600'
+                : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
             )}
           >
-            {filter.label}
+            {st.label}
           </button>
         ))}
       </div>
 
-      <div className="flex flex-col md:flex-row gap-6 flex-1 min-h-0 overflow-hidden pb-16">
-        
-        {/* Cases List */}
-        <div className={cn(
-          "flex-1 overflow-y-auto space-y-2",
-          selectedCaseId ? "hidden md:block" : "block"
-        )}>
-          {filteredCases.map(ic => {
-            const p = patients.find(p => p.id === ic.patientId);
-            const isSelected = selectedCaseId === ic.id;
-            
-            return (
-              <button
-                key={ic.id}
-                onClick={() => {
-                  triggerHaptic('light');
-                  setSelectedCaseId(ic.id);
-                }}
-                className={cn(
-                  "w-full text-right p-3 rounded-xl transition-all flex items-center justify-between border-r-4",
-                  isSelected 
-                    ? "bg-teal-50 dark:bg-teal-900/20 shadow-sm ring-1 ring-teal-200 border-teal-500"
-                    : "bg-white dark:bg-slate-800 shadow-sm ring-1 ring-slate-900/5 hover:ring-slate-900/10 border-transparent"
-                )}
-              >
-                <div>
-                  <h3 className="font-bold text-[13px] text-slate-900 dark:text-white">
-                    {p?.firstName} {p?.lastName}
-                  </h3>
-                  <div className="flex items-center gap-2 mt-1 text-[11px] text-slate-500">
-                    <span className="font-mono bg-slate-100 dark:bg-slate-700 px-1.5 py-0.5 rounded-md">دندان {toPersianDigits(ic.toothNumber)}</span>
-                    <span>{ic.brand} {ic.model}</span>
-                  </div>
-                </div>
-                <div className="flex flex-col items-end gap-1">
-                  <span className="text-[10px] font-bold text-teal-600 bg-teal-50 dark:bg-teal-900/50 px-2 py-0.5 rounded-md">
-                    {STAGES.find(s => s.id === ic.stage)?.label}
-                  </span>
-                  {ic.nextStageDate && (
-                    <span className="text-[9px] text-slate-400 font-mono">
-                      مرحله بعد: {toPersianDigits(format(new Date(ic.nextStageDate), 'yyyy/MM/dd'))}
-                    </span>
-                  )}
-                </div>
-              </button>
-            );
-          })}
-          
-          {filteredCases.length === 0 && (
-            <div className="text-center py-12 bg-white/50 dark:bg-slate-800/50 rounded-2xl border border-dashed border-slate-200 dark:border-slate-700">
-              <Stethoscope className="w-8 h-8 text-slate-300 mx-auto mb-3" />
-              <p className="text-slate-500 font-bold">کیسی یافت نشد</p>
-            </div>
-          )}
+      {isSearchOpen && (
+        <div className="relative">
+          <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="جستجوی بیمار، برند ایمپلنت یا شماره دندان..."
+            className="w-full pr-10 pl-4 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm outline-none focus:ring-2 focus:ring-sky-500"
+          />
         </div>
+      )}
 
-        {/* Case Details (Timeline) */}
-        {selectedCase && selectedPatient && (
-          <div className="flex-[1.5] bg-white dark:bg-slate-800 p-4 sm:p-6 rounded-3xl shadow-sm ring-1 ring-slate-900/5 h-full overflow-y-auto animate-in fade-in slide-in-from-left-4">
-            <div className="flex items-start justify-between mb-8">
-              <div>
-                <h3 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
-                  مدیریت کیس: {selectedPatient.firstName} {selectedPatient.lastName}
-                </h3>
-                <p className="text-sm text-slate-500 mt-1">
-                  دندان <span className="font-mono">{toPersianDigits(selectedCase.toothNumber)}</span> | {selectedCase.brand}
-                </p>
-              </div>
-              <button 
-                onClick={() => setSelectedCaseId(null)}
-                className="p-2 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-full text-slate-500 dark:text-slate-300 transition-colors md:hidden"
+      {/* Implant Cards */}
+      <div className="space-y-4">
+        {filteredCases.length === 0 ? (
+          <div className="bg-white dark:bg-slate-800 rounded-3xl p-10 text-center border border-dashed border-slate-200 dark:border-slate-700">
+            <Wrench className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+            <p className="text-sm font-bold text-slate-600 dark:text-slate-300">کیس ایمپلنتی در این مرحله وجود ندارد</p>
+          </div>
+        ) : (
+          filteredCases.map((imp) => {
+            const patient = patients.find((p) => p.id === imp.patientId);
+            const doctor = doctors.find((d) => d.id === imp.doctorId);
+            const currentStageIdx = STAGES.findIndex((s) => s.id === imp.stage);
+
+            return (
+              <div
+                key={imp.id}
+                className="bg-white dark:bg-slate-800 rounded-3xl p-5 border border-slate-100 dark:border-slate-700 shadow-sm space-y-4"
               >
-                <ChevronRight className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Timeline UI */}
-            <div className="relative border-r-2 border-slate-100 dark:border-slate-700 pr-6 space-y-8">
-              {STAGES.map((stage, idx) => {
-                const stageIndex = STAGES.findIndex(s => s.id === selectedCase.stage);
-                const isCompleted = idx < stageIndex;
-                const isCurrent = idx === stageIndex;
-                const isUpcoming = idx > stageIndex;
-
-                return (
-                  <div key={stage.id} className="relative">
-                    {/* Timeline Node */}
-                    <div className={cn(
-                      "absolute -right-[33px] w-4 h-4 rounded-full border-4 ring-4 ring-white dark:ring-slate-800 transition-colors",
-                      isCompleted ? "bg-teal-500 border-teal-500" :
-                      isCurrent ? "bg-white dark:bg-slate-800 border-amber-500" :
-                      "bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-600"
-                    )} />
-                    
-                    <div className={cn(
-                      "p-4 rounded-2xl transition-all",
-                      isCurrent ? "bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/50 shadow-sm" :
-                      isUpcoming ? "opacity-50" : ""
-                    )}>
-                      <h4 className={cn(
-                        "font-bold text-sm",
-                        isCompleted ? "text-teal-700 dark:text-teal-400" :
-                        isCurrent ? "text-amber-700 dark:text-amber-400" :
-                        "text-slate-600 dark:text-slate-400"
-                      )}>
-                        {toPersianDigits(idx + 1)}. {stage.label}
-                      </h4>
-                      
-                      {isCurrent && (
-                        <div className="mt-4 flex gap-3">
-                          <button
-                            onClick={() => {
-                              triggerHaptic('success');
-                              if (idx + 1 < STAGES.length) {
-                                updateImplantStage(selectedCase.id, STAGES[idx + 1].id as any);
-                              } else {
-                                updateImplantStage(selectedCase.id, 'COMPLETED');
-                              }
-                            }}
-                            className="bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 rounded-xl text-xs font-bold transition-colors shadow-sm flex items-center gap-1"
-                          >
-                            <CheckCircle2 className="w-4 h-4" />
-                            تکمیل و رفتن به مرحله بعد
-                          </button>
-                        </div>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-black text-base text-slate-900 dark:text-white">
+                        {patient ? `${patient.firstName} ${patient.lastName}` : 'بیمار نامشخص'}
+                      </h3>
+                      <span
+                        className="px-2.5 py-0.5 rounded-lg bg-sky-50 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 text-xs font-mono font-bold"
+                        dir="ltr"
+                      >
+                        {imp.toothNumber}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold">
+                        {imp.brand} {imp.model ? `• ${imp.model}` : ''}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 mt-1.5">
+                      {doctor && (
+                        <span className="flex items-center gap-1">
+                          <Stethoscope className="w-3.5 h-3.5" /> {doctor.name}
+                        </span>
+                      )}
+                      {imp.surgeryDate && (
+                        <span className="flex items-center gap-1">
+                          <Calendar className="w-3.5 h-3.5" /> جراحی: {formatJalaliShort(imp.surgeryDate)}
+                        </span>
+                      )}
+                      {imp.nextStageDate && imp.stage !== 'COMPLETED' && (
+                        <span className="flex items-center gap-1 font-bold text-amber-600 dark:text-amber-400">
+                          <Clock className="w-3.5 h-3.5" /> موعد مرحله بعد: {formatJalaliShort(imp.nextStageDate)}
+                        </span>
                       )}
                     </div>
                   </div>
-                );
-              })}
-            </div>
 
-            {/* Complication / Incident Report */}
-            <div className="mt-8 pt-6 border-t border-slate-100 dark:border-slate-700">
-              <button className="w-full flex items-center justify-between p-4 bg-red-50 dark:bg-red-900/10 text-red-600 dark:text-red-400 rounded-2xl font-bold text-sm hover:bg-red-100 transition-colors border border-red-100 dark:border-red-900/30">
-                <div className="flex items-center gap-2">
-                  <TriangleAlert className="w-5 h-5" />
-                  ثبت عارضه / شکست ایمپلنت (Complication)
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => {
+                        setComplicationCase(imp);
+                        setComplicationText(imp.complication || '');
+                      }}
+                      className={cn(
+                        'px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors',
+                        imp.complication
+                          ? 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
+                          : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-red-50 hover:text-red-600'
+                      )}
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      {imp.complication ? 'ویرایش عارضه' : 'ثبت عارضه / رویداد'}
+                    </button>
+                  </div>
                 </div>
-                <ChevronRight className="w-5 h-5 rotate-180" />
-              </button>
-            </div>
-          </div>
+
+                {imp.complication && (
+                  <div className="p-3 rounded-2xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/50 text-xs text-red-700 dark:text-red-300 font-bold flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="block text-[11px] opacity-80">عارضه / نکته بالینی ثبت‌شده:</span>
+                      <span>{imp.complication}</span>
+                    </div>
+                  </div>
+                )}
+
+                {/* 6-Stage Interactive Stepper */}
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                  {STAGES.map((st, idx) => {
+                    const isDone = idx <= currentStageIdx;
+                    const isCurrent = idx === currentStageIdx;
+                    return (
+                      <button
+                        key={st.id}
+                        onClick={() => {
+                          triggerHaptic('light');
+                          const nextDate =
+                            st.id === 'COMPLETED'
+                              ? undefined
+                              : new Date(Date.now() + 21 * 86400000).toISOString();
+                          updateImplantStage(imp.id, st.id, nextDate);
+                        }}
+                        className={cn(
+                          'p-2.5 rounded-2xl text-center transition-all border text-[11px] font-bold flex flex-col items-center gap-1',
+                          isCurrent
+                            ? 'bg-sky-600 text-white border-sky-600 shadow-md shadow-sky-600/20'
+                            : isDone
+                              ? 'bg-sky-50 dark:bg-sky-900/30 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800'
+                              : 'bg-slate-50 dark:bg-slate-900/50 text-slate-400 border-slate-200 dark:border-slate-700 hover:border-sky-300'
+                        )}
+                      >
+                        <CheckCircle2 className={cn('w-4 h-4', isDone ? 'opacity-100' : 'opacity-30')} />
+                        <span>{st.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })
         )}
       </div>
 
-      {/* KPI Modal */}
-      {isKpiModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-gray-900/40 backdrop-blur-sm p-4 animate-in fade-in">
-          <div className="bg-white dark:bg-slate-900 w-full max-w-sm rounded-[2rem] shadow-2xl p-6 relative animate-in slide-in-from-bottom-8">
-            <button 
-              onClick={() => setIsKpiModalOpen(false)}
-              className="absolute top-4 left-4 p-2 bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white rounded-full transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-6">آمار ایمپلنت</h3>
-            
-            <div className="grid grid-cols-2 gap-3 mb-6">
-              <div className="bg-teal-50/50 dark:bg-teal-900/10 p-4 rounded-2xl border border-teal-100 dark:border-teal-800">
-                <p className="text-xs font-bold text-teal-600 mb-1 flex items-center gap-1"><Activity className="w-3.5 h-3.5" /> جاری</p>
-                <p className="text-2xl font-black text-teal-700" dir="ltr">
-                  {toPersianDigits(implantCases.filter(c => c.stage !== 'COMPLETED').length)}
-                </p>
-              </div>
-              <div className="bg-amber-50/50 dark:bg-amber-900/10 p-4 rounded-2xl border border-amber-200">
-                <p className="text-xs font-bold text-amber-600 mb-1 flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> هیلینگ</p>
-                <p className="text-2xl font-black text-amber-700" dir="ltr">
-                  {toPersianDigits(implantCases.filter(c => c.stage === 'HEALING').length)}
-                </p>
-              </div>
-              <div className="bg-indigo-50/50 dark:bg-indigo-900/10 p-4 rounded-2xl border border-indigo-100 dark:border-indigo-800">
-                <p className="text-xs font-bold text-indigo-600 mb-1 flex items-center gap-1"><Package className="w-3.5 h-3.5" /> قالب‌گیری</p>
-                <p className="text-2xl font-black text-indigo-700" dir="ltr">
-                  {toPersianDigits(implantCases.filter(c => ['IMPRESSION', 'ABUTMENT'].includes(c.stage)).length)}
-                </p>
-              </div>
-              <div className="bg-emerald-50/50 dark:bg-emerald-900/10 p-4 rounded-2xl border border-emerald-100 dark:border-emerald-800">
-                <p className="text-xs font-bold text-emerald-600 mb-1 flex items-center gap-1"><ShieldCheck className="w-3.5 h-3.5" /> تکمیل‌شده</p>
-                <p className="text-2xl font-black text-emerald-700" dir="ltr">
-                  {toPersianDigits(implantCases.filter(c => c.stage === 'COMPLETED').length)}
-                </p>
-              </div>
+      {/* Add Case Modal */}
+      {isAddModalOpen && (
+        <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-3xl shadow-2xl overflow-hidden border border-slate-100 dark:border-slate-800">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="font-black text-base text-slate-900 dark:text-white">ثبت پرونده جدید ایمپلنت</h3>
+              <button onClick={() => setIsAddModalOpen(false)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800">
+                <X className="w-4 h-4" />
+              </button>
             </div>
-
-            <button 
-              onClick={() => setIsKpiModalOpen(false)}
-              className="w-full py-3 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white rounded-xl font-bold transition-all"
-            >
-              بستن
-            </button>
+            <form onSubmit={handleCreate} className="p-5 space-y-3.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">بیمار</label>
+                <select
+                  required
+                  value={form.patientId}
+                  onChange={(e) => setForm((p) => ({ ...p, patientId: e.target.value }))}
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold"
+                >
+                  {patients.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.firstName} {p.lastName} ({toPersianDigits(p.fileNumber)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">جراح</label>
+                  <select
+                    value={form.doctorId}
+                    onChange={(e) => setForm((p) => ({ ...p, doctorId: e.target.value }))}
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                  >
+                    {doctors.map((d) => (
+                      <option key={d.id} value={d.id}>{d.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">دندان (پالمر)</label>
+                  <input
+                    required
+                    type="text"
+                    value={form.toothNumber}
+                    onChange={(e) => setForm((p) => ({ ...p, toothNumber: e.target.value }))}
+                    dir="ltr"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono font-bold"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">برند فیکسچر</label>
+                  <input
+                    required
+                    type="text"
+                    value={form.brand}
+                    onChange={(e) => setForm((p) => ({ ...p, brand: e.target.value }))}
+                    placeholder="Straumann / Osstem / Dio"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">سایز / مدل</label>
+                  <input
+                    type="text"
+                    value={form.model}
+                    onChange={(e) => setForm((p) => ({ ...p, model: e.target.value }))}
+                    placeholder="BLX 4.1 x 10mm"
+                    dir="ltr"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">مرحله فعلی</label>
+                  <select
+                    value={form.stage}
+                    onChange={(e) => setForm((p) => ({ ...p, stage: e.target.value as any }))}
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                  >
+                    {STAGES.map((st) => (
+                      <option key={st.id} value={st.id}>{st.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">یادآوری مرحله بعد (روز)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={240}
+                    value={form.nextDays}
+                    onChange={(e) => setForm((p) => ({ ...p, nextDays: e.target.value }))}
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-center"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="w-full py-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm shadow-lg shadow-sky-600/20"
+              >
+                ثبت کیس ایمپلنت
+              </button>
+            </form>
           </div>
         </div>
       )}
 
+      {/* Complication Modal */}
+      {complicationCase && (
+        <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden border border-slate-100 dark:border-slate-800">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="font-black text-base text-slate-900 dark:text-white">ثبت عارضه / یادداشت بالینی</h3>
+              <button onClick={() => setComplicationCase(null)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveComplication} className="p-5 space-y-3">
+              <textarea
+                rows={4}
+                value={complicationText}
+                onChange={(e) => setComplicationText(e.target.value)}
+                placeholder="مثال: تورم خفیف لثه، تجویز آنتی‌بیوتیک و معاینه مجدد ۵ روز بعد..."
+                className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm outline-none focus:ring-2 focus:ring-red-500"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateImplantCase(complicationCase.id, { complication: undefined });
+                    setComplicationCase(null);
+                  }}
+                  className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold"
+                >
+                  پاک کردن
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs"
+                >
+                  ثبت در پرونده ایمپلنت
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

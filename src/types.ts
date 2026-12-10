@@ -1,23 +1,25 @@
-export type Role = 'MANAGER' | 'DOCTOR' | 'SECRETARY' | 'ACCOUNTANT' | 'LAB' | 'INVENTORY';
+export type Role = 'MANAGER' | 'DOCTOR' | 'SECRETARY' | 'ASSISTANT' | 'ACCOUNTANT' | 'LAB' | 'INVENTORY';
 
 export interface User {
   id: string;
   name: string;
   role: Role;
+  email?: string;
+  mobile?: string;
   avatar?: string;
 }
 
-export type PatientJourneyStatus = 
-  | 'BOOKED' 
-  | 'CONFIRMED' 
-  | 'CANCELLED' 
-  | 'NO_SHOW' 
-  | 'ARRIVED' // Reception
-  | 'IN_UNIT' // In treatment chair
-  | 'CONSULTATION_ONLY' // Only visited
-  | 'TREATED' // Received treatment, ready for billing
-  | 'PENDING_PAYMENT' // At cashier
-  | 'COMPLETED'; // Settled and archived for the day
+export type PatientJourneyStatus =
+  | 'BOOKED'
+  | 'CONFIRMED'
+  | 'CANCELLED'
+  | 'NO_SHOW'
+  | 'ARRIVED'
+  | 'IN_UNIT'
+  | 'CONSULTATION_ONLY'
+  | 'TREATED'
+  | 'PENDING_PAYMENT'
+  | 'COMPLETED';
 
 export interface Patient {
   id: string;
@@ -27,7 +29,7 @@ export interface Patient {
   firstName: string;
   lastName: string;
   mobile: string;
-  birthDate?: string; // ISO
+  birthDate?: string;
   gender?: 'MALE' | 'FEMALE' | 'OTHER';
   medicalHistory?: string;
   allergies?: string;
@@ -36,6 +38,7 @@ export interface Patient {
   bloodType?: string;
   bmi?: number;
   notes?: string;
+  insuranceId?: string;
   consents?: { type: string; date: string; signatureValid: boolean }[];
   toothStates?: ToothState[];
   createdAt: string;
@@ -54,21 +57,20 @@ export interface WaitlistItem {
 
 export interface Appointment {
   id: string;
-  patientId?: string; // Optional if new patient before profile creation
-  tempPatient?: { firstName: string; lastName: string; mobile: string }; // For quick book
+  patientId?: string;
+  tempPatient?: { firstName: string; lastName: string; mobile: string };
   doctorId: string;
-  unitId: string; // 'BLUE' | 'YELLOW' | 'PURPLE'
-  date: string; // ISO string
+  unitId: string;
+  date: string;
   durationMinutes: number;
   status: PatientJourneyStatus;
-  type: string; // 'VISIT' | 'IMPLANT_CONSULT' | 'RESTORATION' | etc
+  type: string;
   notes?: string;
   createdAt: string;
 }
 
-// Tooth numbering: ISO/FDI (11-18, 21-28, 31-38, 41-48) or Palmer
 export interface ToothState {
-  toothNumber: string; // e.g., '11', 'UL1'
+  toothNumber: string;
   status: 'HEALTHY' | 'DECAYED' | 'ROOT_CANAL' | 'CROWN' | 'IMPLANT' | 'EXTRACTED' | 'MISSING';
   surfaces: {
     mesial: boolean;
@@ -82,24 +84,42 @@ export interface ToothState {
 export interface ImplantLifecycle {
   id: string;
   patientId: string;
+  doctorId?: string;
   toothNumber: string;
   brand: string;
   model?: string;
   stage: 'SURGERY' | 'HEALING' | 'IMPRESSION' | 'ABUTMENT' | 'CROWN' | 'COMPLETED';
+  surgeryDate?: string;
   nextStageDate?: string;
+  complication?: string;
+  notes?: string;
+  idempotencyKey?: string;
+  createdAt?: string;
 }
 
 export interface LabOrder {
   id: string;
   patientId: string;
   doctorId: string;
+  toothNumber?: string;
   labName: string;
+  labPhone?: string;
   type: 'FIXED' | 'REMOVABLE';
   sentDate: string;
   expectedDate: string;
   receivedDate?: string;
   cost?: number;
   status: 'SENT' | 'DELAYED' | 'RECEIVED' | 'QC' | 'REWORK' | 'DELIVERED';
+  notes?: string;
+  idempotencyKey?: string;
+}
+
+export interface LabDirectoryEntry {
+  id: string;
+  name: string;
+  type: 'FIXED' | 'REMOVABLE' | 'BOTH';
+  phone: string;
+  address?: string;
 }
 
 export interface TreatmentSession {
@@ -121,14 +141,13 @@ export interface DoctorProfile {
   specialty: string;
   isManager?: boolean;
   shareModel: DoctorShareModel;
-  sharePercent: number; // e.g. 50 for half, 45 for 45%, 100 for owner
-  deductLabCost: boolean; // Deduct lab cost before computing percentage
-  defaultFixedFee?: number; // Default fixed fee when model is FIXED_PER_PROCEDURE
+  sharePercent: number;
+  deductLabCost: boolean;
+  defaultFixedFee?: number;
   mobile?: string;
   email?: string;
 }
 
-// Clinical production record: drives doctor share independently of patient debt/collection!
 export interface TreatmentRecord {
   id: string;
   patientId: string;
@@ -136,14 +155,16 @@ export interface TreatmentRecord {
   toothNumber?: string;
   title: string;
   category: 'GENERAL' | 'RESTORATION' | 'ENDO' | 'IMPLANT' | 'PROSTHESIS' | 'SURGERY';
-  date: string; // ISO
-  fee: number; // Gross production fee (کارکرد)
-  labCost: number; // Lab cost associated with this procedure
+  date: string;
+  fee: number;
+  labCost: number;
   discount?: number;
   overrideShareModel?: DoctorShareModel;
   fixedDoctorFee?: number;
-  calculatedDoctorShare: number; // Doctor's earned share strictly from production
+  calculatedDoctorShare: number;
   notes?: string;
+  trackingCode?: string;
+  idempotencyKey?: string;
   createdAt: string;
 }
 
@@ -151,7 +172,7 @@ export interface DoctorPayout {
   id: string;
   doctorId: string;
   amount: number;
-  date: string; // ISO
+  date: string;
   method: 'TRANSFER' | 'CASH' | 'CHEQUE';
   notes?: string;
   createdAt: string;
@@ -163,21 +184,23 @@ export type ChequeStatus = 'PENDING' | 'CLEARED' | 'BOUNCED' | 'HELD' | 'RETURNE
 export interface ChequeRecord {
   id: string;
   patientId: string;
-  chequeKind: ChequeKind; // CLEARING (چک پاس شونده) | GUARANTEE (چک ضمانت)
-  sayadiNumber: string; // 16-digit Sayadi ID
+  chequeKind: ChequeKind;
+  sayadiNumber: string;
   serialNumber?: string;
   bankName: string;
   issuerName: string;
   issuerMobile?: string;
   amount: number;
-  issueDate: string; // ISO
-  dueDate: string; // ISO (Maturity date for clearing, or review/expiry date for guarantee)
+  issueDate: string;
+  dueDate: string;
   status: ChequeStatus;
   linkedInstallmentPlanId?: string;
   reminderDaysBefore: number;
   reminderEnabled: boolean;
   clearedDate?: string;
   notes?: string;
+  trackingCode?: string;
+  idempotencyKey?: string;
   createdAt: string;
 }
 
@@ -185,7 +208,7 @@ export interface InstallmentItem {
   id: string;
   index: number;
   amount: number;
-  dueDate: string; // ISO
+  dueDate: string;
   status: 'PENDING' | 'PAID' | 'OVERDUE';
   paidDate?: string;
   paidMethod?: 'CASH' | 'CARD' | 'TRANSFER' | 'CHEQUE';
@@ -201,12 +224,14 @@ export interface InstallmentPlan {
   remainingPrincipal: number;
   installmentCount: number;
   intervalDays: number;
-  startDate: string; // ISO
+  startDate: string;
   reminderDaysBefore: number;
   guaranteeChequeId?: string;
   items: InstallmentItem[];
   status: 'ACTIVE' | 'COMPLETED' | 'DEFAULTED';
   notes?: string;
+  trackingCode?: string;
+  idempotencyKey?: string;
   createdAt: string;
 }
 
@@ -222,7 +247,7 @@ export interface CustomReminder {
   id: string;
   title: string;
   description?: string;
-  dueDate: string; // ISO
+  dueDate: string;
   category: 'CHEQUE' | 'INSTALLMENT' | 'DEBT' | 'APPOINTMENT' | 'FOLLOW_UP' | 'OTHER';
   patientId?: string;
   daysBefore: number;
@@ -256,4 +281,91 @@ export interface FinanceTransaction {
   };
   date: string;
   status: 'COMPLETED' | 'PENDING' | 'OVERDUE';
+  trackingCode?: string;
+  idempotencyKey?: string;
+}
+
+export interface ServiceTariff {
+  id: string;
+  title: string;
+  category: 'GENERAL' | 'RESTORATION' | 'ENDO' | 'IMPLANT' | 'PROSTHESIS' | 'SURGERY';
+  defaultFee: number;
+  defaultLabCost: number;
+  durationMinutes: number;
+  active: boolean;
+}
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  category: string;
+  barcode?: string;
+  stock: number;
+  minStock: number;
+  unit: string;
+  unitPrice: number;
+  expiryDate?: string;
+  supplier?: string;
+  lastUpdated: string;
+}
+
+export interface StaffMember {
+  id: string;
+  name: string;
+  role: Role;
+  email: string;
+  mobile: string;
+  active: boolean;
+  canEditPrices: boolean;
+  canViewFinance: boolean;
+  canManageStaff: boolean;
+  createdAt: string;
+}
+
+export interface PersonalFinanceItem {
+  id: string;
+  kind: 'LOAN' | 'RENT' | 'DEBT' | 'RECEIVABLE';
+  title: string;
+  counterparty: string;
+  totalAmount: number;
+  remainingAmount: number;
+  monthlyInstallment?: number;
+  dueDate: string;
+  status: 'ACTIVE' | 'PAID' | 'OVERDUE';
+  notes?: string;
+  createdAt: string;
+}
+
+export interface MarketingCampaign {
+  id: string;
+  title: string;
+  audience: 'ALL' | 'DEBTORS' | 'IMPLANT_FOLLOWUP' | 'OVERDUE_INSTALLMENTS' | 'RECALL';
+  channel: 'SMS' | 'WHATSAPP';
+  messageTemplate: string;
+  targetCount: number;
+  sentAt?: string;
+  status: 'DRAFT' | 'SENT';
+  createdAt: string;
+}
+
+export interface InsuranceProvider {
+  id: string;
+  name: string;
+  coveragePercent: number;
+  annualCeiling: number;
+  contractNumber?: string;
+  contactPhone?: string;
+  notes?: string;
+  active: boolean;
+}
+
+export interface PatientImage {
+  id: string;
+  patientId: string;
+  title: string;
+  modality: 'OPG' | 'PA' | 'CBCT' | 'INTRAORAL' | 'DOCUMENT';
+  toothNumber?: string;
+  date: string;
+  dataUrl: string;
+  notes?: string;
 }

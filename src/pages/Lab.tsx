@@ -1,351 +1,566 @@
-import React, { useState } from 'react';
-import { FlaskConical, Search, Plus, Calendar, Clock, AlertTriangle, CheckCircle2, MoreVertical, X, Phone, User, FileText, BarChart3 } from 'lucide-react';
+import React, { useState, useMemo } from 'react';
 import { useAppStore } from '../store';
+import {
+  FlaskConical,
+  Clock,
+  CheckCircle2,
+  AlertTriangle,
+  Plus,
+  Search,
+  Phone,
+  X,
+  Building2,
+  Stethoscope,
+} from 'lucide-react';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
-import { format, formatDistanceToNow } from 'date-fns-jalali';
+import { formatJalaliShort, parseNumericInput } from '../utils/financeEngine';
+import { LabOrder } from '../types';
 
 export default function Lab() {
-  const { labOrders, patients, addLabOrder, updateLabOrderStatus } = useAppStore();
-  const [search, setSearch] = useState('');
-  const [isSearchExpanded, setIsSearchExpanded] = useState(false);
-  const [isKpiModalOpen, setIsKpiModalOpen] = useState(false);
-  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [activeFilter, setActiveFilter] = useState<'all' | 'sent' | 'delayed' | 'qc'>('all');
+  const {
+    labOrders,
+    labDirectory,
+    patients,
+    doctors,
+    addLabOrder,
+    updateLabOrderStatus,
+    addLabDirectoryEntry,
+  } = useAppStore();
 
-  const filteredOrders = labOrders.filter(order => {
-    const patient = patients.find(p => p.id === order.patientId);
-    
-    // Check search term
-    const matchesSearch = search ? (
-      patient?.firstName.includes(search) || 
-      patient?.lastName.includes(search) || 
-      order.labName.includes(search)
-    ) : true;
-    
-    // Check filter
-    let matchesFilter = true;
-    if (activeFilter === 'sent') matchesFilter = order.status === 'SENT';
-    else if (activeFilter === 'delayed') matchesFilter = order.status === 'DELAYED' || (order.status === 'SENT' && new Date(order.expectedDate) < new Date());
-    else if (activeFilter === 'qc') matchesFilter = order.status === 'QC';
-    
-    return matchesSearch && matchesFilter;
+  const [activeTab, setActiveTab] = useState<'ALL' | 'SENT' | 'DELAYED' | 'RECEIVED' | 'DELIVERED' | 'DIRECTORY'>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [isAddOrderOpen, setIsAddOrderOpen] = useState(false);
+  const [isAddLabOpen, setIsAddLabOpen] = useState(false);
+
+  const [orderForm, setOrderForm] = useState({
+    patientId: patients[0]?.id || '',
+    doctorId: doctors[0]?.id || '',
+    toothNumber: 'UR6',
+    labName: labDirectory[0]?.name || 'لابراتوار نجداکی (Najdaki)',
+    labPhone: labDirectory[0]?.phone || '02122334455',
+    type: 'FIXED' as 'FIXED' | 'REMOVABLE',
+    expectedDays: '7',
+    cost: '3500000',
+    notes: '',
   });
 
-  const getStatusBadge = (status: string) => {
-    switch(status) {
-      case 'SENT': return <span className="px-2.5 py-1 bg-blue-50 text-blue-700 text-xs font-bold rounded-lg border border-blue-200">ارسال شده</span>;
-      case 'DELAYED': return <span className="px-2.5 py-1 bg-red-50 text-red-700 text-xs font-bold rounded-lg border border-red-200">تأخیر در تحویل</span>;
-      case 'RECEIVED': return <span className="px-2.5 py-1 bg-green-50 text-green-700 text-xs font-bold rounded-lg border border-green-200">دریافت شده</span>;
-      case 'DELIVERED': return <span className="px-2.5 py-1 bg-gray-100 text-gray-700 text-xs font-bold rounded-lg border border-gray-200">تحویل به بیمار</span>;
-      case 'QC': return <span className="px-2.5 py-1 bg-amber-50 text-amber-700 text-xs font-bold rounded-lg border border-amber-200">کنترل کیفیت</span>;
-      case 'REWORK': return <span className="px-2.5 py-1 bg-rose-50 text-rose-700 text-xs font-bold rounded-lg border border-rose-200">نیاز به اصلاح</span>;
-      default: return null;
-    }
+  const [labForm, setLabForm] = useState({
+    name: '',
+    type: 'BOTH' as 'FIXED' | 'REMOVABLE' | 'BOTH',
+    phone: '',
+    address: '',
+  });
+
+  const stats = useMemo(() => {
+    const delayed = labOrders.filter(
+      (o) => o.status === 'DELAYED' || (o.status === 'SENT' && new Date(o.expectedDate).getTime() < Date.now())
+    ).length;
+    const sent = labOrders.filter((o) => o.status === 'SENT').length;
+    const delivered = labOrders.filter((o) => o.status === 'DELIVERED' || o.status === 'RECEIVED').length;
+    const totalCost = labOrders.reduce((s, o) => s + (o.cost || 0), 0);
+    return { delayed, sent, delivered, totalCost };
+  }, [labOrders]);
+
+  const filteredOrders = useMemo(() => {
+    return labOrders.filter((order) => {
+      if (activeTab !== 'ALL' && activeTab !== 'DIRECTORY') {
+        if (activeTab === 'DELAYED') {
+          const overdue = order.status === 'DELAYED' || (order.status === 'SENT' && new Date(order.expectedDate).getTime() < Date.now());
+          if (!overdue) return false;
+        } else if (order.status !== activeTab) {
+          return false;
+        }
+      }
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const p = patients.find((x) => x.id === order.patientId);
+        const pName = p ? `${p.firstName} ${p.lastName}`.toLowerCase() : '';
+        return (
+          pName.includes(q) ||
+          order.labName.toLowerCase().includes(q) ||
+          (order.toothNumber || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [labOrders, activeTab, searchQuery, patients]);
+
+  const handleSubmitOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!orderForm.patientId || !orderForm.labName.trim()) return;
+    triggerHaptic('success');
+    const days = Math.max(1, parseInt(orderForm.expectedDays, 10) || 7);
+    const nowIso = new Date().toISOString();
+    const expectedIso = new Date(Date.now() + days * 86400000).toISOString();
+    await addLabOrder({
+      patientId: orderForm.patientId,
+      doctorId: orderForm.doctorId || doctors[0]?.id || '',
+      toothNumber: orderForm.toothNumber.trim() || undefined,
+      labName: orderForm.labName.trim(),
+      labPhone: orderForm.labPhone.trim() || undefined,
+      type: orderForm.type,
+      sentDate: nowIso,
+      expectedDate: expectedIso,
+      cost: parseNumericInput(orderForm.cost),
+      status: 'SENT',
+      notes: orderForm.notes.trim() || undefined,
+    });
+    setIsAddOrderOpen(false);
+    setOrderForm((prev) => ({ ...prev, notes: '' }));
+  };
+
+  const handleSubmitLab = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!labForm.name.trim()) return;
+    triggerHaptic('success');
+    addLabDirectoryEntry({
+      name: labForm.name.trim(),
+      type: labForm.type,
+      phone: labForm.phone.trim() || '02100000000',
+      address: labForm.address.trim() || undefined,
+    });
+    setLabForm({ name: '', type: 'BOTH', phone: '', address: '' });
+    setIsAddLabOpen(false);
+  };
+
+  const statusLabels: Record<LabOrder['status'], { label: string; cls: string }> = {
+    SENT: { label: 'ارسال شده', cls: 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300' },
+    DELAYED: { label: 'دارای تأخیر', cls: 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300' },
+    RECEIVED: { label: 'دریافت از لابراتوار', cls: 'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300' },
+    QC: { label: 'کنترل کیفیت (QC)', cls: 'bg-purple-50 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300' },
+    REWORK: { label: 'عودت جهت اصلاح', cls: 'bg-rose-50 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300' },
+    DELIVERED: { label: 'تحویل به بیمار', cls: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' },
   };
 
   return (
-    <div className="pt-2 px-2 sm:px-4 max-w-7xl mx-auto h-full flex flex-col gap-1.5">
-      {/* Header Row */}
-      <div className="flex items-center justify-between gap-1.5 shrink-0">
-        {!isSearchExpanded ? (
-          <>
-            <div className="flex items-center gap-1">
-              <h2 className="text-sm sm:text-base font-bold text-gray-900 dark:text-white shrink-0 mr-1">لابراتوار</h2>
-              <button 
-                onClick={() => {
-                  triggerHaptic('light');
-                  setIsSearchExpanded(true);
-                }}
-                className="p-1.5 text-gray-500 hover:text-gray-900 dark:hover:text-white rounded-full transition-colors"
-              >
-                <Search className="w-4 h-4" />
-              </button>
+    <div className="space-y-4 pb-24 pt-2 px-3 sm:px-6 max-w-6xl mx-auto" dir="rtl">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-2xl bg-violet-100 dark:bg-violet-900/40 text-violet-600 dark:text-violet-300 flex items-center justify-center">
+              <FlaskConical className="w-5 h-5" />
             </div>
-            
-            <div className="flex items-center gap-1.5">
-              <button 
-                onClick={() => {
-                  triggerHaptic('light');
-                  setIsKpiModalOpen(true);
-                }}
-                className="flex items-center justify-center bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 p-1.5 sm:px-2 sm:py-1.5 rounded-lg font-medium transition-all text-xs shrink-0"
-              >
-                <BarChart3 className="w-4 h-4 sm:mr-1" />
-                <span className="hidden sm:inline">آمار</span>
-              </button>
-              <button 
-                onClick={() => {
-                  triggerHaptic('success');
-                  setIsAddModalOpen(true);
-                }}
-                className="flex items-center justify-center bg-purple-600 hover:bg-purple-700 text-white p-1.5 sm:px-2 sm:py-1.5 rounded-lg font-medium transition-all shadow-md shadow-purple-600/20 text-xs shrink-0"
-              >
-                <Plus className="w-4 h-4 sm:mr-1" />
-                <span className="hidden sm:inline">سفارش جدید</span>
-              </button>
-            </div>
-          </>
-        ) : (
-          <div className="flex items-center gap-1.5 w-full">
-            <div className="relative flex-1">
-              <input
-                type="text"
-                autoFocus
-                placeholder="جستجوی بیمار یا لابراتوار..."
-                className="w-full pl-2 pr-8 py-1.5 bg-white dark:bg-gray-800 border-none rounded-lg text-base font-medium focus:ring-1 focus:ring-purple-500 shadow-sm ring-1 ring-gray-900/5 dark:ring-gray-100/10"
-                value={search}
-                onChange={e => setSearch(e.target.value)}
-              />
-              <button 
-                onClick={() => {
-                  triggerHaptic('light');
-                  setIsSearchExpanded(false);
-                  setSearch('');
-                }}
-                className="absolute right-1 top-1/2 -translate-y-1/2 p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <button 
-              onClick={() => {
-                triggerHaptic('success');
-                setIsAddModalOpen(true);
-              }}
-              className="flex items-center justify-center bg-purple-600 hover:bg-purple-700 text-white p-1.5 rounded-lg font-medium transition-all shadow-md shadow-purple-600/20 shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-      </div>
+            مدیریت لابراتوار (رفت و برگشت)
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            ثبت سفارش پروتز ثابت و متحرک، پیگیری تأخیرها و اتصال مستقیم به یادآوری کلینیک
+          </p>
+        </div>
 
-      {/* Chips Row */}
-      <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-hide shrink-0">
-        {[
-          { id: 'all', label: 'همه' },
-          { id: 'sent', label: 'در انتظار' },
-          { id: 'delayed', label: 'تأخیر' },
-          { id: 'qc', label: 'کنترل کیفیت' }
-        ].map((filter) => (
+        <div className="flex items-center gap-2">
           <button
-            key={filter.id}
             onClick={() => {
               triggerHaptic('light');
-              setActiveFilter(filter.id as any);
+              setIsSearchOpen((v) => !v);
+            }}
+            className="p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50"
+            title="جستجو"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => {
+              triggerHaptic('light');
+              setIsAddOrderOpen(true);
+            }}
+            className="flex items-center gap-2 bg-violet-600 hover:bg-violet-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold shadow-lg shadow-violet-600/20"
+          >
+            <Plus className="w-4 h-4" />
+            سفارش جدید لابراتوار
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Cards */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-100 dark:border-slate-700/60 shadow-sm">
+          <span className="text-[11px] font-bold text-slate-500">در انتظار دریافت</span>
+          <p className="text-2xl font-black text-blue-600 dark:text-blue-400 mt-1">{toPersianDigits(stats.sent)}</p>
+        </div>
+        <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-red-100 dark:border-red-900/40 shadow-sm">
+          <span className="text-[11px] font-bold text-red-500 flex items-center gap-1">
+            <AlertTriangle className="w-3.5 h-3.5" /> دارای تأخیر
+          </span>
+          <p className="text-2xl font-black text-red-600 dark:text-red-400 mt-1">{toPersianDigits(stats.delayed)}</p>
+        </div>
+        <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-100 dark:border-slate-700/60 shadow-sm">
+          <span className="text-[11px] font-bold text-emerald-600">دریافت و تحویل شده</span>
+          <p className="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1">{toPersianDigits(stats.delivered)}</p>
+        </div>
+        <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-100 dark:border-slate-700/60 shadow-sm">
+          <span className="text-[11px] font-bold text-slate-500">جمع هزینه لابراتوار</span>
+          <p className="text-lg font-black text-slate-900 dark:text-white mt-1 tabular-nums">
+            {toPersianDigits(stats.totalCost.toLocaleString())} <span className="text-[10px] font-normal text-slate-400">تومان</span>
+          </p>
+        </div>
+      </div>
+
+      {/* Horizontal Chips Bar */}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+        {[
+          { id: 'ALL', label: `همه سفارش‌ها (${toPersianDigits(labOrders.length)})` },
+          { id: 'SENT', label: 'ارسال‌شده' },
+          { id: 'DELAYED', label: `تأخیردار (${toPersianDigits(stats.delayed)})` },
+          { id: 'RECEIVED', label: 'دریافت‌شده' },
+          { id: 'DELIVERED', label: 'تحویل بیمار' },
+          { id: 'DIRECTORY', label: `لیست لابراتوارها (${toPersianDigits(labDirectory.length)})` },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            onClick={() => {
+              triggerHaptic('light');
+              setActiveTab(tab.id as any);
             }}
             className={cn(
-              "px-3 py-1 rounded-full text-[11px] font-bold whitespace-nowrap transition-colors",
-              activeFilter === filter.id
-                ? "bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300"
-                : "bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-400"
+              'px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all border',
+              activeTab === tab.id
+                ? 'bg-violet-600 text-white border-violet-600 shadow-sm'
+                : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
             )}
           >
-            {filter.label}
+            {tab.label}
           </button>
         ))}
       </div>
 
-      {/* List */}
-      <div className="flex-1 overflow-y-auto pb-20 space-y-1.5">
-        {filteredOrders.length === 0 ? (
-          <div className="text-center text-gray-500 py-10 bg-white/50 dark:bg-gray-800/50 rounded-2xl border border-dashed border-gray-200 dark:border-gray-700">
-            <FlaskConical className="w-8 h-8 mx-auto mb-2 text-gray-300 dark:text-gray-600" />
-            <p className="text-sm font-bold">سفارشی یافت نشد</p>
-          </div>
-        ) : (
-          filteredOrders.map(order => {
-            const patient = patients.find(p => p.id === order.patientId);
-            const isDelayed = order.status === 'DELAYED' || (order.status === 'SENT' && new Date(order.expectedDate) < new Date());
-            
-            return (
-              <div key={order.id} className={cn(
-                "p-2 bg-white dark:bg-gray-800 rounded-lg shadow-sm ring-1 transition-all flex flex-col gap-2",
-                isDelayed ? "ring-red-500/30 bg-red-50/30 dark:bg-red-900/10" : "ring-gray-900/5 dark:ring-gray-100/10 hover:shadow-md"
-              )}>
-                <div className="flex justify-between items-start">
-                  <div className="flex items-center gap-2">
-                    <div className="w-7 h-7 bg-purple-100 dark:bg-purple-900/30 text-purple-600 rounded-md flex items-center justify-center font-bold text-xs shrink-0">
-                      {patient?.firstName[0]}
-                    </div>
-                    <div className="min-w-0">
-                      <h3 className="font-bold text-gray-900 dark:text-white text-[12px] truncate">{patient?.firstName} {patient?.lastName}</h3>
-                      <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-gray-500">
-                        <span className="truncate">{order.labName}</span>
-                        <span className="w-1 h-1 rounded-full bg-gray-300 dark:bg-gray-600"></span>
-                        <span>{order.type === 'FIXED' ? 'ثابت' : 'متحرک'}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex flex-col items-end gap-1 shrink-0">
-                    {getStatusBadge(isDelayed && order.status === 'SENT' ? 'DELAYED' : order.status)}
-                  </div>
-                </div>
-                
-                <div className="flex items-center gap-3 text-[10px] bg-gray-50 dark:bg-gray-900/50 p-1.5 rounded-md">
-                  <div className="flex items-center gap-1 text-gray-500">
-                    <Calendar className="w-3 h-3" />
-                    <span>ارسال: {format(new Date(order.sentDate), 'd MMM yyyy')}</span>
-                  </div>
-                  <div className={cn(
-                    "flex items-center gap-1 font-medium",
-                    isDelayed ? "text-red-600" : "text-gray-500"
-                  )}>
-                    <Clock className="w-3 h-3" />
-                    <span>موعد: {format(new Date(order.expectedDate), 'd MMM yyyy')}</span>
-                  </div>
-                </div>
+      {isSearchOpen && (
+        <div className="relative animate-in fade-in duration-200">
+          <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="جستجو بر اساس نام بیمار، لابراتوار یا شماره دندان..."
+            className="w-full pr-10 pl-4 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:ring-2 focus:ring-violet-500 outline-none"
+          />
+        </div>
+      )}
 
-                <div className="flex gap-1.5 mt-0.5">
-                  {order.status === 'SENT' || order.status === 'DELAYED' ? (
-                    <button 
-                      onClick={() => {
-                        triggerHaptic('success');
-                        updateLabOrderStatus(order.id, 'RECEIVED');
-                      }}
-                      className="flex-1 py-1.5 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-400 text-[11px] font-bold rounded-md hover:bg-blue-100 transition-colors"
-                    >
-                      ثبت دریافت
-                    </button>
-                  ) : order.status === 'RECEIVED' ? (
-                    <>
-                      <button 
-                        onClick={() => {
-                          triggerHaptic('success');
-                          updateLabOrderStatus(order.id, 'QC');
-                        }}
-                        className="flex-1 py-1.5 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400 text-[11px] font-bold rounded-md hover:bg-amber-100 transition-colors"
-                      >
-                        کنترل کیفیت
-                      </button>
-                      <button 
-                        onClick={() => {
-                          triggerHaptic('success');
-                          updateLabOrderStatus(order.id, 'DELIVERED');
-                        }}
-                        className="flex-1 py-1.5 bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 text-[11px] font-bold rounded-md hover:bg-green-100 transition-colors"
-                      >
-                        تحویل به بیمار
-                      </button>
-                    </>
-                  ) : order.status === 'QC' ? (
-                    <>
-                      <button 
-                        onClick={() => {
-                          triggerHaptic('success');
-                          updateLabOrderStatus(order.id, 'DELIVERED');
-                        }}
-                        className="flex-1 py-1.5 bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 text-[11px] font-bold rounded-md hover:bg-green-100 transition-colors"
-                      >
-                        تأیید و تحویل
-                      </button>
-                      <button 
-                        onClick={() => {
-                          triggerHaptic('success');
-                          updateLabOrderStatus(order.id, 'REWORK');
-                        }}
-                        className="flex-1 py-1.5 bg-rose-50 dark:bg-rose-900/20 text-rose-700 dark:text-rose-400 text-[11px] font-bold rounded-md hover:bg-rose-100 transition-colors"
-                      >
-                        اصلاح (Rework)
-                      </button>
-                    </>
-                  ) : order.status === 'REWORK' ? (
-                    <button 
-                      onClick={() => {
-                        triggerHaptic('success');
-                        updateLabOrderStatus(order.id, 'SENT');
-                      }}
-                      className="flex-1 py-1.5 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-400 text-[11px] font-bold rounded-md hover:bg-blue-100 transition-colors"
-                    >
-                      ارسال مجدد
-                    </button>
-                  ) : (
-                    <div className="flex-1 py-1.5 bg-gray-50 dark:bg-gray-800 text-gray-400 text-[11px] font-bold rounded-md text-center">
-                      تکمیل شده
-                    </div>
-                  )}
-                  <button className="px-2.5 py-1.5 bg-gray-50 dark:bg-gray-800 text-gray-500 rounded-md hover:bg-gray-100 transition-colors">
-                    <Phone className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            );
-          })
-        )}
-      </div>
-      
-      {/* KPI Modal */}
-      {isKpiModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-gray-900/40 backdrop-blur-sm p-4 animate-in fade-in">
-          <div className="bg-white dark:bg-gray-900 w-full max-w-sm rounded-[2rem] shadow-2xl p-6 relative animate-in slide-in-from-bottom-8">
-            <button 
-              onClick={() => setIsKpiModalOpen(false)}
-              className="absolute top-4 left-4 p-2 bg-gray-100 dark:bg-gray-800 text-gray-500 hover:text-gray-900 dark:hover:text-white rounded-full transition-colors"
+      {/* Lab Directory Tab */}
+      {activeTab === 'DIRECTORY' ? (
+        <div className="space-y-3">
+          <div className="flex justify-between items-center">
+            <h2 className="text-sm font-black text-slate-800 dark:text-white">لیست لابراتوارهای طرف قرارداد</h2>
+            <button
+              onClick={() => setIsAddLabOpen(true)}
+              className="px-3 py-1.5 rounded-xl bg-violet-100 dark:bg-violet-900/40 text-violet-700 dark:text-violet-300 text-xs font-bold flex items-center gap-1"
             >
-              <X className="w-5 h-5" />
+              <Plus className="w-3.5 h-3.5" /> افزودن لابراتوار
             </button>
-            <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-6">آمار لابراتوار</h3>
-            
-            <div className="grid grid-cols-2 gap-3 mb-6">
-              <div className="bg-blue-50/50 dark:bg-blue-900/10 p-4 rounded-2xl border border-blue-100 dark:border-blue-800">
-                <p className="text-xs font-bold text-blue-600 mb-1">در انتظار</p>
-                <p className="text-2xl font-black text-blue-700" dir="ltr">
-                  {toPersianDigits(labOrders.filter(o => o.status === 'SENT').length)}
-                </p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {labDirectory.map((lab) => (
+              <div
+                key={lab.id}
+                className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-100 dark:border-slate-700 flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-violet-50 dark:bg-violet-900/30 text-violet-600 flex items-center justify-center">
+                    <Building2 className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-sm text-slate-900 dark:text-white">{lab.name}</h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {lab.type === 'FIXED' ? 'پروتز ثابت' : lab.type === 'REMOVABLE' ? 'پروتز متحرک' : 'ثابت و متحرک'}
+                      {lab.address ? ` • ${lab.address}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <a
+                  href={`tel:${lab.phone}`}
+                  className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span dir="ltr">{toPersianDigits(lab.phone)}</span>
+                </a>
               </div>
-              <div className="bg-red-50/50 dark:bg-red-900/10 p-4 rounded-2xl border border-red-200">
-                <p className="text-xs font-bold text-red-600 mb-1 flex items-center gap-1"><AlertTriangle className="w-3.5 h-3.5" /> تأخیر</p>
-                <p className="text-2xl font-black text-red-700" dir="ltr">
-                  {toPersianDigits(labOrders.filter(o => o.status === 'DELAYED' || (o.status === 'SENT' && new Date(o.expectedDate) < new Date())).length)}
-                </p>
-              </div>
-              <div className="bg-green-50/50 dark:bg-green-900/10 p-4 rounded-2xl border border-green-100 dark:border-green-800">
-                <p className="text-xs font-bold text-green-600 mb-1">دریافت شده</p>
-                <p className="text-2xl font-black text-green-700" dir="ltr">
-                  {toPersianDigits(labOrders.filter(o => o.status === 'RECEIVED').length)}
-                </p>
-              </div>
-              <div className="bg-amber-50/50 dark:bg-amber-900/10 p-4 rounded-2xl border border-amber-100 dark:border-amber-800">
-                <p className="text-xs font-bold text-amber-600 mb-1">کنترل کیفیت</p>
-                <p className="text-2xl font-black text-amber-700" dir="ltr">
-                  {toPersianDigits(labOrders.filter(o => o.status === 'QC').length)}
-                </p>
-              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
+        /* Orders List */
+        <div className="space-y-3">
+          {filteredOrders.length === 0 ? (
+            <div className="bg-white dark:bg-slate-800 rounded-3xl p-10 text-center border border-dashed border-slate-200 dark:border-slate-700">
+              <FlaskConical className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+              <p className="text-sm font-bold text-slate-600 dark:text-slate-300">سفارش لابراتواری در این بخش ثبت نشده است</p>
             </div>
+          ) : (
+            filteredOrders.map((order) => {
+              const patient = patients.find((p) => p.id === order.patientId);
+              const doctor = doctors.find((d) => d.id === order.doctorId);
+              const isOverdue =
+                order.status === 'DELAYED' ||
+                (order.status === 'SENT' && new Date(order.expectedDate).getTime() < Date.now());
+              const st = statusLabels[order.status] || statusLabels.SENT;
 
-            <button 
-              onClick={() => setIsKpiModalOpen(false)}
-              className="w-full py-3 bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-white rounded-xl font-bold transition-all"
-            >
-              بستن
-            </button>
+              return (
+                <div
+                  key={order.id}
+                  className={cn(
+                    'bg-white dark:bg-slate-800 p-4 rounded-2xl border shadow-sm transition-all',
+                    isOverdue ? 'border-red-300 dark:border-red-800' : 'border-slate-100 dark:border-slate-700'
+                  )}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-black text-sm text-slate-900 dark:text-white">
+                          {patient ? `${patient.firstName} ${patient.lastName}` : 'بیمار نامشخص'}
+                        </h3>
+                        {order.toothNumber && (
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700 text-xs font-mono font-bold text-slate-700 dark:text-slate-200" dir="ltr">
+                            {order.toothNumber}
+                          </span>
+                        )}
+                        <span className={cn('px-2.5 py-0.5 rounded-lg text-[11px] font-bold', st.cls)}>
+                          {st.label}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-violet-50 dark:bg-violet-900/30 text-violet-700 dark:text-violet-300 text-[10px] font-bold">
+                          {order.type === 'FIXED' ? 'پروتز ثابت' : 'پروتز متحرک'}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mt-2">
+                        <span className="font-bold text-slate-700 dark:text-slate-200">{order.labName}</span>
+                        {doctor && (
+                          <span className="flex items-center gap-1">
+                            <Stethoscope className="w-3.5 h-3.5" /> {doctor.name}
+                          </span>
+                        )}
+                        <span className="flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5" /> ارسال: {formatJalaliShort(order.sentDate)}
+                        </span>
+                        <span className={cn('font-bold', isOverdue && 'text-red-600 dark:text-red-400')}>
+                          تحویل موردانتظار: {formatJalaliShort(order.expectedDate)}
+                        </span>
+                        {order.cost ? (
+                          <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">
+                            هزینه: {toPersianDigits(order.cost.toLocaleString())} تومان
+                          </span>
+                        ) : null}
+                      </div>
+                      {order.notes && (
+                        <p className="text-xs text-slate-500 mt-1.5 bg-slate-50 dark:bg-slate-900/50 px-2.5 py-1.5 rounded-lg">
+                          {order.notes}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {order.labPhone && (
+                        <a
+                          href={`tel:${order.labPhone}`}
+                          className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 hover:bg-slate-200"
+                        >
+                          <Phone className="w-3.5 h-3.5" /> تماس
+                        </a>
+                      )}
+                      <select
+                        value={order.status}
+                        onChange={(e) => {
+                          triggerHaptic('light');
+                          updateLabOrderStatus(order.id, e.target.value as LabOrder['status']);
+                        }}
+                        className="px-3 py-2 rounded-xl bg-violet-50 dark:bg-violet-900/30 text-violet-700 dark:text-violet-200 border border-violet-200 dark:border-violet-800 text-xs font-bold outline-none"
+                      >
+                        <option value="SENT">ارسال شده</option>
+                        <option value="DELAYED">تأخیر دارد</option>
+                        <option value="RECEIVED">دریافت از لابراتوار</option>
+                        <option value="QC">کنترل کیفیت (QC)</option>
+                        <option value="REWORK">عودت جهت اصلاح</option>
+                        <option value="DELIVERED">تحویل به بیمار</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* Add Order Modal */}
+      {isAddOrderOpen && (
+        <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-3xl shadow-2xl overflow-hidden border border-slate-100 dark:border-slate-800">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="font-black text-base text-slate-900 dark:text-white">ثبت سفارش جدید لابراتوار</h3>
+              <button onClick={() => setIsAddOrderOpen(false)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSubmitOrder} className="p-5 space-y-3.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">بیمار</label>
+                <select
+                  required
+                  value={orderForm.patientId}
+                  onChange={(e) => setOrderForm((p) => ({ ...p, patientId: e.target.value }))}
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold"
+                >
+                  {patients.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.firstName} {p.lastName} ({toPersianDigits(p.fileNumber)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">پزشک معالج</label>
+                  <select
+                    value={orderForm.doctorId}
+                    onChange={(e) => setOrderForm((p) => ({ ...p, doctorId: e.target.value }))}
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                  >
+                    {doctors.map((d) => (
+                      <option key={d.id} value={d.id}>{d.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">شماره دندان (پالمر)</label>
+                  <input
+                    type="text"
+                    value={orderForm.toothNumber}
+                    onChange={(e) => setOrderForm((p) => ({ ...p, toothNumber: e.target.value }))}
+                    placeholder="UR6"
+                    dir="ltr"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono font-bold"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">انتخاب لابراتوار</label>
+                <select
+                  value={orderForm.labName}
+                  onChange={(e) => {
+                    const selected = labDirectory.find((l) => l.name === e.target.value);
+                    setOrderForm((p) => ({
+                      ...p,
+                      labName: e.target.value,
+                      labPhone: selected?.phone || p.labPhone,
+                    }));
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold"
+                >
+                  {labDirectory.map((l) => (
+                    <option key={l.id} value={l.name}>{l.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">نوع کار</label>
+                  <select
+                    value={orderForm.type}
+                    onChange={(e) => setOrderForm((p) => ({ ...p, type: e.target.value as any }))}
+                    className="w-full px-2.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                  >
+                    <option value="FIXED">ثابت</option>
+                    <option value="REMOVABLE">متحرک</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">تحویل (روز)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={orderForm.expectedDays}
+                    onChange={(e) => setOrderForm((p) => ({ ...p, expectedDays: e.target.value }))}
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-center"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">هزینه (تومان)</label>
+                  <input
+                    type="text"
+                    value={orderForm.cost}
+                    onChange={(e) => setOrderForm((p) => ({ ...p, cost: e.target.value }))}
+                    dir="ltr"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">توضیحات رنگ/فریم</label>
+                <input
+                  type="text"
+                  value={orderForm.notes}
+                  onChange={(e) => setOrderForm((p) => ({ ...p, notes: e.target.value }))}
+                  placeholder="مثال: زیرکونیا رنگ A2، تحویل فوری"
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full py-3 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold text-sm shadow-lg shadow-violet-600/20"
+              >
+                ثبت سفارش و ارسال به لابراتوار
+              </button>
+            </form>
           </div>
         </div>
       )}
 
-      {/* Add Modal Placeholder */}
-      {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center bg-gray-900/40 backdrop-blur-sm p-4 animate-in fade-in">
-          <div className="bg-white dark:bg-gray-900 w-full max-w-lg rounded-[2rem] shadow-2xl p-6 relative animate-in slide-in-from-bottom-8">
-            <button 
-              onClick={() => setIsAddModalOpen(false)}
-              className="absolute top-4 left-4 p-2 bg-gray-100 dark:bg-gray-800 text-gray-500 hover:text-gray-900 dark:hover:text-white rounded-full transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <h3 className="text-xl font-bold text-gray-900 dark:text-white mb-6">ثبت سفارش جدید لابراتوار</h3>
-            <p className="text-gray-500 text-sm mb-6">ابتدا بیمار را از پرونده انتخاب کرده و سپس نوع لابراتوار و موعد تحویل را مشخص کنید.</p>
-            <button 
-              onClick={() => setIsAddModalOpen(false)}
-              className="w-full py-3 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-bold shadow-lg shadow-purple-600/20 transition-all"
-            >
-              بستن
-            </button>
+      {/* Add Lab Directory Modal */}
+      {isAddLabOpen && (
+        <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden border border-slate-100 dark:border-slate-800">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="font-black text-base text-slate-900 dark:text-white">افزودن لابراتوار جدید</h3>
+              <button onClick={() => setIsAddLabOpen(false)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSubmitLab} className="p-5 space-y-3">
+              <input
+                required
+                type="text"
+                placeholder="نام لابراتوار"
+                value={labForm.name}
+                onChange={(e) => setLabForm((p) => ({ ...p, name: e.target.value }))}
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+              />
+              <select
+                value={labForm.type}
+                onChange={(e) => setLabForm((p) => ({ ...p, type: e.target.value as any }))}
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold"
+              >
+                <option value="BOTH">ثابت و متحرک</option>
+                <option value="FIXED">پروتز ثابت</option>
+                <option value="REMOVABLE">پروتز متحرک</option>
+              </select>
+              <input
+                required
+                type="tel"
+                placeholder="شماره تماس"
+                dir="ltr"
+                value={labForm.phone}
+                onChange={(e) => setLabForm((p) => ({ ...p, phone: e.target.value }))}
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+              />
+              <input
+                type="text"
+                placeholder="آدرس (اختیاری)"
+                value={labForm.address}
+                onChange={(e) => setLabForm((p) => ({ ...p, address: e.target.value }))}
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+              />
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold text-sm"
+              >
+                ذخیره لابراتوار
+              </button>
+            </form>
           </div>
         </div>
       )}
-
     </div>
   );
 }
-

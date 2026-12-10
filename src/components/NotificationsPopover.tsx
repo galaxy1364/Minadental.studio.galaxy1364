@@ -11,6 +11,10 @@ import {
   CheckCircle2,
   Phone,
   ChevronLeft,
+  FlaskConical,
+  Wrench,
+  Package,
+  Wallet,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAppStore } from '../store';
@@ -22,7 +26,7 @@ import {
   LiveReminderKind,
 } from '../utils/financeEngine';
 
-type DrawerFilter = 'ALL' | 'CHEQUES' | 'INSTALLMENT' | 'APPOINTMENT' | 'CUSTOM';
+type DrawerFilter = 'ALL' | 'CHEQUES' | 'INSTALLMENT' | 'APPOINTMENT' | 'CLINIC' | 'CUSTOM';
 
 export function NotificationsPopover() {
   const {
@@ -31,6 +35,10 @@ export function NotificationsPopover() {
     appointments,
     customReminders,
     patients,
+    labOrders,
+    implantCases,
+    inventoryItems,
+    personalFinance,
     reminderSettings,
     updateChequeStatus,
     payInstallmentItem,
@@ -48,9 +56,24 @@ export function NotificationsPopover() {
         appointments,
         customReminders,
         patients,
+        labOrders,
+        implantCases,
+        inventoryItems,
+        personalFinance,
         settings: reminderSettings,
       }),
-    [cheques, installmentPlans, appointments, customReminders, patients, reminderSettings]
+    [
+      cheques,
+      installmentPlans,
+      appointments,
+      customReminders,
+      patients,
+      labOrders,
+      implantCases,
+      inventoryItems,
+      personalFinance,
+      reminderSettings,
+    ]
   );
 
   const urgentCount = useMemo(
@@ -63,6 +86,14 @@ export function NotificationsPopover() {
       if (filter === 'ALL') return true;
       if (filter === 'CHEQUES') {
         return item.kind === 'CLEARING_CHEQUE' || item.kind === 'GUARANTEE_CHEQUE';
+      }
+      if (filter === 'CLINIC') {
+        return (
+          item.kind === 'LAB' ||
+          item.kind === 'IMPLANT' ||
+          item.kind === 'INVENTORY' ||
+          item.kind === 'PERSONAL_FINANCE'
+        );
       }
       return item.kind === filter;
     });
@@ -101,6 +132,14 @@ export function NotificationsPopover() {
         return <CreditCard className="w-4 h-4" />;
       case 'APPOINTMENT':
         return <Calendar className="w-4 h-4" />;
+      case 'LAB':
+        return <FlaskConical className="w-4 h-4" />;
+      case 'IMPLANT':
+        return <Wrench className="w-4 h-4" />;
+      case 'INVENTORY':
+        return <Package className="w-4 h-4" />;
+      case 'PERSONAL_FINANCE':
+        return <Wallet className="w-4 h-4" />;
       case 'CUSTOM':
         return <BellRing className="w-4 h-4" />;
     }
@@ -176,6 +215,7 @@ export function NotificationsPopover() {
                 { id: 'CHEQUES', label: 'چک‌ها' },
                 { id: 'INSTALLMENT', label: 'اقساط' },
                 { id: 'APPOINTMENT', label: 'نوبت‌ها' },
+                { id: 'CLINIC', label: 'کلینیک و انبار' },
                 { id: 'CUSTOM', label: 'سفارشی' },
               ].map((t) => (
                 <button

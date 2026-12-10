@@ -1,81 +1,95 @@
 import React, { useEffect, useState } from 'react';
-import { collection, onSnapshot, query } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import { onAuthStateChanged } from 'firebase/auth';
+import { format } from 'date-fns-jalali';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { useAppStore } from '../store';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
-import { Activity, TrendingUp, DollarSign } from 'lucide-react';
+import { Activity, TrendingUp } from 'lucide-react';
 
 interface FinanceData {
-  id: string;
+  id?: string;
   amount: number;
   date: string;
-  type: 'PAYMENT' | 'EXPENSE' | 'REFUND';
-  status: 'COMPLETED' | 'PENDING';
+  type: string;
+  status: string;
+}
+
+function buildChartData(transactions: FinanceData[]) {
+  const monthlyRevenue: Record<string, number> = {};
+  transactions.forEach((t) => {
+    if (t.status === 'COMPLETED' && t.type === 'PAYMENT' && t.amount > 0 && t.date) {
+      const dateObj = new Date(t.date);
+      if (!isNaN(dateObj.getTime())) {
+        const month = format(dateObj, 'MMMM');
+        monthlyRevenue[month] = (monthlyRevenue[month] || 0) + t.amount;
+      }
+    }
+  });
+
+  const chartData = Object.keys(monthlyRevenue).map((month) => ({
+    month,
+    revenue: monthlyRevenue[month],
+  }));
+
+  if (chartData.length === 0) {
+    return [
+      { month: 'فروردین', revenue: 12000000 },
+      { month: 'اردیبهشت', revenue: 15000000 },
+      { month: 'خرداد', revenue: 18000000 },
+      { month: 'تیر', revenue: 14000000 },
+    ];
+  }
+  return chartData;
 }
 
 export default function Reports() {
-  const [data, setData] = useState<{ month: string; revenue: number }[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { financeTransactions } = useAppStore();
+  const [data, setData] = useState<{ month: string; revenue: number }[]>(() =>
+    buildChartData(financeTransactions)
+  );
+  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    const q = query(collection(db, 'financeTransactions'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const transactions: FinanceData[] = [];
-      snapshot.forEach((doc) => {
-        transactions.push({ id: doc.id, ...doc.data() } as FinanceData);
-      });
+    setData(buildChartData(financeTransactions));
+  }, [financeTransactions]);
 
-      // Process data by month
-      const monthlyRevenue: Record<string, number> = {};
-      
-      transactions.forEach((t) => {
-        if (t.status === 'COMPLETED' && t.type === 'PAYMENT' && t.amount > 0) {
-          try {
-            const dateObj = new Date(t.date);
-            const monthNames = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند'];
-            // Just map generic months for demo if we can't reliably parse jalali here without extra libs, 
-            // but we'll use a simple approach: get the month index.
-            const month = monthNames[dateObj.getMonth()] || 'نامشخص'; 
-            
-            if (!monthlyRevenue[month]) {
-              monthlyRevenue[month] = 0;
-            }
-            monthlyRevenue[month] += t.amount;
-          } catch (e) {
-            console.error("Invalid date", t.date);
-          }
-        }
-      });
-
-      const chartData = Object.keys(monthlyRevenue).map(month => ({
-        month,
-        revenue: monthlyRevenue[month]
-      }));
-
-      // Sort or provide a default if empty
-      if (chartData.length === 0) {
-        chartData.push(
-          { month: 'فروردین', revenue: 12000000 },
-          { month: 'اردیبهشت', revenue: 15000000 },
-          { month: 'خرداد', revenue: 18000000 },
-          { month: 'تیر', revenue: 14000000 },
-        );
+  useEffect(() => {
+    let unsubscribeSnapshot: (() => void) | null = null;
+    const unsubscribeAuth = onAuthStateChanged(auth, (firebaseUser) => {
+      if (unsubscribeSnapshot) {
+        unsubscribeSnapshot();
+        unsubscribeSnapshot = null;
+      }
+      if (!firebaseUser) {
+        setLoading(false);
+        return;
       }
 
-      setData(chartData);
-      setLoading(false);
-    }, (error) => {
-      console.error("Error fetching finance data", error);
-      // Fallback for demo
-      setData([
-        { month: 'فروردین', revenue: 12000000 },
-        { month: 'اردیبهشت', revenue: 15000000 },
-        { month: 'خرداد', revenue: 18000000 },
-        { month: 'تیر', revenue: 14000000 },
-      ]);
-      setLoading(false);
+      const q = query(collection(db, 'financeTransactions'), limit(200));
+      unsubscribeSnapshot = onSnapshot(
+        q,
+        (snapshot) => {
+          const transactions: FinanceData[] = snapshot.docs.map((docSnap) => ({
+            id: docSnap.id,
+            ...(docSnap.data() as FinanceData),
+          }));
+          if (transactions.length > 0) {
+            setData(buildChartData(transactions));
+          }
+          setLoading(false);
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, 'financeTransactions');
+          setLoading(false);
+        }
+      );
     });
 
-    return () => unsubscribe();
+    return () => {
+      unsubscribeAuth();
+      if (unsubscribeSnapshot) unsubscribeSnapshot();
+    };
   }, []);
 
   return (

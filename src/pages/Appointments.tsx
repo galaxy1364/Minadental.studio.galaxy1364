@@ -40,8 +40,8 @@ export default function Appointments() {
       } catch (err) {
         console.error('Error sharing', err);
       }
-    } else {
-      alert('مرورگر شما از قابلیت اشتراک‌گذاری پشتیبانی نمی‌کند.');
+    } else if (navigator.clipboard) {
+      await navigator.clipboard.writeText(text).catch(() => {});
     }
   };
 
@@ -99,27 +99,24 @@ export default function Appointments() {
   const handleCreatePatient = async (appt: any) => {
     if (!appt.tempPatient) return;
     triggerHaptic('success');
-    const newPatient = {
-      firstName: appt.tempPatient.firstName,
-      lastName: appt.tempPatient.lastName,
-      mobile: appt.tempPatient.mobile || '',
-      nationalId: '',
-      gender: 'UNKNOWN' as const,
-      birthDate: '',
-      medicalHistory: '',
-      allergies: '',
-      bloodType: 'UNKNOWN',
-    };
-    
     try {
-      const createdPatient = await addPatient(newPatient);
-      updateAppointment(appt.id, { 
-        patientId: createdPatient.id,
-        tempPatient: undefined
+      const createdPatient = await addPatient({
+        firstName: appt.tempPatient.firstName,
+        lastName: appt.tempPatient.lastName,
+        mobile: appt.tempPatient.mobile || '',
+        nationalId: '',
+        gender: 'OTHER',
+        birthDate: '',
+        medicalHistory: '',
+        allergies: '',
       });
-      navigate(`/patients?id=${createdPatient.id}`);
+      updateAppointment(appt.id, {
+        patientId: createdPatient.id,
+        tempPatient: undefined,
+      });
+      navigate(`/patients/${createdPatient.id}`);
     } catch (error) {
-      console.error("Failed to create patient:", error);
+      console.error('Failed to create patient:', error);
     }
   };
 
@@ -265,7 +262,7 @@ export default function Appointments() {
                               : appt.tempPatient
                                  ? `${appt.tempPatient.firstName} ${appt.tempPatient.lastName} (بدون پرونده)`
                                : 'بیمار ناشناس'}
-                            {patient && patient.medicalHistory?.allergies?.length > 0 && (
+                            {patient && typeof patient.allergies === 'string' && patient.allergies.trim().length > 0 && (
                               <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" title="دارای آلرژی ثبت شده"></span>
                             )}
                           </Link>

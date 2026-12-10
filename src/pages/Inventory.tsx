@@ -1,115 +1,419 @@
-import React, { useState } from 'react';
-import { Package, AlertTriangle, Plus, Search, Barcode, TrendingDown, ArrowRightLeft } from 'lucide-react';
+import React, { useState, useMemo } from 'react';
+import { useAppStore } from '../store';
+import {
+  Package,
+  AlertTriangle,
+  Plus,
+  Search,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  Trash2,
+  X,
+  Calendar,
+} from 'lucide-react';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
+import { formatJalaliShort, parseNumericInput } from '../utils/financeEngine';
+import { InventoryItem } from '../types';
+
+const CATEGORIES = ['همه', 'مواد ترمیمی', 'دارو و بی‌حسی', 'قطعات ایمپلنت', 'مصرفی عمومی', 'ابزار و تجهیزات'];
 
 export default function Inventory() {
-  return (
-    <div className="pb-24 pt-4 px-4 max-w-7xl mx-auto space-y-6 h-full flex flex-col">
-      <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
-        <div>
-          <h2 className="text-2xl font-bold text-gray-900 dark:text-white">انبارداری</h2>
-          <p className="text-gray-500 mt-1">مدیریت موجودی کالاها و مواد مصرفی دندانپزشکی</p>
-        </div>
-        <div className="flex gap-2 w-full sm:w-auto">
-          <button 
-            onClick={() => triggerHaptic('light')}
-            className="flex-1 sm:flex-none flex items-center justify-center gap-2 bg-white dark:bg-gray-800 text-teal-600 border border-teal-200 dark:border-teal-900 px-5 py-2.5 rounded-xl font-bold transition-all hover:bg-teal-50"
-          >
-            <Barcode className="w-5 h-5" />
-            اسکن بارکد
-          </button>
-          <button 
-            onClick={() => triggerHaptic('success')}
-            className="flex-1 sm:flex-none flex items-center justify-center gap-2 bg-teal-600 hover:bg-teal-700 text-white px-5 py-2.5 rounded-xl font-medium transition-all shadow-lg shadow-teal-600/20"
-          >
-            <Plus className="w-5 h-5" />
-            ثبت کالا
-          </button>
-        </div>
-      </div>
+  const { inventoryItems, addInventoryItem, adjustInventoryStock, deleteInventoryItem } = useAppStore();
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl shadow-sm ring-1 ring-red-500/20 border-b-4 border-red-500">
-          <div className="flex items-center gap-3 mb-2">
-            <div className="p-2 bg-red-50 dark:bg-red-900/20 text-red-600 rounded-xl">
-              <AlertTriangle className="w-5 h-5" />
-            </div>
-            <p className="font-bold text-gray-700 dark:text-gray-300">موجودی بحرانی</p>
-          </div>
-          <p className="text-2xl font-bold text-red-600">{toPersianDigits(3)} <span className="text-sm font-normal text-red-400">قلم کالا</span></p>
-        </div>
-        
-        <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl shadow-sm ring-1 ring-gray-900/5 dark:ring-gray-100/10">
-          <div className="flex items-center gap-3 mb-2">
-            <div className="p-2 bg-teal-50 dark:bg-teal-900/20 text-teal-600 rounded-xl">
+  const [category, setCategory] = useState('همه');
+  const [onlyLowStock, setOnlyLowStock] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isAddOpen, setIsAddOpen] = useState(false);
+  const [adjustTarget, setAdjustTarget] = useState<InventoryItem | null>(null);
+  const [adjustMode, setAdjustMode] = useState<'IN' | 'OUT'>('IN');
+  const [adjustQty, setAdjustQty] = useState('1');
+
+  const [form, setForm] = useState({
+    name: '',
+    category: 'مواد ترمیمی',
+    barcode: '',
+    stock: '10',
+    minStock: '5',
+    unit: 'عدد',
+    unitPrice: '500000',
+    expiryDays: '180',
+    supplier: '',
+  });
+
+  const stats = useMemo(() => {
+    const lowStock = inventoryItems.filter((i) => i.stock <= i.minStock).length;
+    const totalValue = inventoryItems.reduce((sum, i) => sum + i.stock * (i.unitPrice || 0), 0);
+    const expiringSoon = inventoryItems.filter((i) => {
+      if (!i.expiryDate) return false;
+      const diff = (new Date(i.expiryDate).getTime() - Date.now()) / 86400000;
+      return diff <= 30;
+    }).length;
+    return { lowStock, totalValue, expiringSoon };
+  }, [inventoryItems]);
+
+  const filteredItems = useMemo(() => {
+    return inventoryItems.filter((item) => {
+      if (category !== 'همه' && item.category !== category) return false;
+      if (onlyLowStock && item.stock > item.minStock) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        return (
+          item.name.toLowerCase().includes(q) ||
+          item.category.toLowerCase().includes(q) ||
+          (item.barcode || '').includes(q)
+        );
+      }
+      return true;
+    });
+  }, [inventoryItems, category, onlyLowStock, searchQuery]);
+
+  const handleAddItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.name.trim()) return;
+    triggerHaptic('success');
+    const expDays = parseInt(form.expiryDays, 10);
+    await addInventoryItem({
+      name: form.name.trim(),
+      category: form.category,
+      barcode: form.barcode.trim() || undefined,
+      stock: Math.max(0, parseInt(form.stock, 10) || 0),
+      minStock: Math.max(0, parseInt(form.minStock, 10) || 3),
+      unit: form.unit.trim() || 'عدد',
+      unitPrice: parseNumericInput(form.unitPrice),
+      expiryDate: expDays > 0 ? new Date(Date.now() + expDays * 86400000).toISOString() : undefined,
+      supplier: form.supplier.trim() || undefined,
+    });
+    setIsAddOpen(false);
+    setForm({
+      name: '',
+      category: 'مواد ترمیمی',
+      barcode: '',
+      stock: '10',
+      minStock: '5',
+      unit: 'عدد',
+      unitPrice: '500000',
+      expiryDays: '180',
+      supplier: '',
+    });
+  };
+
+  const handleApplyAdjust = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjustTarget) return;
+    const qty = Math.max(1, parseInt(adjustQty, 10) || 1);
+    triggerHaptic('medium');
+    adjustInventoryStock(adjustTarget.id, adjustMode === 'IN' ? qty : -qty);
+    setAdjustTarget(null);
+    setAdjustQty('1');
+  };
+
+  return (
+    <div className="space-y-4 pb-24 pt-2 px-3 sm:px-6 max-w-6xl mx-auto" dir="rtl">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-2xl bg-amber-100 dark:bg-amber-900/40 text-amber-600 dark:text-amber-300 flex items-center justify-center">
               <Package className="w-5 h-5" />
             </div>
-            <p className="font-bold text-gray-700 dark:text-gray-300">تعداد کل اقلام</p>
-          </div>
-          <p className="text-2xl font-bold text-gray-900 dark:text-white">{toPersianDigits(142)} <span className="text-sm font-normal text-gray-400">قلم کالا</span></p>
+            انبارداری و مواد مصرفی کلینیک
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            کنترل موجودی، آلارم کمبود و تاریخ انقضا متصل به سیستم یادآوری
+          </p>
         </div>
+        <button
+          onClick={() => {
+            triggerHaptic('light');
+            setIsAddOpen(true);
+          }}
+          className="flex items-center gap-2 bg-amber-600 hover:bg-amber-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold shadow-lg shadow-amber-600/20"
+        >
+          <Plus className="w-4 h-4" />
+          ثبت کالای جدید
+        </button>
+      </div>
 
-        <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl shadow-sm ring-1 ring-gray-900/5 dark:ring-gray-100/10">
-          <div className="flex items-center gap-3 mb-2">
-            <div className="p-2 bg-blue-50 dark:bg-blue-900/20 text-blue-600 rounded-xl">
-              <TrendingDown className="w-5 h-5" />
-            </div>
-            <p className="font-bold text-gray-700 dark:text-gray-300">مصرف این ماه</p>
-          </div>
-          <p className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-1">
-            <span dir="ltr">{toPersianDigits('24,500,000')}</span>
-            <span className="text-xs font-normal text-gray-400">تومان</span>
+      {/* KPIs */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-100 dark:border-slate-700">
+          <span className="text-[11px] font-bold text-slate-500">تعداد اقلام</span>
+          <p className="text-2xl font-black text-slate-900 dark:text-white mt-1">{toPersianDigits(inventoryItems.length)}</p>
+        </div>
+        <button
+          onClick={() => setOnlyLowStock((v) => !v)}
+          className={cn(
+            'text-right p-4 rounded-2xl border transition-all',
+            onlyLowStock
+              ? 'bg-red-600 text-white border-red-600'
+              : 'bg-white dark:bg-slate-800 border-red-100 dark:border-red-900/40'
+          )}
+        >
+          <span className={cn('text-[11px] font-bold flex items-center gap-1', onlyLowStock ? 'text-red-100' : 'text-red-500')}>
+            <AlertTriangle className="w-3.5 h-3.5" /> کمبود موجودی (فیلتر)
+          </span>
+          <p className={cn('text-2xl font-black mt-1', onlyLowStock ? 'text-white' : 'text-red-600 dark:text-red-400')}>
+            {toPersianDigits(stats.lowStock)}
+          </p>
+        </button>
+        <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-100 dark:border-slate-700">
+          <span className="text-[11px] font-bold text-amber-600">نزدیک به انقضا (۳۰ روز)</span>
+          <p className="text-2xl font-black text-amber-600 dark:text-amber-400 mt-1">{toPersianDigits(stats.expiringSoon)}</p>
+        </div>
+        <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-100 dark:border-slate-700">
+          <span className="text-[11px] font-bold text-slate-500">ارزش کل موجودی</span>
+          <p className="text-lg font-black text-slate-900 dark:text-white mt-1 tabular-nums">
+            {toPersianDigits(stats.totalValue.toLocaleString())} <span className="text-[10px] font-normal text-slate-400">تومان</span>
           </p>
         </div>
       </div>
 
-      <div className="bg-white dark:bg-gray-800 rounded-3xl shadow-sm ring-1 ring-gray-900/5 dark:ring-gray-100/10 flex-1 overflow-hidden flex flex-col">
-        <div className="p-4 border-b border-gray-100 dark:border-gray-800 flex gap-4">
-          <div className="relative flex-1">
-            <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-            <input
-              type="text"
-              placeholder="جستجوی نام کالا یا بارکد..."
-              className="w-full pl-4 pr-9 py-2.5 bg-gray-50 dark:bg-gray-900 border-none rounded-xl text-sm focus:ring-2 focus:ring-teal-600"
-            />
-          </div>
+      {/* Category Chips + Search */}
+      <div className="flex flex-col sm:flex-row gap-2 sm:items-center justify-between">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+          {CATEGORIES.map((cat) => (
+            <button
+              key={cat}
+              onClick={() => setCategory(cat)}
+              className={cn(
+                'px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap border',
+                category === cat
+                  ? 'bg-amber-600 text-white border-amber-600'
+                  : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+              )}
+            >
+              {cat}
+            </button>
+          ))}
         </div>
-
-        <div className="flex-1 overflow-y-auto p-4 space-y-3">
-          {[
-            { id: 1, name: 'کامپوزیت IPS Empress Direct', category: 'مواد ترمیمی', stock: 2, minStock: 5, unit: 'سرنگ' },
-            { id: 2, name: 'دستکش لاتکس بدون پودر (سایز M)', category: 'مصرفی عمومی', stock: 15, minStock: 10, unit: 'بسته ۱۰۰ عددی' },
-            { id: 3, name: 'ماده قالب‌گیری Panasil', category: 'مواد قالب‌گیری', stock: 1, minStock: 3, unit: 'ست' },
-          ].map(item => {
-            const isCritical = item.stock <= item.minStock;
-            return (
-              <div key={item.id} className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-4 bg-gray-50 dark:bg-gray-900/50 hover:bg-gray-100 rounded-2xl border border-gray-100 dark:border-gray-800 gap-4 transition-colors">
-                <div className="flex items-center gap-4">
-                  <div className={cn(
-                    "w-12 h-12 rounded-xl flex items-center justify-center font-bold text-lg",
-                    isCritical ? "bg-red-50 text-red-600" : "bg-teal-50 text-teal-600"
-                  )}>
-                    {toPersianDigits(item.stock)}
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                      {item.name}
-                      {isCritical && <span className="bg-red-100 text-red-600 text-[10px] px-2 py-0.5 rounded-md">نیاز به شارژ</span>}
-                    </h3>
-                    <p className="text-sm text-gray-500 mt-1">{item.category} • حداقل: {toPersianDigits(item.minStock)} {item.unit}</p>
-                  </div>
-                </div>
-                <div className="flex gap-2 w-full sm:w-auto">
-                  <button className="flex-1 sm:flex-none px-4 py-2 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 rounded-xl text-sm font-bold border border-gray-200 dark:border-gray-700 hover:bg-gray-50 flex items-center justify-center gap-2">
-                    <ArrowRightLeft className="w-4 h-4" />
-                    ورود / خروج
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+        <div className="relative sm:w-64">
+          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="جستجوی کالا یا بارکد..."
+            className="w-full pr-9 pl-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs outline-none focus:ring-2 focus:ring-amber-500"
+          />
         </div>
       </div>
+
+      {/* Items Grid */}
+      <div className="space-y-2.5">
+        {filteredItems.map((item) => {
+          const isLow = item.stock <= item.minStock;
+          const isExpiring =
+            item.expiryDate && (new Date(item.expiryDate).getTime() - Date.now()) / 86400000 <= 30;
+
+          return (
+            <div
+              key={item.id}
+              className={cn(
+                'bg-white dark:bg-slate-800 p-4 rounded-2xl border shadow-sm flex flex-wrap items-center justify-between gap-3',
+                isLow ? 'border-red-300 dark:border-red-800' : 'border-slate-100 dark:border-slate-700'
+              )}
+            >
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-bold text-sm text-slate-900 dark:text-white">{item.name}</h3>
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                    {item.category}
+                  </span>
+                  {isLow && (
+                    <span className="px-2 py-0.5 rounded-md bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300 text-[10px] font-bold">
+                      کسری موجودی
+                    </span>
+                  )}
+                  {isExpiring && (
+                    <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                      انقضای نزدیک
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 mt-1.5">
+                  <span>
+                    موجودی: <strong className={cn('tabular-nums', isLow ? 'text-red-600' : 'text-slate-900 dark:text-white')}>{toPersianDigits(item.stock)}</strong> {item.unit} (حداقل {toPersianDigits(item.minStock)})
+                  </span>
+                  <span className="tabular-nums">
+                    قیمت واحد: {toPersianDigits((item.unitPrice || 0).toLocaleString())} تومان
+                  </span>
+                  {item.expiryDate && (
+                    <span className="flex items-center gap-1">
+                      <Calendar className="w-3.5 h-3.5" /> انقضا: {formatJalaliShort(item.expiryDate)}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    setAdjustTarget(item);
+                    setAdjustMode('IN');
+                    setAdjustQty('1');
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center gap-1 hover:bg-emerald-100"
+                >
+                  <ArrowDownToLine className="w-3.5 h-3.5" /> ورود
+                </button>
+                <button
+                  onClick={() => {
+                    setAdjustTarget(item);
+                    setAdjustMode('OUT');
+                    setAdjustQty('1');
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 text-xs font-bold flex items-center gap-1 hover:bg-amber-100"
+                >
+                  <ArrowUpFromLine className="w-3.5 h-3.5" /> مصرف
+                </button>
+                <button
+                  onClick={() => deleteInventoryItem(item.id)}
+                  className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-400 hover:text-red-600"
+                  title="حذف کالا"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Add Item Modal */}
+      {isAddOpen && (
+        <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-3xl shadow-2xl overflow-hidden border border-slate-100 dark:border-slate-800">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="font-black text-base text-slate-900 dark:text-white">ثبت کالای جدید در انبار</h3>
+              <button onClick={() => setIsAddOpen(false)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleAddItem} className="p-5 space-y-3">
+              <input
+                required
+                type="text"
+                placeholder="نام کالا (مثال: کامپوزیت A2)"
+                value={form.name}
+                onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+              />
+              <div className="grid grid-cols-2 gap-3">
+                <select
+                  value={form.category}
+                  onChange={(e) => setForm((p) => ({ ...p, category: e.target.value }))}
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                >
+                  {CATEGORIES.filter((c) => c !== 'همه').map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  placeholder="واحد (سرنگ / جعبه / عدد)"
+                  value={form.unit}
+                  onChange={(e) => setForm((p) => ({ ...p, unit: e.target.value }))}
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[11px] font-bold text-slate-500">موجودی فعلی</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={form.stock}
+                    onChange={(e) => setForm((p) => ({ ...p, stock: e.target.value }))}
+                    className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-center"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-slate-500">حداقل آلارم</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={form.minStock}
+                    onChange={(e) => setForm((p) => ({ ...p, minStock: e.target.value }))}
+                    className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-center"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-slate-500">انقضا (روز)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={form.expiryDays}
+                    onChange={(e) => setForm((p) => ({ ...p, expiryDays: e.target.value }))}
+                    className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-center"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  placeholder="قیمت واحد (تومان)"
+                  dir="ltr"
+                  value={form.unitPrice}
+                  onChange={(e) => setForm((p) => ({ ...p, unitPrice: e.target.value }))}
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold"
+                />
+                <input
+                  type="text"
+                  placeholder="بارکد (اختیاری)"
+                  dir="ltr"
+                  value={form.barcode}
+                  onChange={(e) => setForm((p) => ({ ...p, barcode: e.target.value }))}
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full py-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-sm"
+              >
+                ذخیره در انبار
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Stock In/Out Modal */}
+      {adjustTarget && (
+        <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-xs rounded-3xl shadow-2xl overflow-hidden border border-slate-100 dark:border-slate-800">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="font-black text-sm text-slate-900 dark:text-white">
+                {adjustMode === 'IN' ? 'ورود کالا به انبار' : 'ثبت مصرف / خروج کالا'}
+              </h3>
+              <button onClick={() => setAdjustTarget(null)} className="p-1 rounded-full bg-slate-100 dark:bg-slate-800">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleApplyAdjust} className="p-5 space-y-4">
+              <p className="text-xs font-bold text-slate-600 dark:text-slate-300">{adjustTarget.name}</p>
+              <div>
+                <label className="text-xs font-bold text-slate-500">تعداد ({adjustTarget.unit})</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={adjustQty}
+                  onChange={(e) => setAdjustQty(e.target.value)}
+                  className="w-full mt-1 px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-lg font-black text-center"
+                />
+              </div>
+              <button
+                type="submit"
+                className={cn(
+                  'w-full py-2.5 rounded-xl text-white font-bold text-sm',
+                  adjustMode === 'IN' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-amber-600 hover:bg-amber-700'
+                )}
+              >
+                اعمال تغییر موجودی
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

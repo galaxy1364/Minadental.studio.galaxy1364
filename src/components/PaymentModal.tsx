@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { X, DollarSign, CreditCard, Wallet, FileText, ShieldCheck, FileCheck2, Bell } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { X, DollarSign, CreditCard, Wallet, FileText, ShieldCheck, FileCheck2, Bell, Hash } from 'lucide-react';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
 import { useAppStore } from '../store';
 import { ChequeKind } from '../types';
@@ -22,6 +22,9 @@ export function PaymentModal({ patientId, defaultAmount = 0, onClose }: PaymentM
   const [description, setDescription] = useState('');
   const [isSuccess, setIsSuccess] = useState(false);
   const [successMessage, setSuccessMessage] = useState('');
+  const [receiptTrackingCode, setReceiptTrackingCode] = useState('');
+  const submitLockRef = useRef(false);
+  const idempotencyKeyRef = useRef(`pay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
 
   const [chequeKind, setChequeKind] = useState<ChequeKind>('CLEARING');
   const [chequeDetails, setChequeDetails] = useState({
@@ -54,8 +57,9 @@ export function PaymentModal({ patientId, defaultAmount = 0, onClose }: PaymentM
   const parsedAmount = parseNumericInput(amount);
 
   const handleSubmit = async () => {
-    if (!selectedPatientId || parsedAmount <= 0) return;
+    if (!selectedPatientId || parsedAmount <= 0 || submitLockRef.current || isSubmitting) return;
 
+    submitLockRef.current = true;
     triggerHaptic('light');
     setIsSubmitting(true);
 
@@ -65,7 +69,7 @@ export function PaymentModal({ patientId, defaultAmount = 0, onClose }: PaymentM
           ? new Date(`${chequeDetails.dueDate}T09:00:00`).toISOString()
           : new Date().toISOString();
 
-        await addCheque({
+        const savedCheque = await addCheque({
           patientId: selectedPatientId,
           chequeKind,
           sayadiNumber: chequeDetails.sayadiNumber.trim() || 'ثبت‌نشده',
@@ -81,15 +85,17 @@ export function PaymentModal({ patientId, defaultAmount = 0, onClose }: PaymentM
           reminderDaysBefore: Math.max(0, Number(chequeDetails.reminderDaysBefore) || 0),
           reminderEnabled: true,
           notes: chequeDetails.notes.trim() || description.trim() || undefined,
+          idempotencyKey: idempotencyKeyRef.current,
         });
 
+        setReceiptTrackingCode(savedCheque.trackingCode || '');
         setSuccessMessage(
           chequeKind === 'CLEARING'
             ? `چک پاس‌شونده به مبلغ ${toPersianDigits(parsedAmount.toLocaleString())} تومان ثبت و به یادآوری هوشمند متصل شد.`
             : `چک ضمانت به مبلغ ${toPersianDigits(parsedAmount.toLocaleString())} تومان در امانت مطب ثبت شد (خارج از درآمد نقدی).`
         );
       } else {
-        await addFinanceTransaction({
+        const savedTx = await addFinanceTransaction({
           patientId: selectedPatientId,
           amount: parsedAmount,
           type: 'PAYMENT',
@@ -97,8 +103,10 @@ export function PaymentModal({ patientId, defaultAmount = 0, onClose }: PaymentM
           description: description.trim() || 'دریافت وجه درمان',
           date: new Date().toISOString(),
           status: 'COMPLETED',
+          idempotencyKey: idempotencyKeyRef.current,
         });
 
+        setReceiptTrackingCode(savedTx.trackingCode || '');
         setSuccessMessage(
           `مبلغ ${toPersianDigits(parsedAmount.toLocaleString())} تومان با موفقیت در صندوق کلینیک ثبت شد.`
         );
@@ -106,10 +114,8 @@ export function PaymentModal({ patientId, defaultAmount = 0, onClose }: PaymentM
 
       triggerHaptic('success');
       setIsSuccess(true);
-      setTimeout(() => {
-        onClose();
-      }, 1700);
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -122,6 +128,19 @@ export function PaymentModal({ patientId, defaultAmount = 0, onClose }: PaymentM
             <DollarSign className="w-8 h-8 text-emerald-600 dark:text-emerald-400" />
           </div>
           <h2 className="text-xl font-black text-slate-900 dark:text-white mb-2">ثبت موفق</h2>
+          {receiptTrackingCode && (
+            <div className="mb-3 px-4 py-2 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center gap-2">
+              <Hash className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">کد پیگیری رسید:</span>
+              <span
+                data-testid="payment-tracking-code"
+                dir="ltr"
+                className="font-mono text-xs font-black text-emerald-700 dark:text-emerald-300 tracking-wider select-all"
+              >
+                {receiptTrackingCode}
+              </span>
+            </div>
+          )}
           <p className="text-xs text-slate-600 dark:text-slate-300 mb-6 leading-relaxed">{successMessage}</p>
           <button
             onClick={onClose}

@@ -1,10 +1,28 @@
-import React, { useState } from 'react';
-import { X, User, Phone, FileText, Calendar, Activity, ChevronRight, Stethoscope, Wallet, Building2, CheckCircle2, PlayCircle } from 'lucide-react';
+import React, { useState, useMemo } from 'react';
+import {
+  X,
+  User,
+  Phone,
+  FileText,
+  Activity,
+  PlayCircle,
+  Edit3,
+  Printer,
+  Pill,
+  FlaskConical,
+  Wrench,
+  CreditCard,
+  Image as ImageIcon,
+  CheckCircle2,
+  Shield,
+} from 'lucide-react';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
 import { Patient, Appointment } from '../types';
-import { format } from 'date-fns-jalali';
+import { useAppStore } from '../store';
 import { SessionModal } from './SessionModal';
 import { PatientTimeline } from './PatientTimeline';
+import { formatJalaliShort, getPatientFinancialSummary } from '../utils/financeEngine';
+import { printClinicDocument } from '../utils/exportPrint';
 
 interface Props {
   patient: Patient;
@@ -12,57 +30,139 @@ interface Props {
   onClose: () => void;
 }
 
-export function PatientProfile({ patient, appointments, onClose }: Props) {
-  const [selectedSessionAppointmentId, setSelectedSessionAppointmentId] = useState<string | null>(null);
-  const patientAppointments = appointments.filter(a => a.patientId === patient.id).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+type ProfileTab = 'TIMELINE' | 'FINANCE' | 'LAB_IMPLANT' | 'IMAGES';
 
-  const getStatusColor = (status: Appointment['status']) => {
-    switch (status) {
-      case 'BOOKED': return 'bg-blue-100 text-blue-700 border-blue-200';
-      case 'CONFIRMED': return 'bg-blue-200 text-blue-800 border-blue-300';
-      case 'ARRIVED': return 'bg-amber-100 text-amber-700 border-amber-200';
-      case 'IN_UNIT': return 'bg-teal-100 text-teal-700 border-teal-200';
-      case 'TREATED': return 'bg-purple-100 text-purple-700 border-purple-200';
-      case 'CONSULTATION_ONLY': return 'bg-purple-50 text-purple-600 border-purple-100';
-      case 'PENDING_PAYMENT': return 'bg-orange-100 text-orange-700 border-orange-200';
-      case 'COMPLETED': return 'bg-green-100 text-green-700 border-green-200';
-      case 'CANCELLED': return 'bg-red-100 text-red-700 border-red-200';
-      case 'NO_SHOW': return 'bg-red-50 text-red-600 border-red-100';
-      default: return 'bg-gray-100 text-gray-700 border-gray-200';
-    }
+export function PatientProfile({ patient, appointments, onClose }: Props) {
+  const {
+    treatmentRecords,
+    financeTransactions,
+    cheques,
+    installmentPlans,
+    labOrders,
+    implantCases,
+    patientImages,
+    insurances,
+    updatePatient,
+  } = useAppStore();
+
+  const [activeTab, setActiveTab] = useState<ProfileTab>('TIMELINE');
+  const [selectedSessionAppointmentId, setSelectedSessionAppointmentId] = useState<string | null>(null);
+  const [isEditOpen, setIsEditOpen] = useState(false);
+  const [isRxOpen, setIsRxOpen] = useState(false);
+  const [rxText, setRxText] = useState('کپسول آموکسی‌سیلین ۵۰۰ میلی‌گرم — هر ۸ ساعت یک عدد (۲۱ عدد)\nقرص ایبوپروفن ۴۰۰ میلی‌گرم — در صورت درد هر ۸ ساعت (۱۰ عدد)\nدهانشویه کلرهگزیدین ۰.۱۲٪ — روزی دو بار به مدت یک هفته');
+
+  const [editForm, setEditForm] = useState({
+    firstName: patient.firstName,
+    lastName: patient.lastName,
+    mobile: patient.mobile,
+    fileNumber: patient.fileNumber,
+    nationalId: patient.nationalId || '',
+    allergies: patient.allergies || '',
+    medicalHistory: typeof patient.medicalHistory === 'string' ? patient.medicalHistory : '',
+    insuranceId: patient.insuranceId || '',
+    diabetic: Boolean(patient.diabetic),
+    bloodPressure: Boolean(patient.bloodPressure),
+  });
+
+  const patientAppointments = useMemo(
+    () =>
+      appointments
+        .filter((a) => a.patientId === patient.id)
+        .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()),
+    [appointments, patient.id]
+  );
+
+  const finSummary = useMemo(
+    () =>
+      getPatientFinancialSummary(
+        patient.id,
+        treatmentRecords,
+        financeTransactions,
+        cheques,
+        installmentPlans
+      ),
+    [patient.id, treatmentRecords, financeTransactions, cheques, installmentPlans]
+  );
+
+  const patientCheques = cheques.filter((c) => c.patientId === patient.id);
+  const patientPlans = installmentPlans.filter((p) => p.patientId === patient.id);
+  const patientLabs = labOrders.filter((l) => l.patientId === patient.id);
+  const patientImplants = implantCases.filter((i) => i.patientId === patient.id);
+  const images = patientImages.filter((img) => img.patientId === patient.id);
+  const insurance = insurances.find((ins) => ins.id === patient.insuranceId);
+
+  const handleSaveEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    triggerHaptic('success');
+    updatePatient(patient.id, {
+      firstName: editForm.firstName.trim() || patient.firstName,
+      lastName: editForm.lastName.trim() || patient.lastName,
+      mobile: editForm.mobile.trim() || patient.mobile,
+      fileNumber: editForm.fileNumber.trim() || patient.fileNumber,
+      nationalId: editForm.nationalId.trim() || undefined,
+      allergies: editForm.allergies.trim() || undefined,
+      medicalHistory: editForm.medicalHistory.trim() || undefined,
+      insuranceId: editForm.insuranceId || undefined,
+      diabetic: editForm.diabetic,
+      bloodPressure: editForm.bloodPressure,
+    });
+    setIsEditOpen(false);
   };
 
-  const getStatusLabel = (status: Appointment['status']) => {
-    switch (status) {
-      case 'BOOKED': return 'نوبت گرفته';
-      case 'CONFIRMED': return 'تایید شده';
-      case 'ARRIVED': return 'پذیرش شده';
-      case 'IN_UNIT': return 'در یونیت';
-      case 'TREATED': return 'درمان شده';
-      case 'CONSULTATION_ONLY': return 'فقط مشاوره';
-      case 'PENDING_PAYMENT': return 'منتظر پرداخت';
-      case 'COMPLETED': return 'تسویه و بایگانی';
-      case 'CANCELLED': return 'کنسل شده';
-      case 'NO_SHOW': return 'عدم حضور';
-      default: return 'نامشخص';
-    }
+  const handlePrintBillingStatement = () => {
+    triggerHaptic('light');
+    const pTreatments = treatmentRecords.filter((t) => t.patientId === patient.id);
+    printClinicDocument({
+      title: 'صورت‌حساب و رسید پرداخت بیمار',
+      subtitle: insurance ? `بیمه پایه/تکمیلی: ${insurance.name}` : undefined,
+      patientName: `${patient.firstName} ${patient.lastName}`,
+      fileNumber: patient.fileNumber,
+      mobile: patient.mobile,
+      lines: [
+        ...pTreatments.map((t) => ({
+          label: `${t.title}${t.toothNumber ? ` (دندان ${t.toothNumber})` : ''}${t.trackingCode ? ` [${t.trackingCode}]` : ''} — ${formatJalaliShort(t.date)}`,
+          value: `${toPersianDigits(Math.max(0, t.fee - (t.discount || 0)).toLocaleString())} تومان`,
+        })),
+        { label: 'جمع کل هزینه درمان‌ها', value: `${toPersianDigits(finSummary.totalBilled.toLocaleString())} تومان` },
+        { label: 'جمع پرداختی‌های وصول‌شده', value: `${toPersianDigits(finSummary.totalPaid.toLocaleString())} تومان` },
+        { label: 'مانده بدهی فعلی بیمار', value: `${toPersianDigits(finSummary.remainingDebt.toLocaleString())} تومان` },
+      ],
+    });
+  };
+
+  const handlePrintPrescription = () => {
+    triggerHaptic('light');
+    const lines = rxText
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((line, idx) => ({ label: `دارو ${toPersianDigits(idx + 1)}`, value: line }));
+    printClinicDocument({
+      title: 'نسخه دارویی دندانپزشکی',
+      subtitle: 'کلینیک دندانپزشکی مینادنتال',
+      patientName: `${patient.firstName} ${patient.lastName}`,
+      fileNumber: patient.fileNumber,
+      mobile: patient.mobile,
+      lines: lines.length > 0 ? lines : [{ label: 'تجویز', value: 'دارویی وارد نشده است' }],
+      footerNote: 'مهر و امضای پزشک معالج — نظام پزشکی',
+    });
+    setIsRxOpen(false);
   };
 
   return (
     <div className="fixed inset-0 z-[100] flex flex-col h-[100dvh] max-h-[100dvh] bg-gray-50 dark:bg-gray-900 animate-in slide-in-from-bottom-full duration-300 overflow-hidden" dir="rtl">
-      
       {/* Header */}
-      <div className="bg-white dark:bg-gray-800 px-4 py-4 flex items-center gap-4 shadow-sm z-10 shrink-0 sticky top-0">
-        <button 
-          onClick={() => {
-            triggerHaptic('light');
-            onClose();
-          }}
-          className="p-2 -mr-2 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 rounded-full transition-colors"
-        >
-          <X className="w-5 h-5 text-gray-700 dark:text-gray-300" />
-        </button>
+      <div className="bg-white dark:bg-gray-800 px-4 py-3.5 flex flex-wrap items-center justify-between gap-2 shadow-sm z-10 shrink-0 sticky top-0 border-b border-gray-100 dark:border-gray-700">
         <div className="flex items-center gap-3">
+          <button
+            onClick={() => {
+              triggerHaptic('light');
+              onClose();
+            }}
+            className="p-2 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 rounded-full transition-colors"
+          >
+            <X className="w-5 h-5 text-gray-700 dark:text-gray-300" />
+          </button>
           <div className="w-10 h-10 bg-gradient-to-br from-teal-500 to-teal-700 text-white rounded-xl flex items-center justify-center font-bold text-lg">
             {patient.firstName[0]}
           </div>
@@ -71,193 +171,455 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
               {patient.firstName} {patient.lastName}
             </h2>
             <p className="text-xs text-gray-500 mt-0.5">
-              پرونده: {toPersianDigits(patient.fileNumber)}
+              پرونده: {toPersianDigits(patient.fileNumber)} {insurance ? `• ${insurance.name}` : ''}
             </p>
           </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={() => setIsEditOpen(true)}
+            className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1"
+          >
+            <Edit3 className="w-3.5 h-3.5" /> ویرایش
+          </button>
+          <button
+            onClick={() => setIsRxOpen(true)}
+            className="px-2.5 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 text-xs font-bold flex items-center gap-1"
+          >
+            <Pill className="w-3.5 h-3.5" /> چاپ نسخه
+          </button>
+          <button
+            onClick={handlePrintBillingStatement}
+            className="px-2.5 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-bold flex items-center gap-1"
+          >
+            <Printer className="w-3.5 h-3.5" /> چاپ قبض
+          </button>
         </div>
       </div>
 
-      {/* Content */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-6 min-h-0">
-        
-        {/* Info Cards */}
+      {/* Horizontal Chips */}
+      <div className="px-4 py-2 bg-white/80 dark:bg-gray-800/80 border-b border-gray-100 dark:border-gray-700 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
+        {[
+          { id: 'TIMELINE', label: 'پرونده و تایم‌لاین' },
+          { id: 'FINANCE', label: `مالی، چک و اقساط (${toPersianDigits(patientCheques.length + patientPlans.length)})` },
+          { id: 'LAB_IMPLANT', label: `لابراتوار و ایمپلنت (${toPersianDigits(patientLabs.length + patientImplants.length)})` },
+          { id: 'IMAGES', label: `رادیوگرافی و تصاویر (${toPersianDigits(images.length)})` },
+        ].map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setActiveTab(t.id as ProfileTab)}
+            className={cn(
+              'px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all',
+              activeTab === t.id
+                ? 'bg-teal-600 text-white shadow-sm'
+                : 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300'
+            )}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto p-4 space-y-5 min-h-0">
+        {/* Summary KPI Strip */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl shadow-sm ring-1 ring-gray-900/5">
-            <Phone className="w-5 h-5 text-gray-400 mb-2" />
-            <p className="text-sm font-medium text-gray-900 dark:text-white" dir="ltr">{toPersianDigits(patient.mobile)}</p>
-            <p className="text-xs text-gray-500 mt-1">شماره تماس</p>
-          </div>
-          <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl shadow-sm ring-1 ring-gray-900/5">
-            <User className="w-5 h-5 text-gray-400 mb-2" />
-            <p className="text-sm font-medium text-gray-900 dark:text-white">
-              {patient.gender === 'MALE' ? 'مرد' : patient.gender === 'FEMALE' ? 'زن' : 'نامشخص'}
-              {patient.birthDate ? ` (${toPersianDigits(patient.birthDate)})` : ''}
+          <a
+            href={`tel:${patient.mobile}`}
+            className="bg-white dark:bg-gray-800 p-3.5 rounded-2xl shadow-sm ring-1 ring-gray-900/5"
+          >
+            <Phone className="w-4 h-4 text-teal-500 mb-1.5" />
+            <p className="text-sm font-bold text-gray-900 dark:text-white" dir="ltr">{toPersianDigits(patient.mobile)}</p>
+            <p className="text-[11px] text-gray-500 mt-0.5">تماس مستقیم</p>
+          </a>
+          <div className="bg-white dark:bg-gray-800 p-3.5 rounded-2xl shadow-sm ring-1 ring-gray-900/5">
+            <CreditCard className="w-4 h-4 text-rose-500 mb-1.5" />
+            <p className="text-sm font-black text-rose-600 dark:text-rose-400 tabular-nums">
+              {toPersianDigits(finSummary.remainingDebt.toLocaleString())} <span className="text-[10px] font-normal">تومان</span>
             </p>
-            <p className="text-xs text-gray-500 mt-1">جنسیت و تولد</p>
+            <p className="text-[11px] text-gray-500 mt-0.5">مانده بدهی</p>
           </div>
-          <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl shadow-sm ring-1 ring-gray-900/5 flex flex-col justify-between">
-             <div className="flex justify-between items-start">
-               <p className="text-sm font-bold text-gray-900 dark:text-white">گروه خونی: <span className="text-teal-600 font-mono" dir="ltr">{patient.bloodType || '-'}</span></p>
-             </div>
-             <div className="flex justify-between items-start mt-2">
-               <p className="text-sm font-bold text-gray-900 dark:text-white">BMI: <span className="text-teal-600 font-mono" dir="ltr">{patient.bmi || '-'}</span></p>
-             </div>
+          <div className="bg-white dark:bg-gray-800 p-3.5 rounded-2xl shadow-sm ring-1 ring-gray-900/5">
+            <Shield className="w-4 h-4 text-indigo-500 mb-1.5" />
+            <p className="text-sm font-bold text-gray-900 dark:text-white truncate">
+              {insurance ? `${insurance.name} (${toPersianDigits(insurance.coveragePercent)}٪)` : 'آزاد (بدون بیمه)'}
+            </p>
+            <p className="text-[11px] text-gray-500 mt-0.5">وضعیت بیمه</p>
           </div>
-          <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl shadow-sm ring-1 ring-gray-900/5 flex flex-col justify-center gap-2">
-             <div className="flex items-center gap-2">
-               <div className={cn("w-2 h-2 rounded-full", patient.diabetic ? "bg-red-500" : "bg-gray-300 dark:bg-gray-600")}></div>
-               <span className="text-xs font-bold text-gray-700 dark:text-gray-300">دیابت</span>
-             </div>
-             <div className="flex items-center gap-2">
-               <div className={cn("w-2 h-2 rounded-full", patient.bloodPressure ? "bg-red-500" : "bg-gray-300 dark:bg-gray-600")}></div>
-               <span className="text-xs font-bold text-gray-700 dark:text-gray-300">فشار خون</span>
-             </div>
+          <div className="bg-white dark:bg-gray-800 p-3.5 rounded-2xl shadow-sm ring-1 ring-gray-900/5 flex flex-col justify-center gap-1.5">
+            <div className="flex items-center gap-2">
+              <div className={cn('w-2 h-2 rounded-full', patient.diabetic ? 'bg-red-500' : 'bg-gray-300 dark:bg-gray-600')} />
+              <span className="text-xs font-bold text-gray-700 dark:text-gray-300">دیابت: {patient.diabetic ? 'دارد' : 'خیر'}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className={cn('w-2 h-2 rounded-full', patient.bloodPressure ? 'bg-red-500' : 'bg-gray-300 dark:bg-gray-600')} />
+              <span className="text-xs font-bold text-gray-700 dark:text-gray-300">فشار خون: {patient.bloodPressure ? 'دارد' : 'خیر'}</span>
+            </div>
           </div>
         </div>
 
-        {/* Medical History & Allergies (If Any) */}
+        {/* Medical Warning */}
         {(patient.allergies || patient.medicalHistory) && (
-          <div className="bg-red-50 dark:bg-red-900/10 p-5 rounded-3xl shadow-sm ring-1 ring-red-100 dark:ring-red-900/30">
-            <h3 className="font-bold text-red-700 dark:text-red-400 mb-4 flex items-center gap-2">
-              <Activity className="w-5 h-5" />
-              هشدار پزشکی
+          <div className="bg-red-50 dark:bg-red-900/15 p-4 rounded-2xl border border-red-200 dark:border-red-900/40">
+            <h3 className="font-bold text-red-700 dark:text-red-400 text-xs mb-2 flex items-center gap-1.5">
+              <Activity className="w-4 h-4" /> هشدار پزشکی و حساسیت‌ها
             </h3>
-            <div className="space-y-3">
-              {patient.allergies && (
-                <div>
-                  <span className="text-red-600 dark:text-red-400 block mb-1 text-xs font-bold">حساسیت‌ها و آلرژی:</span>
-                  <span className="font-medium text-red-800 dark:text-red-300 text-sm">{patient.allergies}</span>
+            {patient.allergies && <p className="text-xs text-red-800 dark:text-red-300"><strong>آلرژی:</strong> {patient.allergies}</p>}
+            {patient.medicalHistory && (
+              <p className="text-xs text-red-800 dark:text-red-300 mt-1">
+                <strong>سابقه پزشکی:</strong>{' '}
+                {typeof patient.medicalHistory === 'string' ? patient.medicalHistory : JSON.stringify(patient.medicalHistory)}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* TAB 1: TIMELINE */}
+        {activeTab === 'TIMELINE' && (
+          <div className="space-y-4">
+            {patientAppointments[0] &&
+              !['COMPLETED', 'CANCELLED', 'NO_SHOW'].includes(patientAppointments[0].status) && (
+                <div className="bg-white dark:bg-gray-800 rounded-2xl p-4 shadow-sm border border-gray-100 dark:border-gray-700 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs text-gray-500">نوبت فعال بیمار</p>
+                    <p className="text-sm font-black text-gray-900 dark:text-white mt-0.5">
+                      {patientAppointments[0].type} — {formatJalaliShort(patientAppointments[0].date)}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setSelectedSessionAppointmentId(patientAppointments[0].id)}
+                    className="px-3.5 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-bold text-xs flex items-center gap-1.5"
+                  >
+                    <PlayCircle className="w-4 h-4" /> شروع جلسه درمان
+                  </button>
                 </div>
               )}
-              {patient.medicalHistory && (
-                <div>
-                  <span className="text-red-600 dark:text-red-400 block mb-1 text-xs font-bold">سوابق پزشکی:</span>
-                  <span className="font-medium text-red-800 dark:text-red-300 text-sm">
-                    {typeof patient.medicalHistory === 'string' ? patient.medicalHistory : JSON.stringify(patient.medicalHistory)}
-                  </span>
-                </div>
+
+            <PatientTimeline
+              patientId={patient.id}
+              onOpenSession={(id) => {
+                triggerHaptic('light');
+                setSelectedSessionAppointmentId(id);
+              }}
+            />
+          </div>
+        )}
+
+        {/* TAB 2: FINANCE, CHEQUES & INSTALLMENTS */}
+        {activeTab === 'FINANCE' && (
+          <div className="space-y-4">
+            <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-100 dark:border-gray-700 grid grid-cols-3 gap-3 text-center">
+              <div>
+                <span className="text-[11px] text-gray-500">کل صورت‌حساب</span>
+                <p className="text-sm font-black text-gray-900 dark:text-white tabular-nums mt-0.5">
+                  {toPersianDigits(finSummary.totalBilled.toLocaleString())}
+                </p>
+              </div>
+              <div>
+                <span className="text-[11px] text-emerald-600">پرداخت‌شده</span>
+                <p className="text-sm font-black text-emerald-600 tabular-nums mt-0.5">
+                  {toPersianDigits(finSummary.totalPaid.toLocaleString())}
+                </p>
+              </div>
+              <div>
+                <span className="text-[11px] text-rose-600">مانده بدهی</span>
+                <p className="text-sm font-black text-rose-600 tabular-nums mt-0.5">
+                  {toPersianDigits(finSummary.remainingDebt.toLocaleString())}
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-100 dark:border-gray-700 space-y-2.5">
+              <h3 className="font-black text-sm text-gray-900 dark:text-white">
+                تراکنش‌ها و کدهای پیگیری ({toPersianDigits(financeTransactions.filter((t) => t.patientId === patient.id).length)})
+              </h3>
+              {financeTransactions.filter((t) => t.patientId === patient.id).length === 0 ? (
+                <p className="text-xs text-gray-500">تراکنش مالی ثبت نشده است.</p>
+              ) : (
+                financeTransactions
+                  .filter((t) => t.patientId === patient.id)
+                  .map((tx) => (
+                    <div key={tx.id} className="p-3 rounded-xl bg-gray-50 dark:bg-gray-900 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-bold text-gray-900 dark:text-white truncate">
+                          {tx.description || (tx.type === 'PAYMENT' ? 'دریافت وجه' : 'ثبت بدهی')}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] text-gray-500">
+                          <span>{formatJalaliShort(tx.date)}</span>
+                          {tx.trackingCode && (
+                            <span
+                              dir="ltr"
+                              className="font-mono font-bold px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300 select-all"
+                            >
+                              {tx.trackingCode}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <span
+                        className={cn(
+                          'font-black tabular-nums shrink-0',
+                          tx.type === 'PAYMENT' ? 'text-emerald-600' : 'text-rose-600'
+                        )}
+                      >
+                        {toPersianDigits(tx.amount.toLocaleString())} تومان
+                      </span>
+                    </div>
+                  ))
+              )}
+            </div>
+
+            <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-100 dark:border-gray-700 space-y-2.5">
+              <h3 className="font-black text-sm text-gray-900 dark:text-white">چک‌های ثبت‌شده ({toPersianDigits(patientCheques.length)})</h3>
+              {patientCheques.length === 0 ? (
+                <p className="text-xs text-gray-500">چکی برای این بیمار ثبت نشده است.</p>
+              ) : (
+                patientCheques.map((c) => (
+                  <div key={c.id} className="p-3 rounded-xl bg-gray-50 dark:bg-gray-900 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="flex items-center flex-wrap gap-1.5">
+                        <p className="font-bold text-gray-900 dark:text-white">
+                          {c.chequeKind === 'GUARANTEE' ? 'چک ضمانت' : 'چک پاس‌شونده'} • {c.bankName}
+                        </p>
+                        {c.trackingCode && (
+                          <span
+                            dir="ltr"
+                            className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300 select-all"
+                          >
+                            {c.trackingCode}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-gray-500 mt-0.5">
+                        صیادی {toPersianDigits(c.sayadiNumber)} • سررسید: {formatJalaliShort(c.dueDate)}
+                      </p>
+                    </div>
+                    <div className="text-left">
+                      <p className="font-black text-gray-900 dark:text-white tabular-nums">{toPersianDigits(c.amount.toLocaleString())} تومان</p>
+                      <span className="text-[10px] font-bold text-teal-600">{c.status}</span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-100 dark:border-gray-700 space-y-2.5">
+              <h3 className="font-black text-sm text-gray-900 dark:text-white">طرح‌های اقساط ({toPersianDigits(patientPlans.length)})</h3>
+              {patientPlans.length === 0 ? (
+                <p className="text-xs text-gray-500">طرح اقساطی برای این بیمار ثبت نشده است.</p>
+              ) : (
+                patientPlans.map((pl) => (
+                  <div key={pl.id} className="p-3 rounded-xl bg-gray-50 dark:bg-gray-900 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2 font-bold">
+                      <div className="flex items-center flex-wrap gap-1.5">
+                        <span>{pl.title}</span>
+                        {pl.trackingCode && (
+                          <span
+                            dir="ltr"
+                            className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300 select-all"
+                          >
+                            {pl.trackingCode}
+                          </span>
+                        )}
+                      </div>
+                      <span className="tabular-nums shrink-0">{toPersianDigits(pl.totalAmount.toLocaleString())} تومان</span>
+                    </div>
+                    <p className="text-gray-500">
+                      {toPersianDigits(pl.items.filter((i) => i.status === 'PAID').length)} از {toPersianDigits(pl.installmentCount)} قسط پرداخت شده
+                    </p>
+                  </div>
+                ))
               )}
             </div>
           </div>
         )}
 
-        {/* Consents Section */}
-        <div className="bg-white dark:bg-gray-800 p-5 rounded-3xl shadow-sm ring-1 ring-gray-900/5">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="font-bold text-gray-900 dark:text-white flex items-center gap-2">
-              <FileText className="w-5 h-5 text-teal-600" />
-              رضایت‌نامه‌ها و اسناد
-            </h3>
-            <button className="text-xs font-bold text-teal-600 bg-teal-50 dark:bg-teal-900/30 px-3 py-1.5 rounded-lg hover:bg-teal-100 transition-colors">
-              ثبت رضایت جدید
-            </button>
-          </div>
-          {patient.consents && patient.consents.length > 0 ? (
-            <div className="space-y-2">
-              {patient.consents.map((consent, idx) => (
-                <div key={idx} className="flex items-center justify-between p-3 bg-gray-50 dark:bg-gray-900 rounded-xl border border-gray-100 dark:border-gray-800">
-                  <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-full bg-green-100 text-green-600 flex items-center justify-center">
-                      <CheckCircle2 className="w-4 h-4" />
-                    </div>
+        {/* TAB 3: LAB & IMPLANT */}
+        {activeTab === 'LAB_IMPLANT' && (
+          <div className="space-y-4">
+            <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-100 dark:border-gray-700 space-y-2.5">
+              <h3 className="font-black text-sm text-gray-900 dark:text-white flex items-center gap-2">
+                <FlaskConical className="w-4 h-4 text-violet-600" /> سفارش‌های لابراتوار ({toPersianDigits(patientLabs.length)})
+              </h3>
+              {patientLabs.length === 0 ? (
+                <p className="text-xs text-gray-500">سفارشی ثبت نشده است.</p>
+              ) : (
+                patientLabs.map((l) => (
+                  <div key={l.id} className="p-3 rounded-xl bg-gray-50 dark:bg-gray-900 flex justify-between text-xs">
                     <div>
-                      <p className="text-sm font-bold text-gray-900 dark:text-white">
-                        {consent.type === 'GENERAL' ? 'رضایت درمان عمومی' : consent.type === 'IMPLANT' ? 'رضایت جراحی ایمپلنت' : 'رضایت‌نامه'}
-                      </p>
-                      <p className="text-xs text-gray-500 font-mono mt-0.5">{format(new Date(consent.date), 'yyyy/MM/dd - HH:mm')}</p>
+                      <p className="font-bold">{l.labName} {l.toothNumber ? `(${l.toothNumber})` : ''}</p>
+                      <p className="text-gray-500">تحویل موردانتظار: {formatJalaliShort(l.expectedDate)}</p>
+                    </div>
+                    <span className="font-bold text-violet-600">{l.status}</span>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-100 dark:border-gray-700 space-y-2.5">
+              <h3 className="font-black text-sm text-gray-900 dark:text-white flex items-center gap-2">
+                <Wrench className="w-4 h-4 text-sky-600" /> ایمپلنت‌های ثبت‌شده ({toPersianDigits(patientImplants.length)})
+              </h3>
+              {patientImplants.length === 0 ? (
+                <p className="text-xs text-gray-500">ایمپلنتی ثبت نشده است.</p>
+              ) : (
+                patientImplants.map((imp) => (
+                  <div key={imp.id} className="p-3 rounded-xl bg-gray-50 dark:bg-gray-900 flex justify-between text-xs">
+                    <div>
+                      <p className="font-bold">دندان {imp.toothNumber} • {imp.brand} {imp.model || ''}</p>
+                      {imp.nextStageDate && <p className="text-gray-500">موعد مرحله بعد: {formatJalaliShort(imp.nextStageDate)}</p>}
+                    </div>
+                    <span className="font-bold text-sky-600">{imp.stage}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: IMAGES */}
+        {activeTab === 'IMAGES' && (
+          <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-100 dark:border-gray-700">
+            <h3 className="font-black text-sm text-gray-900 dark:text-white flex items-center gap-2 mb-3">
+              <ImageIcon className="w-4 h-4 text-teal-600" /> تصاویر رادیوگرافی و مدارک ({toPersianDigits(images.length)})
+            </h3>
+            {images.length === 0 ? (
+              <p className="text-xs text-gray-500">تصویری ثبت نشده است. از بخش «تصویربرداری (PACS)» می‌توانید OPG و PA بارگذاری کنید.</p>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {images.map((img) => (
+                  <div key={img.id} className="rounded-2xl overflow-hidden border border-gray-200 dark:border-gray-700">
+                    <img src={img.dataUrl} alt={img.title} className="w-full h-32 object-cover bg-slate-900" />
+                    <div className="p-2 text-xs">
+                      <p className="font-bold truncate">{img.title}</p>
+                      <p className="text-[10px] text-gray-500">{img.modality} • {formatJalaliShort(img.date)}</p>
                     </div>
                   </div>
-                  <button className="text-xs font-medium text-teal-600 border border-teal-200 dark:border-teal-800 rounded px-2 py-1">مشاهده سند</button>
-                </div>
-              ))}
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Edit Patient Modal */}
+      {isEditOpen && (
+        <div className="fixed inset-0 z-[120] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-3xl shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="font-black text-sm">ویرایش مشخصات بیمار</h3>
+              <button onClick={() => setIsEditOpen(false)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800">
+                <X className="w-4 h-4" />
+              </button>
             </div>
-          ) : (
-            <div className="text-center py-6 bg-gray-50 dark:bg-gray-900 rounded-2xl border border-dashed border-gray-200 dark:border-gray-700">
-              <FileText className="w-8 h-8 text-gray-300 mx-auto mb-2" />
-              <p className="text-sm text-gray-500">هیچ رضایت‌نامه‌ای ثبت نشده است.</p>
-            </div>
-          )}
-        </div>
-
-        {/* Current Journey Tracker */}
-        {patientAppointments.length > 0 && patientAppointments[0].status !== 'COMPLETED' && patientAppointments[0].status !== 'CANCELLED' && patientAppointments[0].status !== 'NO_SHOW' && (
-          <div className="bg-white dark:bg-gray-800 rounded-3xl p-5 shadow-sm ring-1 ring-gray-900/5 dark:ring-gray-100/10">
-            <h3 className="font-bold text-gray-900 dark:text-white mb-6 flex items-center gap-2">
-              <Activity className="w-5 h-5 text-teal-600" />
-              وضعیت فعلی بیمار
-            </h3>
-            
-            <div className="relative flex justify-between items-center w-full">
-              <div className="absolute left-0 top-1/2 -translate-y-1/2 w-full h-1 bg-gray-100 dark:bg-gray-700 rounded-full z-0"></div>
-              
-              {/* Step 1: Nobat */}
-              <div className="relative z-10 flex flex-col items-center gap-2">
-                <div className={cn("w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm", 
-                  ['BOOKED', 'CONFIRMED', 'ARRIVED', 'IN_UNIT', 'CONSULTATION_ONLY', 'TREATED', 'PENDING_PAYMENT'].includes(patientAppointments[0].status) 
-                  ? "bg-teal-500 text-white shadow-md shadow-teal-500/30" : "bg-gray-200 text-gray-400 dark:bg-gray-700")}>
-                  1
-                </div>
-                <span className="text-[10px] font-bold text-gray-600 dark:text-gray-300">نوبت</span>
+            <form onSubmit={handleSaveEdit} className="p-5 space-y-3">
+              <div className="grid grid-cols-2 gap-2.5">
+                <input
+                  required
+                  value={editForm.firstName}
+                  onChange={(e) => setEditForm((p) => ({ ...p, firstName: e.target.value }))}
+                  placeholder="نام"
+                  className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+                />
+                <input
+                  required
+                  value={editForm.lastName}
+                  onChange={(e) => setEditForm((p) => ({ ...p, lastName: e.target.value }))}
+                  placeholder="نام خانوادگی"
+                  className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+                />
               </div>
-
-              {/* Step 2: Paziresh */}
-              <div className="relative z-10 flex flex-col items-center gap-2">
-                <div className={cn("w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm", 
-                  ['ARRIVED', 'IN_UNIT', 'CONSULTATION_ONLY', 'TREATED', 'PENDING_PAYMENT'].includes(patientAppointments[0].status) 
-                  ? "bg-teal-500 text-white shadow-md shadow-teal-500/30" : "bg-gray-200 text-gray-400 dark:bg-gray-700")}>
-                  2
-                </div>
-                <span className="text-[10px] font-bold text-gray-600 dark:text-gray-300">پذیرش</span>
+              <div className="grid grid-cols-2 gap-2.5">
+                <input
+                  required
+                  value={editForm.mobile}
+                  onChange={(e) => setEditForm((p) => ({ ...p, mobile: e.target.value }))}
+                  placeholder="موبایل"
+                  dir="ltr"
+                  className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+                />
+                <input
+                  required
+                  value={editForm.fileNumber}
+                  onChange={(e) => setEditForm((p) => ({ ...p, fileNumber: e.target.value }))}
+                  placeholder="شماره پرونده"
+                  dir="ltr"
+                  className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono"
+                />
               </div>
-
-              {/* Step 3: Darman */}
-              <div className="relative z-10 flex flex-col items-center gap-2">
-                <div className={cn("w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm", 
-                  ['IN_UNIT', 'CONSULTATION_ONLY', 'TREATED', 'PENDING_PAYMENT'].includes(patientAppointments[0].status) 
-                  ? "bg-teal-500 text-white shadow-md shadow-teal-500/30" : "bg-gray-200 text-gray-400 dark:bg-gray-700")}>
-                  3
-                </div>
-                <span className="text-[10px] font-bold text-gray-600 dark:text-gray-300">درمان</span>
-              </div>
-
-              {/* Step 4: Mali */}
-              <div className="relative z-10 flex flex-col items-center gap-2">
-                <div className={cn("w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm", 
-                  ['PENDING_PAYMENT'].includes(patientAppointments[0].status) 
-                  ? "bg-teal-500 text-white shadow-md shadow-teal-500/30" : "bg-gray-200 text-gray-400 dark:bg-gray-700")}>
-                  4
-                </div>
-                <span className="text-[10px] font-bold text-gray-600 dark:text-gray-300">مالی</span>
-              </div>
-            </div>
-            
-            <div className="mt-6 flex flex-col gap-3">
-              <div className="flex justify-between bg-teal-50 dark:bg-teal-900/20 p-3 rounded-xl border border-teal-100 dark:border-teal-900/50">
-                <span className="text-xs font-bold text-teal-800 dark:text-teal-300">وضعیت فعلی:</span>
-                <span className="text-xs font-bold text-teal-700 dark:text-teal-400">{getStatusLabel(patientAppointments[0].status)}</span>
-              </div>
-              <button
-                onClick={() => { triggerHaptic('light'); setSelectedSessionAppointmentId(patientAppointments[0].id); }}
-                className="w-full py-3 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-bold transition-all shadow-lg shadow-teal-600/20 flex items-center justify-center gap-2"
+              <select
+                value={editForm.insuranceId}
+                onChange={(e) => setEditForm((p) => ({ ...p, insuranceId: e.target.value }))}
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold"
               >
-                <PlayCircle className="w-5 h-5" />
-                شروع جلسه درمان / ثبت اقدامات
+                <option value="">آزاد (بدون بیمه)</option>
+                {insurances.map((ins) => (
+                  <option key={ins.id} value={ins.id}>{ins.name} ({toPersianDigits(ins.coveragePercent)}٪)</option>
+                ))}
+              </select>
+              <input
+                value={editForm.allergies}
+                onChange={(e) => setEditForm((p) => ({ ...p, allergies: e.target.value }))}
+                placeholder="آلرژی و حساسیت دارویی"
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+              />
+              <input
+                value={editForm.medicalHistory}
+                onChange={(e) => setEditForm((p) => ({ ...p, medicalHistory: e.target.value }))}
+                placeholder="سوابق پزشکی"
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+              />
+              <div className="flex gap-4 text-xs font-bold">
+                <label className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={editForm.diabetic} onChange={(e) => setEditForm((p) => ({ ...p, diabetic: e.target.checked }))} />
+                  دیابت
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={editForm.bloodPressure} onChange={(e) => setEditForm((p) => ({ ...p, bloodPressure: e.target.checked }))} />
+                  فشار خون
+                </label>
+              </div>
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-teal-600 text-white font-bold text-sm">
+                ذخیره تغییرات
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Print Prescription Modal */}
+      {isRxOpen && (
+        <div className="fixed inset-0 z-[120] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-3xl shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="font-black text-sm flex items-center gap-2"><Pill className="w-4 h-4 text-indigo-600" /> صدور و چاپ نسخه دارویی</h3>
+              <button onClick={() => setIsRxOpen(false)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <textarea
+                rows={5}
+                value={rxText}
+                onChange={(e) => setRxText(e.target.value)}
+                className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+              />
+              <button
+                onClick={handlePrintPrescription}
+                className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm flex items-center justify-center gap-2"
+              >
+                <Printer className="w-4 h-4" /> چاپ نسخه رسمی
               </button>
             </div>
           </div>
-        )}
+        </div>
+      )}
 
-        {/* Timeline */}
-        <PatientTimeline 
-          patientId={patient.id} 
-          onOpenSession={(id) => { triggerHaptic('light'); setSelectedSessionAppointmentId(id); }} 
-        />
-      </div>
-      
       {selectedSessionAppointmentId && (
-        <SessionModal 
-          appointment={appointments.find(a => a.id === selectedSessionAppointmentId)!} 
-          onClose={() => setSelectedSessionAppointmentId(null)} 
+        <SessionModal
+          appointment={appointments.find((a) => a.id === selectedSessionAppointmentId)!}
+          onClose={() => setSelectedSessionAppointmentId(null)}
         />
       )}
     </div>

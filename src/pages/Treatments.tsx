@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Stethoscope, User, Search, ChevronLeft, Plus, Check, Pill, FileText, Beaker, Banknote, ShieldAlert, AlertTriangle, Info } from 'lucide-react';
+import React, { useState, useRef } from 'react';
+import { Stethoscope, User, Search, ChevronLeft, Plus, Check, Pill, FileText, Beaker, Banknote, ShieldAlert, AlertTriangle, Info, Hash } from 'lucide-react';
 import { useAppStore } from '../store';
 import { DentalChart } from '../components/DentalChart';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
@@ -19,6 +19,9 @@ export default function Treatments() {
   const {
     patients,
     doctors,
+    services,
+    canEditPrices,
+    canRecordTreatments,
     updatePatientToothState,
     addTreatmentRecord,
     addLabOrder,
@@ -28,17 +31,23 @@ export default function Treatments() {
   const [step, setStep] = useState<WizardStep>('PATIENT');
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
   const [selectedTooth, setSelectedTooth] = useState<{quadrant: string, number: string | number} | null>(null);
-  const [treatmentTab, setTreatmentTab] = useState<'GENERAL' | 'IMPLANT' | 'ENDO' | 'RESTORATION' | 'PROSTHESIS'>('GENERAL');
+  const [treatmentTab, setTreatmentTab] = useState<'GENERAL' | 'IMPLANT' | 'ENDO' | 'RESTORATION' | 'PROSTHESIS' | 'SURGERY'>('GENERAL');
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submissionIdempotencyKey, setSubmissionIdempotencyKey] = useState<string>('');
+  const [lastTrackingCode, setLastTrackingCode] = useState<string>('');
+  const [validationError, setValidationError] = useState<{ doctor?: string; permission?: string; submit?: string }>({});
+  const submitLockRef = useRef(false);
   
   const [treatmentForm, setTreatmentForm] = useState({
     title: '',
     price: '',
     labCost: '',
+    discount: '',
     addToLab: false,
     addToImplant: false,
     addToFinance: true,
-    doctorId: doctors[0]?.id || 'doc-1',
+    doctorId: '',
   });
 
   const filteredPatients = search 
@@ -47,9 +56,11 @@ export default function Treatments() {
 
   const selectedPatient = patients.find(p => p.id === selectedPatientId);
 
-  const selectedDoctor = doctors.find(d => d.id === treatmentForm.doctorId) || doctors[0];
+  const selectedDoctor = doctors.find(d => d.id === treatmentForm.doctorId) || null;
   const parsedFee = parseNumericInput(treatmentForm.price);
   const parsedLabCost = parseNumericInput(treatmentForm.labCost);
+  const parsedDiscount = canEditPrices ? Math.min(parsedFee, parseNumericInput(treatmentForm.discount)) : 0;
+  const netPatientCharge = Math.max(0, parsedFee - parsedDiscount);
   const estimatedDoctorShare = selectedDoctor
     ? calculateDoctorShare(parsedFee, parsedLabCost, selectedDoctor)
     : 0;
@@ -59,14 +70,18 @@ export default function Treatments() {
     setSelectedPatientId(null);
     setSelectedTooth(null);
     setSearch('');
+    setValidationError({});
+    setLastTrackingCode('');
+    setSubmissionIdempotencyKey('');
     setTreatmentForm({
       title: '',
       price: '',
       labCost: '',
+      discount: '',
       addToLab: false,
       addToImplant: false,
       addToFinance: true,
-      doctorId: doctors[0]?.id || 'doc-1',
+      doctorId: '',
     });
   };
 
@@ -103,12 +118,19 @@ export default function Treatments() {
     return existingState?.surfaces[surface] || false;
   };
 
-  const selectTreatmentAndProceed = (title: string, defaultPrice: string, status: 'HEALTHY' | 'DECAYED' | 'ROOT_CANAL' | 'CROWN' | 'IMPLANT' | 'EXTRACTED' | 'MISSING') => {
+  const selectTreatmentAndProceed = (
+    title: string,
+    defaultPrice: string,
+    status: 'HEALTHY' | 'DECAYED' | 'ROOT_CANAL' | 'CROWN' | 'IMPLANT' | 'EXTRACTED' | 'MISSING',
+    defaultLabCost?: number
+  ) => {
     triggerHaptic('medium');
     setTreatmentForm(prev => ({
       ...prev,
       title,
       price: defaultPrice,
+      labCost: defaultLabCost ? defaultLabCost.toLocaleString() : prev.labCost,
+      discount: '',
     }));
     
     // Optimistically update tooth status
@@ -125,23 +147,53 @@ export default function Treatments() {
       });
     }
 
+    setSubmissionIdempotencyKey(`trt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+    setValidationError({});
+    setLastTrackingCode('');
     setStep('PREVIEW');
   };
 
   const handleFinalConfirm = () => {
     triggerHaptic('light');
+    if (!canRecordTreatments) {
+      setValidationError({
+        permission: 'ثبت درمان بالینی فقط برای پزشک یا مدیر مجاز است.',
+      });
+      return;
+    }
+    if (!selectedDoctor) {
+      setValidationError({
+        doctor: 'لطفاً پزشک معالج را انتخاب کنید.',
+      });
+      return;
+    }
+    setValidationError({});
     setIsConfirmModalOpen(true);
   };
 
   const executeFinalSubmit = async () => {
+    if (submitLockRef.current || isSubmitting) return;
+    if (!canRecordTreatments) {
+      setValidationError({ permission: 'ثبت درمان بالینی فقط برای پزشک یا مدیر مجاز است.' });
+      setIsConfirmModalOpen(false);
+      return;
+    }
+    if (!selectedDoctor || !selectedPatientId || !treatmentForm.title) {
+      setValidationError({ doctor: 'لطفاً پزشک معالج را انتخاب کنید.' });
+      setIsConfirmModalOpen(false);
+      return;
+    }
+
+    submitLockRef.current = true;
+    setIsSubmitting(true);
     triggerHaptic('success');
 
-    if (selectedPatientId && treatmentForm.title) {
+    try {
       const toothNum = selectedTooth ? `${selectedTooth.quadrant}${selectedTooth.number}` : undefined;
-      const docId = selectedDoctor?.id || treatmentForm.doctorId;
+      const docId = selectedDoctor.id;
+      const idemKey = submissionIdempotencyKey || `trt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
-      // 1. Always record clinical production -> computes Doctor Share independently of patient debt!
-      await addTreatmentRecord(
+      const savedTreatment = await addTreatmentRecord(
         {
           patientId: selectedPatientId,
           doctorId: docId,
@@ -151,40 +203,53 @@ export default function Treatments() {
           date: new Date().toISOString(),
           fee: parsedFee,
           labCost: parsedLabCost,
+          discount: parsedDiscount,
+          idempotencyKey: idemKey,
         },
         treatmentForm.addToFinance
       );
 
-      // 2. Optionally create Lab Order
       if (treatmentForm.addToLab) {
         const expected = new Date(Date.now() + 7 * 86400000).toISOString();
         await addLabOrder({
           patientId: selectedPatientId,
           doctorId: docId,
-          labName: 'لابراتوار پارس دنتال',
+          toothNumber: toothNum,
+          labName: 'لابراتوار دیجیتال پارس دنتال',
           type: 'FIXED',
           sentDate: new Date().toISOString(),
           expectedDate: expected,
           cost: parsedLabCost,
           status: 'SENT',
+          idempotencyKey: `${idemKey}:lab`,
         });
       }
 
-      // 3. Optionally create Implant Lifecycle case
       if (treatmentForm.addToImplant) {
         const nextStage = new Date(Date.now() + 90 * 86400000).toISOString();
         await addImplantCase({
           patientId: selectedPatientId,
+          doctorId: docId,
           toothNumber: toothNum || 'UR6',
-          brand: 'Osstem / Straumann',
+          brand: 'Straumann / Osstem',
           stage: 'SURGERY',
+          surgeryDate: new Date().toISOString(),
           nextStageDate: nextStage,
+          idempotencyKey: `${idemKey}:implant`,
         });
       }
-    }
 
-    setIsConfirmModalOpen(false);
-    setStep('CONFIRMATION');
+      setLastTrackingCode(savedTreatment.trackingCode || '');
+      setIsConfirmModalOpen(false);
+      setStep('CONFIRMATION');
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'خطا در ثبت درمان. مجدداً تلاش کنید.';
+      setValidationError({ submit: msg });
+      setIsConfirmModalOpen(false);
+    } finally {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -361,7 +426,8 @@ export default function Treatments() {
                 { id: 'RESTORATION', label: 'ترمیم' },
                 { id: 'ENDO', label: 'عصب‌کشی' },
                 { id: 'IMPLANT', label: 'ایمپلنت' },
-                { id: 'PROSTHESIS', label: 'پروتز' }
+                { id: 'PROSTHESIS', label: 'پروتز' },
+                { id: 'SURGERY', label: 'جراحی' },
               ].map(tab => (
                 <button
                   key={tab.id}
@@ -372,7 +438,7 @@ export default function Treatments() {
                   className={cn(
                     "px-4 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap",
                     treatmentTab === tab.id 
-                      ? "bg-teal-600 text-white shadow-md shadow-teal-500/20"
+                      ? "bg-teal-600 text-white shadow-md shadow-teal-500/20" 
                       : "bg-slate-50 dark:bg-slate-900/50 text-slate-600 hover:bg-slate-100 dark:text-slate-300"
                   )}
                 >
@@ -382,94 +448,75 @@ export default function Treatments() {
             </div>
 
             <div className="space-y-2">
-              {treatmentTab === 'GENERAL' && (
-                <>
-                  <button onClick={() => selectTreatmentAndProceed('کشیدن دندان (Extract)', '800,000', 'EXTRACTED')} className="w-full p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl font-bold text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 text-right flex justify-between items-center">
-                    کشیدن دندان (Extract)
-                    <Plus className="w-4 h-4 text-slate-400" />
-                  </button>
-                  <button onClick={() => selectTreatmentAndProceed('جرم‌گیری بروساژ', '1,200,000', 'HEALTHY')} className="w-full p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl font-bold text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 text-right flex justify-between items-center">
-                    جرم‌گیری
-                    <Plus className="w-4 h-4 text-slate-400" />
-                  </button>
-                </>
-              )}
               {treatmentTab === 'RESTORATION' && (
-                <>
-                  <div className="mb-4">
-                    <p className="text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-2">انتخاب سطوح (الزامی)</p>
-                    <div className="flex gap-2 justify-center flex-wrap">
-                      {[
-                        { id: 'mesial', label: 'M' },
-                        { id: 'distal', label: 'D' },
-                        { id: 'occlusal', label: 'O' },
-                        { id: 'buccal', label: 'B' },
-                        { id: 'lingual', label: 'L' }
-                      ].map(surface => {
-                        const isActive = getToothSurface(surface.id as any);
-                        return (
-                          <button 
-                            key={surface.id} 
-                            onClick={() => handleToggleSurface(surface.id as any)} 
-                            className={cn(
-                              "w-10 h-10 rounded-xl text-xs font-bold border transition-colors shadow-sm flex items-center justify-center",
-                              isActive 
-                                ? "bg-teal-50 dark:bg-teal-900/20 border-teal-500 text-teal-700 dark:text-teal-400"
-                                : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-slate-400"
-                            )}
-                          >
-                            {surface.label}
-                          </button>
-                        );
-                      })}
-                    </div>
+                <div className="mb-4">
+                  <p className="text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-2">انتخاب سطوح (الزامی برای ترمیم)</p>
+                  <div className="flex gap-2 justify-center flex-wrap">
+                    {[
+                      { id: 'mesial', label: 'M' },
+                      { id: 'distal', label: 'D' },
+                      { id: 'occlusal', label: 'O' },
+                      { id: 'buccal', label: 'B' },
+                      { id: 'lingual', label: 'L' }
+                    ].map(surface => {
+                      const isActive = getToothSurface(surface.id as any);
+                      return (
+                        <button 
+                          key={surface.id} 
+                          onClick={() => handleToggleSurface(surface.id as any)} 
+                          className={cn(
+                            "w-10 h-10 rounded-xl text-xs font-bold border transition-colors shadow-sm flex items-center justify-center",
+                            isActive 
+                              ? "bg-teal-50 dark:bg-teal-900/20 border-teal-500 text-teal-700 dark:text-teal-400"
+                              : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-slate-400"
+                          )}
+                        >
+                          {surface.label}
+                        </button>
+                      );
+                    })}
                   </div>
-                  <button onClick={() => selectTreatmentAndProceed('ترمیم کامپوزیت', '1,500,000', 'DECAYED')} className="w-full p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl font-bold text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 text-right flex justify-between items-center">
-                    ترمیم کامپوزیت
-                    <Plus className="w-4 h-4 text-slate-400" />
-                  </button>
-                  <button onClick={() => selectTreatmentAndProceed('ترمیم آمالگام', '1,000,000', 'DECAYED')} className="w-full p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl font-bold text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 text-right flex justify-between items-center">
-                    ترمیم آمالگام
-                    <Plus className="w-4 h-4 text-slate-400" />
-                  </button>
-                </>
+                </div>
               )}
-              {treatmentTab === 'ENDO' && (
-                <>
-                  <button onClick={() => selectTreatmentAndProceed('درمان ریشه (RCT) یک کاناله', '2,500,000', 'ROOT_CANAL')} className="w-full p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl font-bold text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 text-right flex justify-between items-center">
-                    عصب‌کشی یک کانال
-                    <Plus className="w-4 h-4 text-slate-400" />
-                  </button>
-                  <button onClick={() => selectTreatmentAndProceed('درمان ریشه (RCT) دو کاناله', '3,500,000', 'ROOT_CANAL')} className="w-full p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl font-bold text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 text-right flex justify-between items-center">
-                    عصب‌کشی دو کانال
-                    <Plus className="w-4 h-4 text-slate-400" />
-                  </button>
-                </>
-              )}
-              {treatmentTab === 'IMPLANT' && (
-                <>
-                  <button onClick={() => selectTreatmentAndProceed('جراحی فیکسچر ایمپلنت', '15,000,000', 'IMPLANT')} className="w-full p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl font-bold text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 text-right flex justify-between items-center border border-teal-100 dark:border-teal-900">
-                    <span className="flex items-center gap-2"><Pill className="w-4 h-4 text-teal-600" /> کاشت فیکسچر</span>
-                    <Plus className="w-4 h-4 text-teal-600" />
-                  </button>
-                  <button onClick={() => selectTreatmentAndProceed('هیلینگ و قالب‌گیری', '2,000,000', 'IMPLANT')} className="w-full p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl font-bold text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 text-right flex justify-between items-center">
-                    هیلینگ و آنالوگ
-                    <Plus className="w-4 h-4 text-slate-400" />
-                  </button>
-                </>
-              )}
-              {treatmentTab === 'PROSTHESIS' && (
-                <>
-                  <button onClick={() => selectTreatmentAndProceed('روکش PFM', '4,500,000', 'CROWN')} className="w-full p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl font-bold text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 text-right flex justify-between items-center border border-purple-100 dark:border-purple-900/30">
-                    <span className="flex items-center gap-2"><Beaker className="w-4 h-4 text-purple-500" /> قالب‌گیری و روکش</span>
-                    <Plus className="w-4 h-4 text-purple-500" />
-                  </button>
-                  <button onClick={() => selectTreatmentAndProceed('روکش زیرکونیا', '6,500,000', 'CROWN')} className="w-full p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl font-bold text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 text-right flex justify-between items-center">
-                    روکش زیرکونیا تمام سرامیک
-                    <Plus className="w-4 h-4 text-slate-400" />
-                  </button>
-                </>
-              )}
+
+              {services
+                .filter((s) => s.active && s.category === treatmentTab)
+                .map((srv) => {
+                  const mappedStatus =
+                    srv.category === 'ENDO'
+                      ? 'ROOT_CANAL'
+                      : srv.category === 'IMPLANT'
+                        ? 'IMPLANT'
+                        : srv.category === 'PROSTHESIS'
+                          ? 'CROWN'
+                          : srv.category === 'SURGERY'
+                            ? 'EXTRACTED'
+                            : srv.category === 'RESTORATION'
+                              ? 'DECAYED'
+                              : 'HEALTHY';
+                  return (
+                    <button
+                      key={srv.id}
+                      onClick={() =>
+                        selectTreatmentAndProceed(
+                          srv.title,
+                          srv.defaultFee.toLocaleString(),
+                          mappedStatus,
+                          srv.defaultLabCost
+                        )
+                      }
+                      className="w-full p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl font-bold text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-right flex justify-between items-center gap-2"
+                    >
+                      <span>{srv.title}</span>
+                      <span className="flex items-center gap-2 shrink-0">
+                        <span className="text-[11px] font-black text-teal-600 dark:text-teal-400 tabular-nums">
+                          {toPersianDigits(srv.defaultFee.toLocaleString())} تومان
+                        </span>
+                        <Plus className="w-4 h-4 text-slate-400" />
+                      </span>
+                    </button>
+                  );
+                })}
             </div>
           </div>
         </div>
@@ -499,35 +546,110 @@ export default function Treatments() {
             </div>
 
             <div className="space-y-4">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">پزشک معالج</label>
-                <select
-                  value={treatmentForm.doctorId}
-                  onChange={e => setTreatmentForm(p => ({ ...p, doctorId: e.target.value }))}
-                  className="w-full px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-bold"
+              {(!canRecordTreatments || validationError.permission) && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-rose-50 dark:bg-rose-900/20 border border-rose-200 dark:border-rose-800 flex items-center gap-2 text-xs font-bold text-rose-700 dark:text-rose-300"
                 >
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                  <span>{validationError.permission || 'ثبت درمان بالینی فقط برای پزشک یا مدیر مجاز است.'}</span>
+                </div>
+              )}
+
+              {validationError.submit && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-300"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{validationError.submit}</span>
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="treatment-doctor-select"
+                  className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  پزشک معالج <span className="text-rose-500">*</span>
+                </label>
+                <select
+                  id="treatment-doctor-select"
+                  aria-invalid={Boolean(validationError.doctor)}
+                  value={treatmentForm.doctorId}
+                  onChange={e => {
+                    setTreatmentForm(p => ({ ...p, doctorId: e.target.value }));
+                    if (e.target.value) {
+                      setValidationError(v => ({ ...v, doctor: undefined }));
+                    }
+                  }}
+                  className={cn(
+                    "w-full px-3 py-2.5 bg-white dark:bg-slate-900 border rounded-xl text-slate-900 dark:text-white font-bold",
+                    validationError.doctor
+                      ? "border-rose-500 ring-2 ring-rose-500/20"
+                      : "border-slate-200 dark:border-slate-700"
+                  )}
+                >
+                  <option value="">انتخاب پزشک معالج (الزامی)...</option>
                   {doctors.map(doc => (
                     <option key={doc.id} value={doc.id}>
                       {doc.name} — {getShareModelLabel(doc.shareModel, doc.sharePercent, doc.deductLabCost)}
                     </option>
                   ))}
                 </select>
+                {validationError.doctor && (
+                  <p role="alert" className="mt-1.5 text-[11px] font-bold text-rose-600 dark:text-rose-400 flex items-center gap-1">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{validationError.doctor}</span>
+                  </p>
+                )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">تعرفه درمان / کارکرد (تومان)</label>
+                  <label
+                    htmlFor="treatment-price-input"
+                    className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    تعرفه درمان (تومان) {!canEditPrices && '• قفل'}
+                  </label>
                   <input
+                    id="treatment-price-input"
                     type="text"
+                    disabled={!canEditPrices}
                     value={toPersianDigits(treatmentForm.price)}
                     onChange={e => setTreatmentForm(p => ({...p, price: e.target.value}))}
-                    className="w-full px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-base font-bold text-left focus:ring-2 focus:ring-teal-500 tabular-nums"
+                    className="w-full px-3 py-2.5 bg-white dark:bg-slate-900 disabled:opacity-60 border border-slate-200 dark:border-slate-700 rounded-xl text-base font-bold text-left focus:ring-2 focus:ring-teal-500 tabular-nums"
                     dir="ltr"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">هزینه لابراتوار (تومان - اختیاری)</label>
+                  <label
+                    htmlFor="treatment-discount-input"
+                    className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    تخفیف (تومان) {!canEditPrices && '• ویژه مدیر'}
+                  </label>
                   <input
+                    id="treatment-discount-input"
+                    type="text"
+                    disabled={!canEditPrices}
+                    value={toPersianDigits(treatmentForm.discount)}
+                    onChange={e => setTreatmentForm(p => ({...p, discount: e.target.value}))}
+                    placeholder="۰"
+                    className="w-full px-3 py-2.5 bg-white dark:bg-slate-900 disabled:opacity-60 border border-slate-200 dark:border-slate-700 rounded-xl text-base font-bold text-left focus:ring-2 focus:ring-teal-500 tabular-nums"
+                    dir="ltr"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="treatment-lab-input"
+                    className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    هزینه لابراتوار (تومان)
+                  </label>
+                  <input
+                    id="treatment-lab-input"
                     type="text"
                     value={toPersianDigits(treatmentForm.labCost)}
                     onChange={e => setTreatmentForm(p => ({...p, labCost: e.target.value}))}
@@ -542,7 +664,7 @@ export default function Treatments() {
                 <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-900/20 border border-indigo-100 dark:border-indigo-800/40 flex items-center justify-between gap-2">
                   <div>
                     <p className="text-[11px] font-bold text-indigo-800 dark:text-indigo-200">
-                      سهم {selectedDoctor.name} از این کارکرد
+                      سهم {selectedDoctor.name} از این کارکرد • مبلغ خالص بیمار: {toPersianDigits(netPatientCharge.toLocaleString())} تومان
                     </p>
                     <p className="text-[10px] text-indigo-600/80 dark:text-indigo-300/80">
                       مستقل از بدهی یا نحوه پرداخت بیمار محاسبه می‌شود
@@ -617,16 +739,34 @@ export default function Treatments() {
             <Check className="w-8 h-8" />
           </div>
           <h2 className="text-lg font-black text-slate-900 dark:text-white mb-2">درمان با موفقیت ثبت شد</h2>
+          {lastTrackingCode && (
+            <div className="mb-4 px-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center gap-2">
+              <Hash className="w-4 h-4 text-teal-600 shrink-0" />
+              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">کد پیگیری عملیات:</span>
+              <span
+                data-testid="treatment-tracking-code"
+                dir="ltr"
+                className="font-mono text-xs font-black text-teal-700 dark:text-teal-300 tracking-wider select-all"
+              >
+                {lastTrackingCode}
+              </span>
+            </div>
+          )}
           <p className="text-xs text-slate-500 mb-6 text-center max-w-xs">
             اطلاعات درمانی با موفقیت ذخیره شد.
-            {treatmentForm.addToFinance && ' مبلغ به پرونده مالی افزوده شد.'}
+            {treatmentForm.addToFinance && ' مبلغ خالص به پرونده مالی افزوده شد.'}
             {treatmentForm.addToLab && ' پرونده لابراتوار در لیست قرار گرفت.'}
             {treatmentForm.addToImplant && ' پیگیری ایمپلنت فعال شد.'}
           </p>
           
           <div className="flex gap-2 w-full max-w-xs">
             <button
-              onClick={() => setStep('CHART')}
+              onClick={() => {
+                setValidationError({});
+                setLastTrackingCode('');
+                setSubmissionIdempotencyKey('');
+                setStep('CHART');
+              }}
               className="flex-1 px-4 py-3 bg-teal-50 dark:bg-teal-900/20 text-teal-700 dark:text-teal-400 font-bold text-xs rounded-xl hover:bg-teal-100 transition-colors"
             >
               درمان بعدی
@@ -646,7 +786,7 @@ export default function Treatments() {
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
           <div 
             className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm"
-            onClick={() => setIsConfirmModalOpen(false)}
+            onClick={() => !isSubmitting && setIsConfirmModalOpen(false)}
           />
           <div className="relative bg-white dark:bg-slate-900 w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
             <div className="p-5 text-center">
@@ -676,9 +816,22 @@ export default function Treatments() {
                   <span className="font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">{toPersianDigits(estimatedDoctorShare.toLocaleString())} تومان</span>
                 </div>
                 <div className="h-px bg-slate-200 dark:bg-slate-700 w-full my-2"></div>
+                {parsedDiscount > 0 && (
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="text-slate-500">تخفیف اعمال‌شده:</span>
+                    <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                      {toPersianDigits(parsedDiscount.toLocaleString())} تومان
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between items-center text-xs">
                   <span className="text-slate-500">بدهی بیمار:</span>
-                  <span className="font-bold text-slate-900 dark:text-white tabular-nums">{treatmentForm.addToFinance ? toPersianDigits(parsedFee.toLocaleString()) + ' تومان' : 'ثبت نشود'}</span>
+                  <span
+                    data-testid="confirm-modal-patient-debt"
+                    className="font-bold text-slate-900 dark:text-white tabular-nums"
+                  >
+                    {treatmentForm.addToFinance ? toPersianDigits(netPatientCharge.toLocaleString()) + ' تومان' : 'ثبت نشود'}
+                  </span>
                 </div>
                 <div className="flex justify-between items-center text-xs">
                   <span className="text-slate-500">لابراتوار:</span>
@@ -692,19 +845,21 @@ export default function Treatments() {
 
               <div className="flex gap-3">
                 <button
+                  disabled={isSubmitting}
                   onClick={() => {
                     triggerHaptic('light');
                     setIsConfirmModalOpen(false);
                   }}
-                  className="flex-1 py-3.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs rounded-xl transition-colors"
+                  className="flex-1 py-3.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-700 dark:text-slate-300 font-bold text-xs rounded-xl transition-colors"
                 >
                   انصراف و اصلاح
                 </button>
                 <button
+                  disabled={isSubmitting}
                   onClick={executeFinalSubmit}
-                  className="flex-1 py-3.5 bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs rounded-xl shadow-lg shadow-teal-500/30 transition-colors"
+                  className="flex-1 py-3.5 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-lg shadow-teal-500/30 transition-colors"
                 >
-                  تایید قطعی
+                  {isSubmitting ? 'در حال ثبت...' : 'تایید قطعی'}
                 </button>
               </div>
             </div>
