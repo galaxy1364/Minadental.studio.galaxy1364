@@ -4,6 +4,7 @@ import { cn, toPersianDigits, triggerHaptic } from '../utils';
 import { useAppStore } from '../store';
 import { ChequeKind } from '../types';
 import { formatJalaliShort, parseNumericInput, validateSayadiNumber } from '../utils/financeEngine';
+import { PatientSelectorField } from './PatientSelectorField';
 
 interface PaymentModalProps {
   patientId?: string;
@@ -202,27 +203,18 @@ export function PaymentModal({ patientId, defaultAmount = 0, onClose }: PaymentM
         {/* Content */}
         <div className="p-5 flex-1 overflow-y-auto space-y-4 min-h-0">
           {!patientId && (
-            <div>
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1.5">انتخاب بیمار</label>
-              <select
-                value={selectedPatientId}
-                onChange={(e) => {
-                  const newId = e.target.value;
-                  setSelectedPatientId(newId);
-                  const found = patients.find((p) => p.id === newId);
-                  if (found) {
-                    setChequeDetails((s) => ({ ...s, issuerName: `${found.firstName} ${found.lastName}` }));
-                  }
-                }}
-                className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-              >
-                {patients.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.firstName} {p.lastName} — پرونده {toPersianDigits(p.fileNumber)}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <PatientSelectorField
+              label="انتخاب بیمار"
+              accent="amber"
+              testId="payment-patient-selector"
+              value={selectedPatientId}
+              onChange={(newId, found) => {
+                setSelectedPatientId(newId);
+                if (found) {
+                  setChequeDetails((s) => ({ ...s, issuerName: `${found.firstName} ${found.lastName}` }));
+                }
+              }}
+            />
           )}
 
           <div>

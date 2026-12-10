@@ -23,6 +23,7 @@ import { formatJalaliShort } from '../utils/financeEngine';
 import { formatPalmerUnicode, printOfficialClinicReport } from '../utils/exportPrint';
 import { ImplantLifecycle } from '../types';
 import { PalmerToothBadge } from '../components/PalmerToothBadge';
+import { PatientSelectorField } from '../components/PatientSelectorField';
 
 const STAGES: { id: ImplantLifecycle['stage']; label: string }[] = [
   { id: 'SURGERY', label: 'جراحی فیکسچر' },
@@ -639,21 +640,13 @@ export default function Implants() {
               </button>
             </div>
             <form onSubmit={handleCreate} className="p-5 space-y-3.5">
-              <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">بیمار</label>
-                <select
-                  required
-                  value={form.patientId}
-                  onChange={(e) => setForm((p) => ({ ...p, patientId: e.target.value }))}
-                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold"
-                >
-                  {patients.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName} ({toPersianDigits(p.fileNumber)})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <PatientSelectorField
+                label="بیمار"
+                accent="cyan"
+                testId="implant-patient-selector"
+                value={form.patientId}
+                onChange={(id) => setForm((p) => ({ ...p, patientId: id }))}
+              />
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">جراح</label>

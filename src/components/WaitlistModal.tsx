@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { X, Clock, AlertTriangle, User, Calendar as CalendarIcon, Phone, CheckCircle, CalendarPlus } from 'lucide-react';
 import { useAppStore } from '../store';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
+import { PatientSelectorField } from './PatientSelectorField';
 
 interface Props {
   onClose: () => void;
@@ -231,22 +232,16 @@ export function WaitlistModal({ onClose, onSelectForBooking }: Props) {
           ) : (
             <div className="space-y-5 animate-in fade-in zoom-in-95 duration-200 overflow-hidden">
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">
-                  بیمار (دارای پرونده)
-                </label>
-                <select
-                  data-testid="waitlist-patient-select"
+                <PatientSelectorField
+                  label="بیمار (دارای پرونده)"
+                  accent="sky"
+                  allowEmpty
+                  emptyLabel="انتخاب بیمار..."
+                  placeholder="انتخاب یا جست‌وجوی بیمار..."
+                  testId="waitlist-patient-select"
                   value={selectedPatientId}
-                  onChange={(e) => setSelectedPatientId(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-gray-50 dark:bg-gray-800 ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl text-sm focus:ring-2 focus:ring-sky-600"
-                >
-                  <option value="">انتخاب بیمار...</option>
-                  {patients.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName} - {toPersianDigits(p.mobile)}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(id) => setSelectedPatientId(id)}
+                />
               </div>
 
               <div>

@@ -4,10 +4,16 @@ import { Stethoscope, User, Search, ChevronLeft, Plus, Check, Pill, FileText, Be
 import { useAppStore } from '../store';
 import { DentalChart } from '../components/DentalChart';
 import { PalmerToothBadge } from '../components/PalmerToothBadge';
-import { cn, toPersianDigits, triggerHaptic, getPatientMedicalFlags } from '../utils';
+import { cn, toPersianDigits, triggerHaptic, getPatientMedicalFlags, searchPatients } from '../utils';
 import { isSameDay, format } from 'date-fns-jalali';
+import { useRecentPatients } from '../components/PatientSelectorField';
 
-import { calculateDoctorShare, getShareModelLabel, parseNumericInput } from '../utils/financeEngine';
+import {
+  calculateDoctorShare,
+  getMonthlyDoctorProductionBefore,
+  getShareModelLabel,
+  parseNumericInput,
+} from '../utils/financeEngine';
 
 type WizardStep = 'PATIENT' | 'CHART' | 'TREATMENT_DETAILS' | 'PREVIEW' | 'CONFIRMATION';
 
@@ -105,8 +111,10 @@ export default function Treatments() {
       .slice(0, 6);
   }, [appointments, currentUser?.role, loggedInDoctor]);
 
-  const filteredPatients = search 
-    ? patients.filter(p => p.firstName.includes(search) || p.lastName.includes(search) || p.fileNumber.includes(search))
+  const recentPatients = useRecentPatients(6);
+
+  const filteredPatients = search.trim()
+    ? searchPatients(patients, search).slice(0, 15)
     : [];
 
   const selectedPatient = patients.find(p => p.id === selectedPatientId);
@@ -136,8 +144,18 @@ export default function Treatments() {
   const parsedLabCost = parseNumericInput(treatmentForm.labCost);
   const parsedDiscount = canEditPrices ? Math.min(parsedFee, parseNumericInput(treatmentForm.discount)) : 0;
   const netPatientCharge = Math.max(0, parsedFee - parsedDiscount);
+  const monthlyProductionBefore = React.useMemo(
+    () =>
+      selectedDoctor
+        ? getMonthlyDoctorProductionBefore(treatmentRecords, selectedDoctor.id, new Date().toISOString())
+        : 0,
+    [treatmentRecords, selectedDoctor]
+  );
   const estimatedDoctorShare = selectedDoctor
-    ? calculateDoctorShare(parsedFee, parsedLabCost, selectedDoctor)
+    ? calculateDoctorShare(parsedFee, parsedLabCost, selectedDoctor, undefined, undefined, {
+        category: treatmentTab,
+        monthlyProductionBefore,
+      })
     : 0;
 
   const resetWizard = () => {
@@ -544,23 +562,23 @@ export default function Treatments() {
 
       {/* STEP 1: PATIENT SELECTION */}
       {step === 'PATIENT' && (
-        <div className="animate-in fade-in slide-in-from-bottom-4">
-          <div className="relative mb-4">
-            <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+        <div className="animate-in fade-in slide-in-from-bottom-4 space-y-3">
+          <div className="relative">
+            <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-violet-500" />
             <input
               type="text"
               placeholder="جستجو و انتخاب بیمار..."
-              className="w-full pl-3 pr-9 py-2.5 bg-white dark:bg-slate-800 border-none rounded-xl text-base focus:ring-2 focus:ring-teal-500 shadow-sm ring-1 ring-slate-900/5 dark:ring-slate-100/10"
+              className="w-full pl-3 pr-9 py-2.5 bg-white dark:bg-slate-800 border-none rounded-xl text-base focus:ring-2 focus:ring-violet-600 shadow-sm ring-1 ring-violet-200/70 dark:ring-slate-100/10"
               value={search}
-              onChange={e => setSearch(e.target.value)}
+              onChange={(e) => setSearch(e.target.value)}
               dir="rtl"
             />
           </div>
 
           {search && filteredPatients.length > 0 && (
-            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm ring-1 ring-slate-900/5 overflow-hidden">
+            <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm ring-1 ring-violet-200/70 dark:ring-slate-700 overflow-hidden">
               {filteredPatients.map((p, index) => (
-                <button 
+                <button
                   key={p.id}
                   onClick={() => {
                     triggerHaptic('light');
@@ -569,32 +587,38 @@ export default function Treatments() {
                     setStep('CHART');
                   }}
                   className={cn(
-                    "w-full flex items-center justify-between p-3 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors text-right",
-                    index !== filteredPatients.length - 1 && "border-b border-slate-100 dark:border-slate-700/50"
+                    'w-full flex items-center justify-between gap-3 p-3.5 hover:bg-violet-50/70 dark:hover:bg-slate-700/50 transition-colors text-right',
+                    index !== filteredPatients.length - 1 && 'border-b border-slate-100 dark:border-slate-700/50'
                   )}
                 >
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-full bg-teal-100 text-teal-700 flex items-center justify-center font-bold text-xs">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="w-9 h-9 rounded-xl bg-violet-100 dark:bg-violet-900/50 text-violet-700 dark:text-violet-300 flex items-center justify-center font-bold text-xs shrink-0">
                       {p.firstName[0]}
                     </div>
-                    <div>
-                      <div className="font-bold text-xs text-slate-900 dark:text-white">{p.firstName} {p.lastName}</div>
-                      <div className="text-[10px] text-slate-500 mt-0.5">{toPersianDigits(p.mobile)}</div>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-black text-sm text-slate-900 dark:text-white leading-snug break-words">
+                        {p.firstName} {p.lastName}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                        {toPersianDigits(p.mobile)}
+                      </div>
                     </div>
                   </div>
-                  <div className="text-[10px] font-mono text-slate-400 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-md">
+                  <div className="text-[10px] font-mono text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-900/30 px-2 py-1 rounded-md shrink-0">
                     {toPersianDigits(p.fileNumber)}
                   </div>
                 </button>
               ))}
             </div>
           )}
-          
+
           {!search && (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {todayChairsideQueue.length > 0 && (
-                <div className="bg-white dark:bg-slate-800 rounded-2xl p-3 border border-slate-100 dark:border-slate-700 space-y-2">
-                  <p className="text-[11px] font-black text-slate-700 dark:text-slate-200">بیماران نوبت امروز (انتخاب یک‌لمسی):</p>
+                <div className="bg-white dark:bg-slate-800 rounded-2xl p-3 border border-violet-100 dark:border-slate-700 space-y-2">
+                  <p className="text-[11px] font-black text-slate-700 dark:text-slate-200">
+                    بیماران نوبت امروز (انتخاب یک‌لمسی):
+                  </p>
                   <div className="flex flex-wrap gap-1.5">
                     {todayChairsideQueue.map((appt) => {
                       const pt = appt.patientId ? patients.find((x) => x.id === appt.patientId) : undefined;
@@ -608,20 +632,56 @@ export default function Treatments() {
                             setSelectedPatientId(pt.id);
                             setStep('CHART');
                           }}
-                          className="px-3 py-2 rounded-xl bg-teal-50 dark:bg-teal-900/30 text-teal-800 dark:text-teal-200 text-xs font-bold border border-teal-200/70 dark:border-teal-800 flex items-center gap-1.5"
+                          className="px-3 py-2 rounded-xl bg-violet-50 dark:bg-violet-900/30 text-violet-800 dark:text-violet-200 text-xs font-bold border border-violet-200/70 dark:border-violet-800 flex items-center gap-1.5"
                         >
                           <span>{pt.firstName} {pt.lastName}</span>
-                          <span className="font-mono text-[10px] opacity-75">({toPersianDigits(pt.fileNumber)})</span>
+                          <span className="font-mono text-[10px] opacity-75">
+                            ({toPersianDigits(pt.fileNumber)})
+                          </span>
                         </button>
                       );
                     })}
                   </div>
                 </div>
               )}
-              <div className="flex flex-col items-center justify-center py-6 opacity-60">
-                <User className="w-10 h-10 text-slate-300 mb-2" />
-                <p className="text-xs font-medium text-slate-500">یا نام یا شماره پرونده بیمار را جستجو کنید</p>
-              </div>
+
+              {recentPatients.length > 0 && (
+                <div
+                  data-testid="treatments-recent-patients"
+                  className="bg-white dark:bg-slate-800 rounded-2xl p-3 border border-slate-200/80 dark:border-slate-700 space-y-2"
+                >
+                  <p className="text-[11px] font-black text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-violet-600" />
+                    بیماران اخیر کلینیک
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {recentPatients.map((rp) => (
+                      <button
+                        key={rp.id}
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setSelectedPatientId(rp.id);
+                          setStep('CHART');
+                        }}
+                        className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50/90 dark:bg-slate-900/60 hover:bg-violet-50 dark:hover:bg-violet-950/30 border border-slate-200/70 dark:border-slate-700 text-right transition-colors"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-black text-slate-900 dark:text-white leading-snug break-words">
+                            {rp.firstName} {rp.lastName}
+                          </p>
+                          <p className="text-[10px] text-slate-500 font-mono mt-0.5">
+                            {toPersianDigits(rp.mobile)}
+                          </p>
+                        </div>
+                        <span className="text-[10px] font-mono font-bold text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-900/30 px-1.5 py-0.5 rounded shrink-0">
+                          {toPersianDigits(rp.fileNumber)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

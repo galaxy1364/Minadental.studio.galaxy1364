@@ -175,7 +175,18 @@ export interface TreatmentSession {
   notes?: string;
 }
 
-export type DoctorShareModel = 'NET_AFTER_LAB_HALF' | 'PERCENTAGE' | 'FIXED_PER_PROCEDURE';
+export type DoctorShareModel =
+  | 'NET_AFTER_LAB_HALF'
+  | 'PERCENTAGE'
+  | 'FIXED_PER_PROCEDURE'
+  | 'CATEGORY_PERCENTAGE'
+  | 'HYBRID_FIXED_PLUS_PERCENT'
+  | 'TIERED_PROGRESSIVE';
+
+export interface DoctorTierRule {
+  upTo: number | null;
+  percent: number;
+}
 
 export interface DoctorProfile {
   id: string;
@@ -186,6 +197,9 @@ export interface DoctorProfile {
   sharePercent: number;
   deductLabCost: boolean;
   defaultFixedFee?: number;
+  categoryRates?: Partial<Record<'GENERAL' | 'RESTORATION' | 'ENDO' | 'IMPLANT' | 'PROSTHESIS' | 'SURGERY', number>>;
+  hybridBaseFee?: number;
+  tieredRates?: DoctorTierRule[];
   mobile?: string;
   email?: string;
 }

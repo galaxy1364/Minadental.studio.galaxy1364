@@ -255,7 +255,14 @@ export function createApp() {
         !isNonEmptyString(id, 128) ||
         !isNonEmptyString(b.name, 120) ||
         !isNonEmptyString(b.specialty, 120) ||
-        !['NET_AFTER_LAB_HALF', 'PERCENTAGE', 'FIXED_PER_PROCEDURE'].includes(b.shareModel) ||
+        ![
+          'NET_AFTER_LAB_HALF',
+          'PERCENTAGE',
+          'FIXED_PER_PROCEDURE',
+          'CATEGORY_PERCENTAGE',
+          'HYBRID_FIXED_PLUS_PERCENT',
+          'TIERED_PROGRESSIVE',
+        ].includes(b.shareModel) ||
         !isNonNegativeNumber(b.sharePercent) ||
         b.sharePercent > 100
       ) {

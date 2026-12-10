@@ -125,10 +125,22 @@ export function isValidNationalId(nationalId: string): boolean {
   return (remainder < 2 && check === remainder) || (remainder >= 2 && check === 11 - remainder);
 }
 
+export function normalizePersianSearch(input: string): string {
+  return toEnglishDigits(input)
+    .replace(/[\u064A\u0649]/g, 'ی')
+    .replace(/\u0643/g, 'ک')
+    .replace(/\u0629/g, 'ه')
+    .replace(/[\u064B-\u065F\u0670\u200C]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
 export function searchPatients(patients: any[], query: string) {
   if (!query) return patients;
 
-  const trimmed = toEnglishDigits(query).trim().toLowerCase();
+  const trimmed = normalizePersianSearch(query);
+  if (!trimmed) return patients;
   const normalizedQuery = normalizePhone(trimmed) || trimmed;
 
   return patients.filter((patient) => {
@@ -137,11 +149,12 @@ export function searchPatients(patients: any[], query: string) {
     if (mobileNorm && mobileNorm === normalizedQuery) return true;
     if (secondaryNorm && secondaryNorm === normalizedQuery) return true;
     if (patient.mobile && toEnglishDigits(patient.mobile).includes(trimmed)) return true;
-    if (patient.nationalId && toEnglishDigits(patient.nationalId) === trimmed) return true;
-    if (patient.fileNumber && toEnglishDigits(patient.fileNumber).toLowerCase() === trimmed) return true;
+    if (patient.secondaryPhone && toEnglishDigits(patient.secondaryPhone).includes(trimmed)) return true;
+    if (patient.nationalId && toEnglishDigits(patient.nationalId).includes(trimmed)) return true;
+    if (patient.fileNumber && normalizePersianSearch(patient.fileNumber).includes(trimmed)) return true;
     if (patient.id && patient.id === trimmed) return true;
 
-    const fullName = `${patient.firstName || ''} ${patient.lastName || ''}`.toLowerCase();
+    const fullName = normalizePersianSearch(`${patient.firstName || ''} ${patient.lastName || ''}`);
     if (fullName.includes(trimmed)) return true;
 
     return false;

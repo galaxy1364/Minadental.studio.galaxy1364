@@ -30,9 +30,9 @@ import { v4 as uuidv4 } from 'uuid';
 import { db, auth, authFetch, signInWithGoogle, signOutUser, OperationType, handleFirestoreError } from './lib/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { doc, setDoc, deleteDoc } from 'firebase/firestore';
-import { calculateDoctorShare } from './utils/financeEngine';
+import { calculateDoctorShare, getMonthlyDoctorProductionBefore } from './utils/financeEngine';
 import { findAppointmentConflict, normalizeMobile } from './utils/appointmentEngine';
-import { addDays } from 'date-fns-jalali';
+import { addDays, format } from 'date-fns-jalali';
 
 const sanitizeForFirestore = (obj: any): any => JSON.parse(JSON.stringify(obj));
 
@@ -713,7 +713,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
               email: firebaseUser.email || undefined,
               avatar: firebaseUser.photoURL || undefined,
             },
-            doctors: Array.isArray(data.doctors) && data.doctors.length > 0 ? data.doctors : prev.doctors,
+            doctors:
+              Array.isArray(data.doctors) && data.doctors.length > 0
+                ? data.doctors.map((remoteDoc: DoctorProfile) => {
+                    const localDoc = prev.doctors.find((d) => d.id === remoteDoc.id);
+                    return localDoc
+                      ? {
+                          ...remoteDoc,
+                          categoryRates: localDoc.categoryRates ?? remoteDoc.categoryRates,
+                          hybridBaseFee: localDoc.hybridBaseFee ?? remoteDoc.hybridBaseFee,
+                          tieredRates: localDoc.tieredRates ?? remoteDoc.tieredRates,
+                        }
+                      : remoteDoc;
+                  })
+                : prev.doctors,
             patients:
               Array.isArray(data.patients) && data.patients.length > 0
                 ? data.patients.map((p: any) => ({
@@ -1709,18 +1722,44 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const existing = state.doctors.find((d) => d.id === id);
     if (!existing) return;
     const updatedDoc = { ...existing, ...updates };
+
+    const docRecordsChrono = state.treatmentRecords
+      .filter((tr) => tr.doctorId === id)
+      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
+    const monthlyCumulativeByMonth = new Map<string, number>();
+    const recomputedById = new Map<string, number>();
+
+    for (const tr of docRecordsChrono) {
+      let monthKey = 'unknown';
+      try {
+        const d = new Date(tr.date);
+        if (!Number.isNaN(d.getTime())) monthKey = format(d, 'yyyy-MM');
+      } catch {
+        monthKey = 'unknown';
+      }
+      const before = monthlyCumulativeByMonth.get(monthKey) || 0;
+      const share = calculateDoctorShare(
+        tr.fee,
+        tr.labCost,
+        updatedDoc,
+        tr.overrideShareModel,
+        tr.fixedDoctorFee,
+        {
+          category: tr.category,
+          monthlyProductionBefore: before,
+        }
+      );
+      recomputedById.set(tr.id, share);
+      monthlyCumulativeByMonth.set(monthKey, before + Math.max(0, Number(tr.fee) || 0));
+    }
+
     const updatedRecords = state.treatmentRecords.map((tr) =>
       tr.doctorId !== id
         ? tr
         : {
             ...tr,
-            calculatedDoctorShare: calculateDoctorShare(
-              tr.fee,
-              tr.labCost,
-              updatedDoc,
-              tr.overrideShareModel,
-              tr.fixedDoctorFee
-            ),
+            calculatedDoctorShare: recomputedById.get(tr.id) ?? tr.calculatedDoctorShare,
           }
     );
 
@@ -1752,12 +1791,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (cached) return cached;
     }
 
+    const monthlyProductionBefore = getMonthlyDoctorProductionBefore(
+      state.treatmentRecords,
+      doctor.id,
+      recordData.date
+    );
+
     const calculatedDoctorShare = calculateDoctorShare(
       recordData.fee,
       recordData.labCost,
       doctor,
       recordData.overrideShareModel,
-      recordData.fixedDoctorFee
+      recordData.fixedDoctorFee,
+      {
+        category: recordData.category,
+        monthlyProductionBefore,
+      }
     );
 
     const trackingCode = recordData.trackingCode || generateTrackingCode('TRT');

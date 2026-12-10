@@ -16,12 +16,25 @@ import { DoctorShareModel } from '../../types';
 import { cn, toPersianDigits, triggerHaptic } from '../../utils';
 import {
   calculateDoctorShare,
+  DEFAULT_DOCTOR_CATEGORY_RATES,
+  DEFAULT_DOCTOR_TIERED_RATES,
   formatJalaliShort,
+  getMonthlyDoctorProductionBefore,
   getPatientFinancialSummary,
   getShareModelLabel,
   parseNumericInput,
 } from '../../utils/financeEngine';
 import { printOfficialClinicReport } from '../../utils/exportPrint';
+import { PatientSelectorField } from '../PatientSelectorField';
+
+const TREATMENT_CATEGORY_LABELS: { id: 'GENERAL' | 'RESTORATION' | 'ENDO' | 'IMPLANT' | 'PROSTHESIS' | 'SURGERY'; label: string }[] = [
+  { id: 'GENERAL', label: 'معاینه / عمومی' },
+  { id: 'RESTORATION', label: 'ترمیم و زیبایی' },
+  { id: 'ENDO', label: 'عصب‌کشی (اندو)' },
+  { id: 'IMPLANT', label: 'ایمپلنت' },
+  { id: 'PROSTHESIS', label: 'پروتز و روکش' },
+  { id: 'SURGERY', label: 'جراحی' },
+];
 
 interface DoctorShareManagerProps {
   searchQuery?: string;
@@ -47,6 +60,13 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
   const [isAddProductionOpen, setIsAddProductionOpen] = useState(false);
   const [isAddPayoutOpen, setIsAddPayoutOpen] = useState(false);
   const [isAddDoctorOpen, setIsAddDoctorOpen] = useState(false);
+  const [isSimulatorOpen, setIsSimulatorOpen] = useState(false);
+  const [simForm, setSimForm] = useState({
+    fee: '10000000',
+    labCost: '2000000',
+    category: 'PROSTHESIS' as 'GENERAL' | 'RESTORATION' | 'ENDO' | 'IMPLANT' | 'PROSTHESIS' | 'SURGERY',
+    monthlyBefore: '60000000',
+  });
   const [isSubmittingPayout, setIsSubmittingPayout] = useState(false);
   const submitPayoutLockRef = useRef(false);
   const payoutIdemKeyRef = useRef(`dpo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
@@ -140,14 +160,59 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
     const fee = parseNumericInput(prodForm.fee);
     const lab = parseNumericInput(prodForm.labCost);
     const fixed = parseNumericInput(prodForm.fixedDoctorFee);
+    const monthlyBefore = getMonthlyDoctorProductionBefore(
+      treatmentRecords,
+      doc.id,
+      new Date().toISOString()
+    );
     return calculateDoctorShare(
       fee,
       lab,
       doc,
       prodForm.useCustomFixedFee ? 'FIXED_PER_PROCEDURE' : undefined,
-      prodForm.useCustomFixedFee ? fixed : undefined
+      prodForm.useCustomFixedFee ? fixed : undefined,
+      {
+        category: prodForm.category,
+        monthlyProductionBefore: monthlyBefore,
+      }
     );
-  }, [prodForm, doctors]);
+  }, [prodForm, doctors, treatmentRecords]);
+
+  const activeDoctorMonthlyProduction = useMemo(() => {
+    if (!activeDoctor) return 0;
+    return getMonthlyDoctorProductionBefore(
+      treatmentRecords,
+      activeDoctor.id,
+      new Date().toISOString()
+    );
+  }, [activeDoctor, treatmentRecords]);
+
+  const simulatorResults = useMemo(() => {
+    const fee = parseNumericInput(simForm.fee);
+    const lab = parseNumericInput(simForm.labCost);
+    const monthlyBefore = parseNumericInput(simForm.monthlyBefore);
+    const baseDoctor = activeDoctor || doctors[0];
+    if (!baseDoctor) return [];
+    const ctx = { category: simForm.category, monthlyProductionBefore: monthlyBefore };
+    const models: { model: DoctorShareModel; title: string; subtitle: string }[] = [
+      { model: 'NET_AFTER_LAB_HALF', title: '(کارکرد − لابراتوار) ÷ ۲', subtitle: 'فرمول استاندارد و پیش‌فرض مطب' },
+      { model: 'PERCENTAGE', title: `درصدی (${toPersianDigits(baseDoctor.sharePercent || 50)}٪)`, subtitle: baseDoctor.deductLabCost ? 'با کسر لابراتوار' : 'از کل کارکرد' },
+      { model: 'CATEGORY_PERCENTAGE', title: 'هوشمند بر اساس نوع درمان', subtitle: TREATMENT_CATEGORY_LABELS.find((c) => c.id === simForm.category)?.label || '' },
+      { model: 'HYBRID_FIXED_PLUS_PERCENT', title: 'ترکیبی (کف ثابت + درصد مازاد)', subtitle: `کف ${toPersianDigits((baseDoctor.hybridBaseFee || 2000000).toLocaleString())} ت` },
+      { model: 'TIERED_PROGRESSIVE', title: 'پلکانی تشویقی ماهانه', subtitle: `کارکرد قبلی ماه: ${toPersianDigits(monthlyBefore.toLocaleString())} ت` },
+    ];
+    return models.map((item) => {
+      const doctorSample = {
+        ...baseDoctor,
+        shareModel: item.model,
+        hybridBaseFee: baseDoctor.hybridBaseFee ?? 2000000,
+      };
+      return {
+        ...item,
+        share: calculateDoctorShare(fee, lab, doctorSample, item.model, undefined, ctx),
+      };
+    });
+  }, [simForm, activeDoctor, doctors]);
 
   const handleAddProduction = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -422,6 +487,23 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
             چاپ صورت‌حساب
           </button>
           <button
+            type="button"
+            data-testid="doctor-share-simulator-toggle"
+            onClick={() => {
+              triggerHaptic('light');
+              setIsSimulatorOpen((v) => !v);
+            }}
+            className={cn(
+              'flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-colors',
+              isSimulatorOpen
+                ? 'bg-amber-600 text-white'
+                : 'bg-amber-50 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+            )}
+          >
+            <Calculator className="w-3.5 h-3.5" />
+            شبیه‌ساز مقایسه مدل‌ها
+          </button>
+          <button
             onClick={() => {
               triggerHaptic('light');
               if (activeDoctor) {
@@ -436,6 +518,103 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
           </button>
         </div>
       </div>
+
+      {/* Interactive Share Comparison Simulator */}
+      {isSimulatorOpen && (
+        <div
+          data-testid="doctor-share-simulator"
+          className="bg-white dark:bg-slate-800 rounded-2xl border border-amber-200 dark:border-amber-800/70 p-4 space-y-3 shadow-sm"
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <h4 className="font-black text-sm text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Calculator className="w-4 h-4 text-amber-600" />
+                شبیه‌ساز مقایسه هوشمند سهم پزشک (مستقل از بدهی بیمار)
+              </h4>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                مبلغ کارکرد و لابراتوار فرضی را وارد کنید تا خروجی تمام مدل‌های سهم‌بندی کنار هم مقایسه شود.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsSimulatorOpen(false)}
+              className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-500"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">کارکرد کل (تومان)</label>
+              <input
+                type="text"
+                dir="ltr"
+                data-testid="sim-fee-input"
+                value={simForm.fee ? parseNumericInput(simForm.fee).toLocaleString() : ''}
+                onChange={(e) => setSimForm((s) => ({ ...s, fee: e.target.value }))}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-left"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">هزینه لابراتوار (تومان)</label>
+              <input
+                type="text"
+                dir="ltr"
+                data-testid="sim-lab-input"
+                value={simForm.labCost ? parseNumericInput(simForm.labCost).toLocaleString() : ''}
+                onChange={(e) => setSimForm((s) => ({ ...s, labCost: e.target.value }))}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-left"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">دسته درمان</label>
+              <select
+                value={simForm.category}
+                onChange={(e) => setSimForm((s) => ({ ...s, category: e.target.value as any }))}
+                className="w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+              >
+                {TREATMENT_CATEGORY_LABELS.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">کارکرد قبلی ماه (تومان)</label>
+              <input
+                type="text"
+                dir="ltr"
+                value={simForm.monthlyBefore ? parseNumericInput(simForm.monthlyBefore).toLocaleString() : ''}
+                onChange={(e) => setSimForm((s) => ({ ...s, monthlyBefore: e.target.value }))}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-left"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+            {simulatorResults.map((row) => (
+              <div
+                key={row.model}
+                data-testid={`sim-result-${row.model}`}
+                className={cn(
+                  'p-3 rounded-xl border space-y-1',
+                  row.model === 'NET_AFTER_LAB_HALF'
+                    ? 'bg-teal-50/70 dark:bg-teal-950/30 border-teal-200 dark:border-teal-800'
+                    : 'bg-slate-50 dark:bg-slate-900/60 border-slate-200/80 dark:border-slate-700'
+                )}
+              >
+                <p className="text-[11px] font-black text-slate-800 dark:text-slate-100">{row.title}</p>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">{row.subtitle}</p>
+                <p className="text-sm font-black text-amber-700 dark:text-amber-300 tabular-nums pt-1" dir="ltr">
+                  {toPersianDigits(row.share.toLocaleString())} <span className="text-[10px] font-normal">تومان</span>
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Active Doctor Formula Configurator */}
       {activeDoctor && (
@@ -464,77 +643,217 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
           </div>
 
           {isConfigOpen && (
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-700/60 grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">مدل محاسبه</label>
-                <select
-                  value={activeDoctor.shareModel}
-                  onChange={(e) => {
-                    const model = e.target.value as DoctorShareModel;
-                    updateDoctorProfile(activeDoctor.id, {
-                      shareModel: model,
-                      ...(model === 'NET_AFTER_LAB_HALF' ? { sharePercent: 50, deductLabCost: true } : {}),
-                    });
-                    triggerHaptic('light');
-                  }}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold"
-                >
-                  <option value="NET_AFTER_LAB_HALF">(کل کارکرد − لابراتوار) ÷ ۲</option>
-                  <option value="PERCENTAGE">درصد اختصاصی از کارکرد</option>
-                  <option value="FIXED_PER_PROCEDURE">دستمزد ثابت هر درمان/جراحی</option>
-                </select>
-              </div>
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-700/60 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">مدل محاسبه</label>
+                  <select
+                    data-testid="doctor-share-model-select"
+                    value={activeDoctor.shareModel}
+                    onChange={(e) => {
+                      const model = e.target.value as DoctorShareModel;
+                      updateDoctorProfile(activeDoctor.id, {
+                        shareModel: model,
+                        ...(model === 'NET_AFTER_LAB_HALF' ? { sharePercent: 50, deductLabCost: true } : {}),
+                        ...(model === 'CATEGORY_PERCENTAGE' && !activeDoctor.categoryRates
+                          ? { categoryRates: { ...DEFAULT_DOCTOR_CATEGORY_RATES }, deductLabCost: true }
+                          : {}),
+                        ...(model === 'HYBRID_FIXED_PLUS_PERCENT'
+                          ? { hybridBaseFee: activeDoctor.hybridBaseFee ?? 2_000_000, deductLabCost: true }
+                          : {}),
+                        ...(model === 'TIERED_PROGRESSIVE' && (!activeDoctor.tieredRates || activeDoctor.tieredRates.length === 0)
+                          ? { tieredRates: DEFAULT_DOCTOR_TIERED_RATES.map((t) => ({ ...t })), deductLabCost: true }
+                          : {}),
+                      });
+                      triggerHaptic('light');
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold"
+                  >
+                    <option value="NET_AFTER_LAB_HALF">(کل کارکرد − لابراتوار) ÷ ۲</option>
+                    <option value="PERCENTAGE">درصد اختصاصی از کارکرد</option>
+                    <option value="FIXED_PER_PROCEDURE">دستمزد ثابت هر درمان/جراحی</option>
+                    <option value="CATEGORY_PERCENTAGE">درصد هوشمند بر اساس نوع درمان</option>
+                    <option value="HYBRID_FIXED_PLUS_PERCENT">ترکیبی (کف ثابت + درصد مازاد)</option>
+                    <option value="TIERED_PROGRESSIVE">پلکانی تشویقی ماهانه (جلالی)</option>
+                  </select>
+                </div>
 
-              {activeDoctor.shareModel !== 'FIXED_PER_PROCEDURE' ? (
-                <>
-                  <div>
+                {activeDoctor.shareModel === 'FIXED_PER_PROCEDURE' ? (
+                  <div className="sm:col-span-2">
                     <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
-                      درصد سهم پزشک ({toPersianDigits(activeDoctor.sharePercent)}٪)
+                      دستمزد ثابت پیش‌فرض هر جراحی/درمان (تومان)
                     </label>
                     <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={activeDoctor.sharePercent}
+                      type="text"
+                      dir="ltr"
+                      value={activeDoctor.defaultFixedFee ? activeDoctor.defaultFixedFee.toLocaleString() : ''}
                       onChange={(e) =>
                         updateDoctorProfile(activeDoctor.id, {
-                          sharePercent: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                          defaultFixedFee: parseNumericInput(e.target.value),
                         })
                       }
                       className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-mono font-bold text-left"
-                      dir="ltr"
                     />
                   </div>
-                  <div className="flex items-end">
-                    <label className="flex items-center gap-2 p-2.5 w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer text-xs font-bold">
-                      <input
-                        type="checkbox"
-                        checked={activeDoctor.deductLabCost}
-                        onChange={(e) =>
-                          updateDoctorProfile(activeDoctor.id, { deductLabCost: e.target.checked })
-                        }
-                        className="w-4 h-4 text-teal-600 rounded"
-                      />
-                      کسر هزینه لابراتوار پیش از درصد
-                    </label>
+                ) : (
+                  <>
+                    {activeDoctor.shareModel === 'HYBRID_FIXED_PLUS_PERCENT' ? (
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                          کف دستمزد ثابت هر درمان (تومان)
+                        </label>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={(activeDoctor.hybridBaseFee ?? 2_000_000).toLocaleString()}
+                          onChange={(e) =>
+                            updateDoctorProfile(activeDoctor.id, {
+                              hybridBaseFee: parseNumericInput(e.target.value),
+                            })
+                          }
+                          className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-mono font-bold text-left"
+                        />
+                      </div>
+                    ) : null}
+
+                    {activeDoctor.shareModel !== 'CATEGORY_PERCENTAGE' && activeDoctor.shareModel !== 'TIERED_PROGRESSIVE' && (
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                          {activeDoctor.shareModel === 'HYBRID_FIXED_PLUS_PERCENT'
+                            ? `درصد مازاد بر کف (${toPersianDigits(activeDoctor.sharePercent)}٪)`
+                            : `درصد سهم پزشک (${toPersianDigits(activeDoctor.sharePercent)}٪)`}
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={activeDoctor.sharePercent}
+                          onChange={(e) =>
+                            updateDoctorProfile(activeDoctor.id, {
+                              sharePercent: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                            })
+                          }
+                          className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-mono font-bold text-left"
+                          dir="ltr"
+                        />
+                      </div>
+                    )}
+
+                    <div className="flex items-end">
+                      <label className="flex items-center gap-2 p-2.5 w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer text-xs font-bold">
+                        <input
+                          type="checkbox"
+                          checked={activeDoctor.deductLabCost}
+                          onChange={(e) =>
+                            updateDoctorProfile(activeDoctor.id, { deductLabCost: e.target.checked })
+                          }
+                          className="w-4 h-4 text-teal-600 rounded"
+                        />
+                        کسر هزینه لابراتوار پیش از محاسبه
+                      </label>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {activeDoctor.shareModel === 'CATEGORY_PERCENTAGE' && (
+                <div
+                  data-testid="doctor-category-rates-editor"
+                  className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700 space-y-2"
+                >
+                  <p className="text-xs font-black text-slate-800 dark:text-slate-200">
+                    نرخ درصد سهم بر اساس نوع درمان:
+                  </p>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {TREATMENT_CATEGORY_LABELS.map((cat) => {
+                      const val = activeDoctor.categoryRates?.[cat.id] ?? DEFAULT_DOCTOR_CATEGORY_RATES[cat.id];
+                      return (
+                        <div key={cat.id} className="flex items-center justify-between gap-2 bg-white dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                          <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">{cat.label}</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            dir="ltr"
+                            value={val}
+                            onChange={(e) =>
+                              updateDoctorProfile(activeDoctor.id, {
+                                categoryRates: {
+                                  ...DEFAULT_DOCTOR_CATEGORY_RATES,
+                                  ...(activeDoctor.categoryRates || {}),
+                                  [cat.id]: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                                },
+                              })
+                            }
+                            className="w-14 px-1.5 py-1 rounded bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-center"
+                          />
+                        </div>
+                      );
+                    })}
                   </div>
-                </>
-              ) : (
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
-                    دستمزد ثابت پیش‌فرض هر جراحی/درمان (تومان)
-                  </label>
-                  <input
-                    type="text"
-                    dir="ltr"
-                    value={activeDoctor.defaultFixedFee ? activeDoctor.defaultFixedFee.toLocaleString() : ''}
-                    onChange={(e) =>
-                      updateDoctorProfile(activeDoctor.id, {
-                        defaultFixedFee: parseNumericInput(e.target.value),
-                      })
-                    }
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-mono font-bold text-left"
-                  />
+                </div>
+              )}
+
+              {activeDoctor.shareModel === 'TIERED_PROGRESSIVE' && (
+                <div
+                  data-testid="doctor-tiered-rates-editor"
+                  className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700 space-y-2"
+                >
+                  <div className="flex items-center justify-between flex-wrap gap-1">
+                    <p className="text-xs font-black text-slate-800 dark:text-slate-200">
+                      پله‌های تشویقی ماهانه (تقویم جلالی):
+                    </p>
+                    <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 tabular-nums">
+                      کارکرد این ماه پزشک: {toPersianDigits(activeDoctorMonthlyProduction.toLocaleString())} تومان
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {(activeDoctor.tieredRates && activeDoctor.tieredRates.length > 0
+                      ? activeDoctor.tieredRates
+                      : DEFAULT_DOCTOR_TIERED_RATES
+                    ).map((tier, idx, arr) => (
+                      <div key={idx} className="p-2.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                        <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block">
+                          {tier.upTo == null
+                            ? 'پله نهایی (بالاتر از سقف قبلی)'
+                            : `پله ${toPersianDigits(idx + 1)} تا سقف (تومان)`}
+                        </span>
+                        {tier.upTo != null && (
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={tier.upTo.toLocaleString()}
+                            onChange={(e) => {
+                              const next = arr.map((item, i) =>
+                                i === idx ? { ...item, upTo: parseNumericInput(e.target.value) } : item
+                              );
+                              updateDoctorProfile(activeDoctor.id, { tieredRates: next });
+                            }}
+                            className="w-full px-2 py-1 rounded bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-left"
+                          />
+                        )}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500">درصد سهم:</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            dir="ltr"
+                            value={tier.percent}
+                            onChange={(e) => {
+                              const next = arr.map((item, i) =>
+                                i === idx
+                                  ? { ...item, percent: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }
+                                  : item
+                              );
+                              updateDoctorProfile(activeDoctor.id, { tieredRates: next });
+                            }}
+                            className="w-16 px-2 py-1 rounded bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-center"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -744,28 +1063,37 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">بیمار</label>
-                  <select
+                  <PatientSelectorField
+                    label="بیمار"
+                    accent="amber"
+                    testId="doctor-prod-patient-selector"
                     value={prodForm.patientId}
-                    onChange={(e) => setProdForm((f) => ({ ...f, patientId: e.target.value }))}
-                    className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                    onChange={(id) => setProdForm((f) => ({ ...f, patientId: id }))}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">دسته درمان</label>
+                  <select
+                    value={prodForm.category}
+                    onChange={(e) => setProdForm((f) => ({ ...f, category: e.target.value as any }))}
+                    className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-900 dark:text-white"
                   >
-                    {patients.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.firstName} {p.lastName}
+                    {TREATMENT_CATEGORY_LABELS.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.label}
                       </option>
                     ))}
                   </select>
                 </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2.5">
-                <div className="col-span-2">
+                <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">عنوان درمان</label>
                   <input
                     required
                     type="text"
-                    placeholder="مثلاً روکش زیرکونیا / جراحی ایمپلنت"
+                    placeholder="مثلاً روکش زیرکونیا / ایمپلنت"
                     value={prodForm.title}
                     onChange={(e) => setProdForm((f) => ({ ...f, title: e.target.value }))}
                     className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
@@ -978,6 +1306,9 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
                 <option value="NET_AFTER_LAB_HALF">(کارکرد − لابراتوار) ÷ ۲</option>
                 <option value="PERCENTAGE">درصدی از کارکرد</option>
                 <option value="FIXED_PER_PROCEDURE">دستمزد ثابت هر درمان</option>
+                <option value="CATEGORY_PERCENTAGE">درصد هوشمند بر اساس نوع درمان</option>
+                <option value="HYBRID_FIXED_PLUS_PERCENT">ترکیبی (کف ثابت + درصد مازاد)</option>
+                <option value="TIERED_PROGRESSIVE">پلکانی تشویقی ماهانه (جلالی)</option>
               </select>
               {newDocForm.shareModel !== 'FIXED_PER_PROCEDURE' ? (
                 <div className="grid grid-cols-2 gap-3">

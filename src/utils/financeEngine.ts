@@ -5,6 +5,7 @@ import {
   DoctorPayout,
   DoctorProfile,
   DoctorShareModel,
+  DoctorTierRule,
   FinanceTransaction,
   ImplantLifecycle,
   InstallmentPlan,
@@ -18,6 +19,52 @@ import {
 import { differenceInCalendarDays, format, isSameDay, startOfDay } from 'date-fns-jalali';
 import { toEnglishDigits, toPersianDigits } from '../utils';
 
+export const DEFAULT_DOCTOR_CATEGORY_RATES: Record<TreatmentRecord['category'], number> = {
+  GENERAL: 45,
+  RESTORATION: 50,
+  ENDO: 50,
+  IMPLANT: 45,
+  PROSTHESIS: 40,
+  SURGERY: 55,
+};
+
+export const DEFAULT_DOCTOR_TIERED_RATES: DoctorTierRule[] = [
+  { upTo: 50_000_000, percent: 45 },
+  { upTo: 120_000_000, percent: 50 },
+  { upTo: null, percent: 55 },
+];
+
+export function getMonthlyDoctorProductionBefore(
+  records: TreatmentRecord[],
+  doctorId: string,
+  referenceDateIso: string,
+  excludeRecordId?: string
+): number {
+  const refDate = new Date(referenceDateIso);
+  if (Number.isNaN(refDate.getTime()) || !doctorId) return 0;
+  let refMonthKey = '';
+  try {
+    refMonthKey = format(refDate, 'yyyy-MM');
+  } catch {
+    return 0;
+  }
+  const refTs = refDate.getTime();
+
+  return records.reduce((sum, rec) => {
+    if (rec.doctorId !== doctorId) return sum;
+    if (excludeRecordId && rec.id === excludeRecordId) return sum;
+    const d = new Date(rec.date);
+    if (Number.isNaN(d.getTime())) return sum;
+    try {
+      if (format(d, 'yyyy-MM') !== refMonthKey) return sum;
+    } catch {
+      return sum;
+    }
+    if (excludeRecordId ? d.getTime() > refTs : d.getTime() > refTs) return sum;
+    return sum + Math.max(0, Number(rec.fee) || 0);
+  }, 0);
+}
+
 /**
  * Computes a doctor's share strictly from clinical production (کارکرد),
  * completely independent of patient payments or patient debt to the clinic.
@@ -27,7 +74,11 @@ export function calculateDoctorShare(
   labCost: number,
   doctor: DoctorProfile,
   overrideModel?: DoctorShareModel,
-  fixedDoctorFee?: number
+  fixedDoctorFee?: number,
+  context?: {
+    category?: TreatmentRecord['category'];
+    monthlyProductionBefore?: number;
+  }
 ): number {
   const safeFee = Math.max(0, Number(fee) || 0);
   const safeLab = Math.max(0, Number(labCost) || 0);
@@ -41,6 +92,70 @@ export function calculateDoctorShare(
     const netBase = Math.max(0, safeFee - safeLab);
     const pct = doctor.sharePercent > 0 ? doctor.sharePercent : 50;
     return Math.round((netBase * pct) / 100);
+  }
+
+  if (model === 'CATEGORY_PERCENTAGE') {
+    const category = context?.category || 'GENERAL';
+    const rawPct =
+      doctor.categoryRates?.[category] ??
+      DEFAULT_DOCTOR_CATEGORY_RATES[category] ??
+      doctor.sharePercent ??
+      50;
+    const pct = Math.max(0, Math.min(100, Number(rawPct) || 0));
+    const base = doctor.deductLabCost ? Math.max(0, safeFee - safeLab) : safeFee;
+    return Math.round((base * pct) / 100);
+  }
+
+  if (model === 'HYBRID_FIXED_PLUS_PERCENT') {
+    const base = doctor.deductLabCost ? Math.max(0, safeFee - safeLab) : safeFee;
+    if (base <= 0) return 0;
+    const fixedFloor = Math.max(0, Math.min(base, Number(doctor.hybridBaseFee) || 0));
+    const excess = Math.max(0, base - fixedFloor);
+    const pct = Math.max(0, Math.min(100, Number(doctor.sharePercent) || 0));
+    return Math.round(fixedFloor + (excess * pct) / 100);
+  }
+
+  if (model === 'TIERED_PROGRESSIVE') {
+    let remainingBase = doctor.deductLabCost ? Math.max(0, safeFee - safeLab) : safeFee;
+    if (remainingBase <= 0) return 0;
+
+    const rawTiers =
+      doctor.tieredRates && doctor.tieredRates.length > 0
+        ? doctor.tieredRates
+        : DEFAULT_DOCTOR_TIERED_RATES;
+    const sortedTiers = [...rawTiers].sort((a, b) => {
+      if (a.upTo == null && b.upTo == null) return 0;
+      if (a.upTo == null) return 1;
+      if (b.upTo == null) return -1;
+      return a.upTo - b.upTo;
+    });
+
+    let cursor = Math.max(0, Number(context?.monthlyProductionBefore) || 0);
+    let share = 0;
+
+    for (const tier of sortedTiers) {
+      if (remainingBase <= 0) break;
+      const pct = Math.max(0, Math.min(100, Number(tier.percent) || 0));
+      if (tier.upTo == null) {
+        share += (remainingBase * pct) / 100;
+        remainingBase = 0;
+        break;
+      }
+      const cap = Math.max(0, Number(tier.upTo) || 0);
+      if (cursor >= cap) continue;
+      const room = cap - cursor;
+      const slice = Math.min(remainingBase, room);
+      share += (slice * pct) / 100;
+      cursor += slice;
+      remainingBase -= slice;
+    }
+
+    if (remainingBase > 0 && sortedTiers.length > 0) {
+      const lastPct = Math.max(0, Math.min(100, Number(sortedTiers[sortedTiers.length - 1].percent) || 0));
+      share += (remainingBase * lastPct) / 100;
+    }
+
+    return Math.round(share);
   }
 
   // PERCENTAGE model
@@ -57,6 +172,12 @@ export function getShareModelLabel(model: DoctorShareModel, percent?: number, de
       return `${toPersianDigits(percent ?? 40)}٪ کارکرد ${deductLab ? '(با کسر لابراتوار)' : '(بدون کسر لابراتوار)'}`;
     case 'FIXED_PER_PROCEDURE':
       return 'دستمزد ثابت هر درمان/جراحی';
+    case 'CATEGORY_PERCENTAGE':
+      return `هوشمند بر اساس نوع درمان ${deductLab !== false ? '(با کسر لابراتوار)' : '(بدون کسر لابراتوار)'}`;
+    case 'HYBRID_FIXED_PLUS_PERCENT':
+      return `ترکیبی (کف ثابت + ${toPersianDigits(percent ?? 45)}٪ مازاد خالص)`;
+    case 'TIERED_PROGRESSIVE':
+      return `پلکانی تشویقی ماهانه ${deductLab !== false ? '(با کسر لابراتوار)' : '(ناخالص)'}`;
   }
 }
 

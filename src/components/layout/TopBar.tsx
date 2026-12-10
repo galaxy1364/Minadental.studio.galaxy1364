@@ -19,7 +19,8 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useNetworkStatus } from '../../hooks/useNetworkStatus';
 import { NotificationsPopover } from '../NotificationsPopover';
 import { PWAInstallButton } from '../PWAInstallPrompt';
-import { cn, toPersianDigits, triggerHaptic } from '../../utils';
+import { cn, searchPatients, toPersianDigits, triggerHaptic } from '../../utils';
+import { useRecentPatients } from '../PatientSelectorField';
 import { normalizeMobile } from '../../utils/appointmentEngine';
 import { getPatientFinancialSummary } from '../../utils/financeEngine';
 import { getModuleThemeByPath } from '../../config/moduleThemes';
@@ -101,18 +102,13 @@ export function TopBar() {
     ).remainingDebt;
   }, [callerMatchedPatient, treatmentRecords, financeTransactions, cheques, installmentPlans]);
 
+  const recentPatients = useRecentPatients(6);
+
   const searchResults = useMemo(() => {
     const q = globalQuery.trim().toLowerCase();
     if (!q) return { patients: [], tracking: [] as Array<{ code: string; label: string; to: string; kind: string }> };
 
-    const matchedPatients = patients
-      .filter(
-        (p) =>
-          `${p.firstName} ${p.lastName}`.toLowerCase().includes(q) ||
-          p.mobile.includes(q) ||
-          p.fileNumber.toLowerCase().includes(q)
-      )
-      .slice(0, 5);
+    const matchedPatients = searchPatients(patients, globalQuery).slice(0, 8);
 
     const trackingMatches: Array<{ code: string; label: string; to: string; kind: string }> = [];
 
@@ -403,11 +399,41 @@ export function TopBar() {
                 )}
               </div>
 
-              <div data-testid="topbar-search-results" className="max-h-72 overflow-y-auto space-y-1.5">
+              <div data-testid="topbar-search-results" className="max-h-80 overflow-y-auto space-y-1.5">
                 {!globalQuery.trim() ? (
-                  <p className="text-[11px] text-slate-400 text-center py-3">
-                    نام بیمار، شماره موبایل، شماره پرونده یا کد پیگیری را وارد کنید.
-                  </p>
+                  recentPatients.length > 0 ? (
+                    <div className="space-y-1">
+                      <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 px-1">
+                        بیماران اخیر و مراجعین فعال
+                      </p>
+                      {recentPatients.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            setIsSearchOpen(false);
+                            setGlobalQuery('');
+                            navigate(`/patients/${p.id}`);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-sky-50 dark:hover:bg-sky-900/20 text-right transition-colors"
+                        >
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <FileText className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                            <span className="text-xs font-bold text-slate-900 dark:text-white leading-snug break-words">
+                              {p.firstName} {p.lastName}
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                            {toPersianDigits(p.fileNumber)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-400 text-center py-3">
+                      نام بیمار، شماره موبایل، شماره پرونده یا کد پیگیری را وارد کنید.
+                    </p>
+                  )
                 ) : searchResults.patients.length === 0 && searchResults.tracking.length === 0 ? (
                   <p className="text-[11px] text-slate-400 text-center py-3">موردی یافت نشد.</p>
                 ) : (
@@ -421,11 +447,11 @@ export function TopBar() {
                           setGlobalQuery('');
                           navigate(`/patients/${p.id}`);
                         }}
-                        className="w-full flex items-center justify-between px-3 py-2 rounded-xl hover:bg-teal-50 dark:hover:bg-teal-900/20 text-right transition-colors"
+                        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-sky-50 dark:hover:bg-sky-900/20 text-right transition-colors"
                       >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <FileText className="w-3.5 h-3.5 text-teal-600 shrink-0" />
-                          <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <FileText className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                          <span className="text-xs font-bold text-slate-900 dark:text-white leading-snug break-words">
                             {p.firstName} {p.lastName}
                           </span>
                         </div>

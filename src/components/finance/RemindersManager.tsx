@@ -28,6 +28,7 @@ import {
   LiveReminderKind,
 } from '../../utils/financeEngine';
 import { printOfficialClinicReport } from '../../utils/exportPrint';
+import { PatientSelectorField } from '../PatientSelectorField';
 
 interface RemindersManagerProps {
   searchQuery?: string;
@@ -829,23 +830,16 @@ export function RemindersManager({ searchQuery = '' }: RemindersManagerProps) {
                 </div>
               </div>
 
-              <div>
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
-                  بیمار مرتبط (اختیاری)
-                </label>
-                <select
-                  value={form.patientId}
-                  onChange={(e) => setForm((s) => ({ ...s, patientId: e.target.value }))}
-                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
-                >
-                  <option value="">بدون بیمار خاص</option>
-                  {patients.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName} ({toPersianDigits(p.fileNumber)})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <PatientSelectorField
+                label="بیمار مرتبط (اختیاری)"
+                accent="red"
+                allowEmpty
+                emptyLabel="بدون بیمار خاص"
+                placeholder="بدون بیمار خاص (کلیک برای انتخاب)"
+                testId="reminder-patient-selector"
+                value={form.patientId}
+                onChange={(id) => setForm((s) => ({ ...s, patientId: id }))}
+              />
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

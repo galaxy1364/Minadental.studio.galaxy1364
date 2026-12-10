@@ -20,6 +20,7 @@ import { ChequeKind, ChequeStatus } from '../../types';
 import { cn, toPersianDigits, triggerHaptic } from '../../utils';
 import { formatJalaliShort, parseNumericInput, validateSayadiNumber } from '../../utils/financeEngine';
 import { differenceInCalendarDays, startOfDay } from 'date-fns-jalali';
+import { PatientSelectorField } from '../PatientSelectorField';
 
 const IRANIAN_BANKS = [
   'بانک ملت',
@@ -703,21 +704,13 @@ export function ChequesManager({ searchQuery = '' }: ChequesManagerProps) {
                 </button>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">بیمار</label>
-                <select
-                  required
-                  value={form.patientId}
-                  onChange={(e) => handlePatientSelect(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-                >
-                  {patients.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName} ({toPersianDigits(p.fileNumber)})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <PatientSelectorField
+                label="بیمار"
+                accent="amber"
+                testId="cheque-patient-selector"
+                value={form.patientId}
+                onChange={(id) => handlePatientSelect(id)}
+              />
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>

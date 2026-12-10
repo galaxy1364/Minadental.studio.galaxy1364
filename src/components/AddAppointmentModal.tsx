@@ -12,10 +12,14 @@ import {
   Sparkles,
   Zap,
   MessageSquare,
+  Phone,
+  Check,
+  UserPlus,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAppStore } from '../store';
-import { cn, toPersianDigits, triggerHaptic } from '../utils';
+import { cn, searchPatients, toPersianDigits, triggerHaptic } from '../utils';
+import { useRecentPatients } from './PatientSelectorField';
 import { format, addDays, isSameDay } from 'date-fns-jalali';
 import { PersianCalendar } from './PersianCalendar';
 import { findAppointmentConflict, findNextAvailableSlots } from '../utils/appointmentEngine';
@@ -96,18 +100,10 @@ export function AddAppointmentModal({
   const [apptNotes, setApptNotes] = useState<string>('');
   const [smsReminderEnabled, setSmsReminderEnabled] = useState<boolean>(true);
   const [isListeningVoice, setIsListeningVoice] = useState<boolean>(false);
+  const [showQuickNewPatient, setShowQuickNewPatient] = useState<boolean>(false);
+  const recentPatients = useRecentPatients(8);
 
-  const filteredPatients = search
-    ? patients
-        .filter(
-          (p) =>
-            p.firstName.includes(search) ||
-            p.lastName.includes(search) ||
-            p.mobile.includes(search) ||
-            p.fileNumber.includes(search)
-        )
-        .slice(0, 5)
-    : [];
+  const filteredPatients = search.trim() ? searchPatients(patients, search).slice(0, 15) : [];
 
   const handleSelectProcedureType = (procType: string) => {
     triggerHaptic('light');
@@ -217,132 +213,215 @@ export function AddAppointmentModal({
     }
   };
 
-  const renderStep1 = () => (
-    <div className="space-y-4 animate-in fade-in slide-in-from-left-4 duration-300">
-      <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-2">انتخاب بیمار</h3>
+  const renderStep1 = () => {
+    const displayedPatients = search.trim() ? filteredPatients : recentPatients;
+    const shouldShowNewForm =
+      showQuickNewPatient || (Boolean(search.trim()) && filteredPatients.length === 0);
 
-      <div className="relative">
-        <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
-        <input
-          type="text"
-          placeholder="جستجو بیمار (نام، موبایل، پرونده)..."
-          className="w-full pl-4 pr-10 py-3 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-teal-600 transition-all"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-      </div>
-
-      {search && filteredPatients.length > 0 && (
-        <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
-          {filteredPatients.map((p) => (
-            <button
-              key={p.id}
-              onClick={() => setSelectedPatientId(p.id)}
-              className={cn(
-                'w-full flex items-center justify-between p-3 rounded-xl transition-all text-right',
-                selectedPatientId === p.id
-                  ? 'bg-teal-50 dark:bg-teal-900/30 ring-1 ring-teal-600'
-                  : 'bg-white dark:bg-gray-800 ring-1 ring-gray-100 dark:ring-gray-700 hover:shadow-sm'
-              )}
-            >
-              <div>
-                <p className="font-bold text-gray-900 dark:text-white">
-                  {p.firstName} {p.lastName}
-                </p>
-                <p className="text-xs text-gray-500 font-mono mt-1">
-                  {toPersianDigits(p.mobile)} - پرونده {toPersianDigits(p.fileNumber)}
-                </p>
-              </div>
-            </button>
-          ))}
+    return (
+      <div className="space-y-2.5 animate-in fade-in slide-in-from-left-4 duration-300">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm sm:text-base font-black text-gray-900 dark:text-white flex items-center gap-1.5">
+            <User className="w-4 h-4 text-sky-600" />
+            <span>انتخاب بیمار</span>
+          </h3>
+          <button
+            type="button"
+            data-testid="appt-toggle-quick-new-patient"
+            onClick={() => {
+              triggerHaptic('light');
+              setShowQuickNewPatient((v) => !v);
+            }}
+            className={cn(
+              'px-2.5 py-1 rounded-xl text-[11px] font-bold flex items-center gap-1 transition-colors',
+              showQuickNewPatient
+                ? 'bg-sky-600 text-white'
+                : 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800/60'
+            )}
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>{showQuickNewPatient ? 'بازگشت به لیست' : 'ثبت بیمار جدید'}</span>
+          </button>
         </div>
-      )}
 
-      {search && filteredPatients.length === 0 && (
-        <div className="bg-orange-50 dark:bg-orange-900/20 p-4 rounded-xl border border-orange-200 dark:border-orange-800/50 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-bold text-orange-800 dark:text-orange-400">
-              بیمار یافت نشد. ثبت سریع مشخصات و پرونده بیمار جدید:
-            </p>
-            <button
-              type="button"
-              onClick={() => handleVoiceNotesCapture('tempAddress')}
-              className="px-2 py-1 rounded-lg bg-teal-600 text-white text-[10px] font-bold flex items-center gap-1"
-            >
-              <Mic className="w-3 h-3" /> تکمیل صوتی با AI
-            </button>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              type="text"
-              placeholder="نام"
-              className="w-full px-3 py-2 bg-white dark:bg-gray-800 rounded-lg text-xs ring-1 ring-gray-200 dark:ring-gray-700"
-              value={tempPatient.firstName}
-              onChange={(e) => {
-                setTempPatient((s) => ({ ...s, firstName: e.target.value }));
-                setSelectedPatientId(null);
-              }}
-            />
-            <input
-              type="text"
-              placeholder="نام خانوادگی"
-              className="w-full px-3 py-2 bg-white dark:bg-gray-800 rounded-lg text-xs ring-1 ring-gray-200 dark:ring-gray-700"
-              value={tempPatient.lastName}
-              onChange={(e) => {
-                setTempPatient((s) => ({ ...s, lastName: e.target.value }));
-                setSelectedPatientId(null);
-              }}
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              type="tel"
-              placeholder="موبایل"
-              dir="ltr"
-              className="w-full px-3 py-2 bg-white dark:bg-gray-800 rounded-lg text-xs font-mono ring-1 ring-gray-200 dark:ring-gray-700"
-              value={tempPatient.mobile}
-              onChange={(e) => {
-                setTempPatient((s) => ({ ...s, mobile: e.target.value }));
-                setSelectedPatientId(null);
-              }}
-            />
-            <input
-              type="tel"
-              placeholder="شماره دوم (اختیاری)"
-              dir="ltr"
-              className="w-full px-3 py-2 bg-white dark:bg-gray-800 rounded-lg text-xs font-mono ring-1 ring-gray-200 dark:ring-gray-700"
-              value={tempPatient.secondaryPhone}
-              onChange={(e) => setTempPatient((s) => ({ ...s, secondaryPhone: e.target.value }))}
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              type="text"
-              placeholder="کد ملی ۱۰ رقمی (اختیاری)"
-              dir="ltr"
-              className="w-full px-3 py-2 bg-white dark:bg-gray-800 rounded-lg text-xs font-mono ring-1 ring-gray-200 dark:ring-gray-700"
-              value={tempPatient.nationalId}
-              onChange={(e) => setTempPatient((s) => ({ ...s, nationalId: e.target.value }))}
-            />
-            <input
-              type="text"
-              placeholder="داروهای مصرفی / آلرژی"
-              className="w-full px-3 py-2 bg-white dark:bg-gray-800 rounded-lg text-xs ring-1 ring-gray-200 dark:ring-gray-700"
-              value={tempPatient.medications}
-              onChange={(e) => setTempPatient((s) => ({ ...s, medications: e.target.value }))}
-            />
-          </div>
+        <div className="relative">
+          <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-sky-500" />
           <input
             type="text"
-            placeholder="آدرس کامل بیمار (قابل تکمیل با وویس)"
-            className="w-full px-3 py-2 bg-white dark:bg-gray-800 rounded-lg text-xs ring-1 ring-gray-200 dark:ring-gray-700"
-            value={tempPatient.address}
-            onChange={(e) => setTempPatient((s) => ({ ...s, address: e.target.value }))}
+            data-testid="appt-patient-search-input"
+            placeholder="جستجو بیمار (نام، موبایل، پرونده)..."
+            className="w-full pl-9 pr-9 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-sky-200 dark:ring-sky-800/60 rounded-xl text-sm focus:ring-2 focus:ring-sky-600 transition-all text-gray-900 dark:text-white"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label="پاک کردن جست‌وجو"
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1 text-gray-400 hover:text-gray-600"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
-      )}
-    </div>
-  );
+
+        {!shouldShowNewForm && displayedPatients.length > 0 && (
+          <div data-testid="appt-recent-patients-list" className="space-y-1.5">
+            <div className="flex items-center justify-between px-0.5 text-[11px] font-bold text-gray-500 dark:text-gray-400">
+              <span className="flex items-center gap-1">
+                <Clock className="w-3 h-3 text-sky-600" />
+                {search.trim()
+                  ? `نتایج جست‌وجو (${toPersianDigits(displayedPatients.length)} بیمار)`
+                  : `بیماران اخیر و مراجعین فعال (${toPersianDigits(displayedPatients.length)})`}
+              </span>
+              {selectedPatientId && (
+                <span className="text-sky-700 dark:text-sky-300 font-black">یک بیمار انتخاب شد</span>
+              )}
+            </div>
+
+            <div className="space-y-2 pr-0.5">
+              {displayedPatients.map((p) => {
+                const active = selectedPatientId === p.id;
+                return (
+                  <button
+                    type="button"
+                    key={p.id}
+                    data-testid={`appt-patient-option-${p.id}`}
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setSelectedPatientId(p.id);
+                    }}
+                    className={cn(
+                      'w-full flex items-center justify-between gap-2.5 p-3 rounded-2xl transition-all text-right',
+                      active
+                        ? 'bg-sky-50 dark:bg-sky-900/35 ring-2 ring-sky-600 shadow-sm'
+                        : 'bg-white dark:bg-gray-800 ring-1 ring-gray-200/80 dark:ring-gray-700 hover:ring-sky-300'
+                    )}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <div
+                        className={cn(
+                          'w-9 h-9 rounded-xl flex items-center justify-center font-black text-xs shrink-0',
+                          active
+                            ? 'bg-sky-600 text-white'
+                            : 'bg-sky-100/80 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300'
+                        )}
+                      >
+                        {p.firstName?.[0] || 'ب'}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-black text-sm text-gray-900 dark:text-white leading-snug break-words">
+                          {p.firstName} {p.lastName}
+                        </p>
+                        <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-gray-500 dark:text-gray-400 font-mono mt-0.5">
+                          <span className="flex items-center gap-1">
+                            <Phone className="w-3 h-3 text-sky-500" />
+                            {toPersianDigits(p.mobile)}
+                          </span>
+                          <span>·</span>
+                          <span>پرونده {toPersianDigits(p.fileNumber)}</span>
+                        </div>
+                      </div>
+                    </div>
+                    {active && (
+                      <div className="w-6 h-6 rounded-full bg-sky-600 text-white flex items-center justify-center shrink-0">
+                        <Check className="w-3.5 h-3.5" />
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {shouldShowNewForm && (
+          <div className="bg-sky-50/70 dark:bg-sky-950/25 p-3.5 rounded-2xl border border-sky-200 dark:border-sky-800/50 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-sky-900 dark:text-sky-300">
+                ثبت سریع مشخصات و پرونده بیمار جدید:
+              </p>
+              <button
+                type="button"
+                onClick={() => handleVoiceNotesCapture('tempAddress')}
+                className="px-2 py-1 rounded-lg bg-sky-600 text-white text-[10px] font-bold flex items-center gap-1 shrink-0"
+              >
+                <Mic className="w-3 h-3" /> تکمیل صوتی با AI
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                placeholder="نام"
+                className="w-full px-3 py-2 bg-white dark:bg-gray-800 rounded-lg text-xs ring-1 ring-gray-200 dark:ring-gray-700"
+                value={tempPatient.firstName}
+                onChange={(e) => {
+                  setTempPatient((s) => ({ ...s, firstName: e.target.value }));
+                  setSelectedPatientId(null);
+                }}
+              />
+              <input
+                type="text"
+                placeholder="نام خانوادگی"
+                className="w-full px-3 py-2 bg-white dark:bg-gray-800 rounded-lg text-xs ring-1 ring-gray-200 dark:ring-gray-700"
+                value={tempPatient.lastName}
+                onChange={(e) => {
+                  setTempPatient((s) => ({ ...s, lastName: e.target.value }));
+                  setSelectedPatientId(null);
+                }}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="tel"
+                placeholder="موبایل"
+                dir="ltr"
+                className="w-full px-3 py-2 bg-white dark:bg-gray-800 rounded-lg text-xs font-mono ring-1 ring-gray-200 dark:ring-gray-700"
+                value={tempPatient.mobile}
+                onChange={(e) => {
+                  setTempPatient((s) => ({ ...s, mobile: e.target.value }));
+                  setSelectedPatientId(null);
+                }}
+              />
+              <input
+                type="tel"
+                placeholder="شماره دوم (اختیاری)"
+                dir="ltr"
+                className="w-full px-3 py-2 bg-white dark:bg-gray-800 rounded-lg text-xs font-mono ring-1 ring-gray-200 dark:ring-gray-700"
+                value={tempPatient.secondaryPhone}
+                onChange={(e) => setTempPatient((s) => ({ ...s, secondaryPhone: e.target.value }))}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                placeholder="کد ملی ۱۰ رقمی (اختیاری)"
+                dir="ltr"
+                className="w-full px-3 py-2 bg-white dark:bg-gray-800 rounded-lg text-xs font-mono ring-1 ring-gray-200 dark:ring-gray-700"
+                value={tempPatient.nationalId}
+                onChange={(e) => setTempPatient((s) => ({ ...s, nationalId: e.target.value }))}
+              />
+              <input
+                type="text"
+                placeholder="داروهای مصرفی / آلرژی"
+                className="w-full px-3 py-2 bg-white dark:bg-gray-800 rounded-lg text-xs ring-1 ring-gray-200 dark:ring-gray-700"
+                value={tempPatient.medications}
+                onChange={(e) => setTempPatient((s) => ({ ...s, medications: e.target.value }))}
+              />
+            </div>
+            <input
+              type="text"
+              placeholder="آدرس کامل بیمار (قابل تکمیل با وویس)"
+              className="w-full px-3 py-2 bg-white dark:bg-gray-800 rounded-lg text-xs ring-1 ring-gray-200 dark:ring-gray-700"
+              value={tempPatient.address}
+              onChange={(e) => setTempPatient((s) => ({ ...s, address: e.target.value }))}
+            />
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const renderStep2 = () => {
     const expressSlot = findNextAvailableSlots(
@@ -362,7 +441,7 @@ export function AddAppointmentModal({
         {/* 1-Screen Express Wheel Booking Banner */}
         <div
           data-testid="modal-express-wheel-panel"
-          className="p-2.5 rounded-2xl bg-gradient-to-l from-sky-50 via-teal-50 to-indigo-50 dark:from-sky-950/30 dark:via-teal-950/30 dark:to-indigo-950/30 border border-sky-200/80 dark:border-sky-800/50 flex items-center justify-between gap-2"
+          className="p-2.5 rounded-2xl bg-gradient-to-l from-sky-50 via-sky-50 to-indigo-50 dark:from-sky-950/30 dark:via-sky-950/30 dark:to-indigo-950/30 border border-sky-200/80 dark:border-sky-800/50 flex items-center justify-between gap-2"
         >
           <div className="min-w-0">
             <span className="text-[11px] font-black text-sky-900 dark:text-sky-200 flex items-center gap-1">
@@ -399,13 +478,13 @@ export function AddAppointmentModal({
         >
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-black text-gray-900 dark:text-white flex items-center gap-1.5">
-              <User className="w-3.5 h-3.5 text-teal-600" /> انتخاب پزشک
+              <User className="w-3.5 h-3.5 text-sky-600" /> انتخاب پزشک
             </h3>
             <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => handleCycleDoctor(-1)}
-                className="p-1 rounded-lg bg-white dark:bg-gray-700 border border-gray-200 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-teal-50"
+                className="p-1 rounded-lg bg-white dark:bg-gray-700 border border-gray-200 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-sky-50"
                 title="پزشک قبلی در چرخ"
               >
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -413,7 +492,7 @@ export function AddAppointmentModal({
               <button
                 type="button"
                 onClick={() => handleCycleDoctor(1)}
-                className="p-1 rounded-lg bg-white dark:bg-gray-700 border border-gray-200 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-teal-50"
+                className="p-1 rounded-lg bg-white dark:bg-gray-700 border border-gray-200 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-sky-50"
                 title="پزشک بعدی در چرخ"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
@@ -435,12 +514,12 @@ export function AddAppointmentModal({
                   className={cn(
                     'snap-center shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border-2 flex flex-col items-center min-w-[118px]',
                     active
-                      ? 'bg-teal-600 text-white border-teal-600 shadow-md scale-[1.02]'
+                      ? 'bg-sky-600 text-white border-sky-600 shadow-md scale-[1.02]'
                       : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 opacity-80 hover:opacity-100'
                   )}
                 >
                   <span>{d.name}</span>
-                  <span className={cn('text-[10px] mt-0.5', active ? 'text-teal-100' : 'text-gray-400')}>
+                  <span className={cn('text-[10px] mt-0.5', active ? 'text-sky-100' : 'text-gray-400')}>
                     {d.specialty}
                   </span>
                 </button>
@@ -505,7 +584,7 @@ export function AddAppointmentModal({
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-black text-gray-900 dark:text-white">نوع درمان / ویزیت</h3>
             <div className="flex items-center gap-1.5">
-              <span className="text-[10px] font-bold text-teal-700 dark:text-teal-300">
+              <span className="text-[10px] font-bold text-sky-700 dark:text-sky-300">
                 مدت خودکار: {toPersianDigits(duration)} دقیقه
               </span>
               <button
@@ -537,12 +616,12 @@ export function AddAppointmentModal({
                   className={cn(
                     'snap-center shrink-0 py-2 px-3 rounded-xl text-xs font-bold transition-all flex flex-col items-center min-w-[112px]',
                     active
-                      ? 'bg-teal-600 text-white shadow-md shadow-teal-600/20 scale-[1.02]'
+                      ? 'bg-sky-600 text-white shadow-md shadow-sky-600/20 scale-[1.02]'
                       : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 ring-1 ring-gray-200 dark:ring-gray-700 opacity-80 hover:opacity-100'
                   )}
                 >
                   <span>{t}</span>
-                  <span className={cn('text-[9px] mt-0.5', active ? 'text-teal-100' : 'text-gray-400')}>
+                  <span className={cn('text-[9px] mt-0.5', active ? 'text-sky-100' : 'text-gray-400')}>
                     {toPersianDigits(autoMin)} دقیقه
                   </span>
                 </button>
@@ -645,7 +724,7 @@ export function AddAppointmentModal({
             <button
               type="button"
               onClick={() => setShowFullMonthCalendar((v) => !v)}
-              className="text-[10px] font-bold text-teal-600 dark:text-teal-400 px-2 py-0.5 rounded-lg bg-teal-50 dark:bg-teal-900/30"
+              className="text-[10px] font-bold text-sky-600 dark:text-sky-400 px-2 py-0.5 rounded-lg bg-sky-50 dark:bg-sky-900/30"
             >
               {showFullMonthCalendar ? 'بستن تقویم ماهانه' : 'تقویم کامل ماهانه'}
             </button>
@@ -664,7 +743,7 @@ export function AddAppointmentModal({
                   className={cn(
                     'snap-center shrink-0 min-w-[66px] px-2.5 py-1.5 rounded-xl text-center transition-all border',
                     active
-                      ? 'bg-teal-600 text-white border-teal-600 shadow-sm scale-[1.02]'
+                      ? 'bg-sky-600 text-white border-sky-600 shadow-sm scale-[1.02]'
                       : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700 opacity-85'
                   )}
                 >
@@ -689,7 +768,7 @@ export function AddAppointmentModal({
         >
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-black text-gray-900 dark:text-white flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-teal-600" />
+              <Clock className="w-3.5 h-3.5 text-sky-600" />
               مدت زمان حضور (غربیلکی)
             </h3>
             <span className="text-[10px] font-bold text-gray-500">
@@ -705,7 +784,7 @@ export function AddAppointmentModal({
                 className={cn(
                   'snap-center shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold transition-all border',
                   duration === d
-                    ? 'bg-teal-600 text-white border-teal-600 shadow-sm'
+                    ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
                     : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700'
                 )}
               >
@@ -734,7 +813,7 @@ export function AddAppointmentModal({
             <span className="text-xs font-black text-gray-900 dark:text-white">چرخ انتخاب ساعت حضور</span>
             <input
               type="time"
-              className="bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-lg px-2.5 py-1 text-xs font-mono outline-none focus:ring-2 focus:ring-teal-500 dark:text-white"
+              className="bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-600 rounded-lg px-2.5 py-1 text-xs font-mono outline-none focus:ring-2 focus:ring-sky-500 dark:text-white"
               value={selectedTime}
               onChange={(e) => {
                 const time = e.target.value;
@@ -773,7 +852,7 @@ export function AddAppointmentModal({
                   className={cn(
                     'snap-center shrink-0 min-w-[68px] py-2 px-2.5 rounded-xl font-mono text-xs transition-all flex flex-col items-center justify-center relative border',
                     isSelected
-                      ? 'bg-teal-600 text-white shadow-md border-teal-600 scale-[1.04]'
+                      ? 'bg-sky-600 text-white shadow-md border-sky-600 scale-[1.04]'
                       : conflictReason
                         ? 'bg-red-50 dark:bg-red-900/10 text-red-400 dark:text-red-500/50 cursor-not-allowed border-red-100 dark:border-red-900/30'
                         : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-gray-50'
@@ -796,7 +875,7 @@ export function AddAppointmentModal({
         <div className="p-2.5 rounded-2xl bg-slate-50/90 dark:bg-gray-800/80 border border-slate-200/80 dark:border-gray-700 space-y-2">
           <div className="flex items-center justify-between">
             <label className="text-xs font-bold text-gray-800 dark:text-gray-200 flex items-center gap-1">
-              <MessageSquare className="w-3.5 h-3.5 text-teal-600" />
+              <MessageSquare className="w-3.5 h-3.5 text-sky-600" />
               علت مراجعه / یادداشت بالینی نوبت
             </label>
             <button
@@ -807,7 +886,7 @@ export function AddAppointmentModal({
                 'px-2 py-0.5 rounded-lg text-[10px] font-bold flex items-center gap-1',
                 isListeningVoice
                   ? 'bg-rose-600 text-white animate-pulse'
-                  : 'bg-teal-50 dark:bg-teal-900/40 text-teal-700 dark:text-teal-300'
+                  : 'bg-sky-50 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300'
               )}
             >
               <Mic className="w-3 h-3" /> ثبت صوتی با وویس
@@ -831,7 +910,7 @@ export function AddAppointmentModal({
               data-testid="modal-sms-reminder-toggle"
               checked={smsReminderEnabled}
               onChange={(e) => setSmsReminderEnabled(e.target.checked)}
-              className="w-4 h-4 accent-teal-600 rounded"
+              className="w-4 h-4 accent-sky-600 rounded"
             />
           </label>
         </div>
@@ -844,11 +923,11 @@ export function AddAppointmentModal({
     return (
       <div className="space-y-4 animate-in fade-in slide-in-from-left-4 duration-300">
         <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
-          <CalendarIcon className="w-5 h-5 text-teal-600" />
+          <CalendarIcon className="w-5 h-5 text-sky-600" />
           پیش‌نمایش و تایید نهایی نوبت
         </h3>
 
-        <div className="bg-teal-50/50 dark:bg-teal-900/10 p-4 rounded-2xl ring-1 ring-teal-100 dark:ring-teal-900/50 space-y-4">
+        <div className="bg-sky-50/50 dark:bg-sky-900/10 p-4 rounded-2xl ring-1 ring-sky-100 dark:ring-sky-900/50 space-y-4">
           <div>
             <span className="text-gray-500 block mb-1 text-xs">بیمار</span>
             <span className="font-bold text-gray-900 dark:text-white">
@@ -880,7 +959,7 @@ export function AddAppointmentModal({
             </div>
           </div>
           {apptNotes && (
-            <div className="pt-2 border-t border-teal-200/60 dark:border-teal-800/50 text-xs">
+            <div className="pt-2 border-t border-sky-200/60 dark:border-sky-800/50 text-xs">
               <span className="text-gray-500">یادداشت بالینی: </span>
               <strong className="text-gray-900 dark:text-white">{apptNotes}</strong>
             </div>
@@ -908,8 +987,8 @@ export function AddAppointmentModal({
     return (
       <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-gray-900/60 backdrop-blur-sm" dir="rtl">
         <div className="bg-white dark:bg-gray-900 w-full max-w-sm rounded-3xl shadow-2xl p-8 flex flex-col items-center text-center animate-in zoom-in-95 duration-300">
-          <div className="w-20 h-20 bg-teal-100 dark:bg-teal-900/50 rounded-full flex items-center justify-center mb-5">
-            <svg className="w-10 h-10 text-teal-600 dark:text-teal-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <div className="w-20 h-20 bg-sky-100 dark:bg-sky-900/50 rounded-full flex items-center justify-center mb-5">
+            <svg className="w-10 h-10 text-sky-600 dark:text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7"></path>
             </svg>
           </div>
@@ -920,12 +999,12 @@ export function AddAppointmentModal({
             {toPersianDigits(selectedTime)} ثبت شد.
           </p>
           {createdAppt?.trackingCode && (
-            <div className="w-full mb-5 px-4 py-2.5 rounded-2xl bg-teal-50 dark:bg-teal-900/30 border border-teal-200 dark:border-teal-800">
-              <span className="text-[11px] text-teal-700 dark:text-teal-300 block">کد پیگیری نوبت</span>
+            <div className="w-full mb-5 px-4 py-2.5 rounded-2xl bg-sky-50 dark:bg-sky-900/30 border border-sky-200 dark:border-sky-800">
+              <span className="text-[11px] text-sky-700 dark:text-sky-300 block">کد پیگیری نوبت</span>
               <span
                 data-testid="appointment-tracking-code"
                 dir="ltr"
-                className="font-mono font-black text-base text-teal-800 dark:text-teal-200 tracking-wider"
+                className="font-mono font-black text-base text-sky-800 dark:text-sky-200 tracking-wider"
               >
                 {createdAppt.trackingCode}
               </span>
@@ -944,7 +1023,7 @@ export function AddAppointmentModal({
                   onClose();
                   navigate(`/patients/${selectedPatientId}`);
                 }}
-                className="flex-1 bg-teal-600 hover:bg-teal-700 text-white font-bold py-3 rounded-xl transition-colors shadow-lg shadow-teal-600/20"
+                className="flex-1 bg-sky-600 hover:bg-sky-700 text-white font-bold py-3 rounded-xl transition-colors shadow-lg shadow-sky-600/20"
               >
                 مشاهده پرونده
               </button>
@@ -959,33 +1038,34 @@ export function AddAppointmentModal({
     <div
       data-testid="add-appointment-modal-shell"
       data-overlay-mode="fullscreen-mobile"
+      data-theme-hex="#0284c7"
       className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-gray-900/60 backdrop-blur-sm"
       dir="rtl"
     >
       <div className="bg-white dark:bg-gray-900 w-full sm:max-w-lg rounded-none sm:rounded-3xl shadow-2xl flex flex-col h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] animate-in slide-in-from-bottom-full sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-200 overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-3.5 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between shrink-0">
+        <div className="px-4 sm:px-6 py-2.5 sm:py-3.5 border-b border-sky-100 dark:border-sky-900/40 bg-gradient-to-l from-sky-50/80 to-white dark:from-sky-950/40 dark:to-gray-900 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-full bg-teal-100 dark:bg-teal-900/50 flex items-center justify-center text-teal-600">
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-sky-600 text-white flex items-center justify-center shadow-sm">
               <CalendarIcon className="w-4 h-4" />
             </div>
-            <h2 className="font-bold text-lg text-gray-900 dark:text-white">ثبت نوبت جدید</h2>
+            <h2 className="font-black text-base sm:text-lg text-gray-900 dark:text-white">ثبت نوبت جدید</h2>
           </div>
           <button
             data-testid="add-appt-close-btn"
             onClick={onClose}
-            className="p-2 bg-gray-50 dark:bg-gray-800 rounded-full hover:bg-gray-100 text-gray-500 transition-colors"
+            className="p-1.5 sm:p-2 bg-gray-100 dark:bg-gray-800 rounded-full hover:bg-gray-200 text-gray-500 transition-colors"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         </div>
 
         {/* Progress Bar */}
-        <div className="px-6 pt-3 shrink-0 space-y-2">
+        <div className="px-4 sm:px-6 pt-2 sm:pt-3 shrink-0 space-y-1.5">
           {(initialUnitId || initialTime) && (
             <div
               data-testid="modal-prefilled-slot-banner"
-              className="px-3 py-2 rounded-xl bg-teal-50 dark:bg-teal-900/30 border border-teal-200 dark:border-teal-800 text-xs font-bold text-teal-800 dark:text-teal-200 flex items-center justify-between"
+              className="px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-900/30 border border-sky-200 dark:border-sky-800 text-xs font-bold text-sky-800 dark:text-sky-200 flex items-center justify-between"
             >
               <span>
                 اسلات انتخاب‌شده:{' '}
@@ -1004,13 +1084,13 @@ export function AddAppointmentModal({
               )}
             </div>
           )}
-          <div className="flex gap-2">
+          <div className="flex gap-1.5">
             {[1, 2, 3, 4].map((i) => (
               <div
                 key={i}
                 className={cn(
                   'h-1.5 flex-1 rounded-full transition-all duration-300',
-                  step >= i ? 'bg-teal-500' : 'bg-gray-100 dark:bg-gray-800'
+                  step >= i ? 'bg-sky-600' : 'bg-gray-100 dark:bg-gray-800'
                 )}
               />
             ))}
@@ -1018,7 +1098,7 @@ export function AddAppointmentModal({
         </div>
 
         {/* Content */}
-        <div className="p-5 flex-1 overflow-y-auto min-h-0">
+        <div className="p-3 sm:p-5 flex-1 overflow-y-auto min-h-0">
           {step === 1 && renderStep1()}
           {step === 2 && renderStep2()}
           {step === 3 && renderStep3()}
@@ -1026,15 +1106,15 @@ export function AddAppointmentModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] border-t border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-900 shrink-0">
-          <div className="flex gap-3">
+        <div className="px-4 py-2.5 sm:p-4 pb-[calc(0.625rem+env(safe-area-inset-bottom))] border-t border-gray-100 dark:border-gray-800 bg-gray-50/60 dark:bg-gray-900 shrink-0">
+          <div className="flex gap-2.5">
             {step > 1 && (
               <button
                 onClick={() => {
                   triggerHaptic('light');
                   setStep((s) => s - 1);
                 }}
-                className="px-4 py-3 font-bold text-gray-600 bg-white dark:bg-gray-800 rounded-xl ring-1 ring-gray-200 dark:ring-gray-700 hover:bg-gray-50 transition-colors"
+                className="px-4 py-2.5 sm:py-3 font-bold text-sm text-gray-600 bg-white dark:bg-gray-800 rounded-xl ring-1 ring-gray-200 dark:ring-gray-700 hover:bg-gray-50 transition-colors"
               >
                 بازگشت
               </button>
@@ -1050,16 +1130,16 @@ export function AddAppointmentModal({
                   (step === 2 && (!selectedUnit || !selectedType || !selectedDoctor)) ||
                   (step === 3 && !selectedTime)
                 }
-                className="flex-1 flex items-center justify-center gap-2 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 disabled:hover:bg-teal-600 text-white py-3 rounded-xl font-bold transition-all"
+                className="flex-1 flex items-center justify-center gap-2 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 disabled:hover:bg-sky-600 text-white py-2.5 sm:py-3 rounded-xl font-bold text-sm transition-all shadow-sm shadow-sky-600/20"
               >
                 مرحله بعد
-                <ChevronRight className="w-5 h-5 rotate-180" />
+                <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5 rotate-180" />
               </button>
             ) : (
               <button
                 onClick={handleSubmit}
                 disabled={!selectedTime || isSubmitting}
-                className="flex-1 bg-gradient-to-l from-teal-500 to-teal-700 hover:from-teal-600 hover:to-teal-800 disabled:opacity-50 text-white py-3 rounded-xl font-bold transition-all shadow-lg shadow-teal-600/20"
+                className="flex-1 bg-gradient-to-l from-sky-500 to-sky-700 hover:from-sky-600 hover:to-sky-800 disabled:opacity-50 text-white py-2.5 sm:py-3 rounded-xl font-bold text-sm transition-all shadow-lg shadow-sky-600/20"
               >
                 {isSubmitting ? 'در حال ثبت...' : 'ثبت نهایی نوبت'}
               </button>

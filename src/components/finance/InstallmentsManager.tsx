@@ -19,6 +19,7 @@ import { useAppStore } from '../../store';
 import { cn, toPersianDigits, triggerHaptic } from '../../utils';
 import { formatJalaliShort, parseNumericInput } from '../../utils/financeEngine';
 import { addDays, differenceInCalendarDays, startOfDay } from 'date-fns-jalali';
+import { PatientSelectorField } from '../PatientSelectorField';
 
 interface InstallmentsManagerProps {
   searchQuery?: string;
@@ -634,26 +635,19 @@ export function InstallmentsManager({ searchQuery = '' }: InstallmentsManagerPro
             <form onSubmit={handleCreateSubmit} className="p-5 overflow-y-auto space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">بیمار</label>
-                  <select
-                    required
+                  <PatientSelectorField
+                    label="بیمار"
+                    accent="amber"
+                    testId="installment-patient-selector"
                     value={form.patientId}
-                    onChange={(e) => {
-                      const p = patients.find((x) => x.id === e.target.value);
+                    onChange={(id, p) => {
                       setForm((f) => ({
                         ...f,
-                        patientId: e.target.value,
+                        patientId: id,
                         guaranteeIssuer: p ? `${p.firstName} ${p.lastName}` : f.guaranteeIssuer,
                       }));
                     }}
-                    className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-                  >
-                    {patients.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.firstName} {p.lastName} ({toPersianDigits(p.fileNumber)})
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">عنوان طرح / درمان</label>
