@@ -109,7 +109,8 @@ describe.skipIf(!hasLiveDb)('360° Layer 2 — Live Cloud SQL PostgreSQL End-to-
         toothStates: [{ toothNumber: 'UR6', status: 'IMPLANT', notes: 'تست پالمر' }],
       });
 
-      await upsertAppointment({
+      const aptIdemKey = `${tag}-idem-apt`;
+      const aptSavedFirst = await upsertAppointment({
         id: ids.appointment,
         patientId: ids.patient,
         doctorId: ids.doctor,
@@ -118,7 +119,24 @@ describe.skipIf(!hasLiveDb)('360° Layer 2 — Live Cloud SQL PostgreSQL End-to-
         durationMinutes: 45,
         status: 'BOOKED',
         type: 'معاینه ۳۶۰',
+        trackingCode: 'APT-DB360TST',
+        idempotencyKey: aptIdemKey,
       });
+
+      const aptSavedReplay = await upsertAppointment({
+        id: `${ids.appointment}-dup`,
+        patientId: ids.patient,
+        doctorId: ids.doctor,
+        unitId: 'BLUE',
+        date: nowIso,
+        durationMinutes: 45,
+        status: 'BOOKED',
+        type: 'معاینه ۳۶۰',
+        trackingCode: 'APT-OTHER999',
+        idempotencyKey: aptIdemKey,
+      });
+      expect(aptSavedReplay.id).toBe(aptSavedFirst.id);
+      expect(aptSavedReplay.trackingCode).toBe('APT-DB360TST');
 
       const trtIdemKey = `${tag}-idem-trt`;
       const trtSavedFirst = await upsertTreatmentRecord({
@@ -156,13 +174,28 @@ describe.skipIf(!hasLiveDb)('360° Layer 2 — Live Cloud SQL PostgreSQL End-to-
       expect(trtSavedReplay.id).toBe(trtSavedFirst.id);
       expect(trtSavedReplay.trackingCode).toBe('TRT-DB360TST');
 
-      await upsertDoctorPayout({
+      const poIdemKey = `${tag}-idem-dpo`;
+      const poSavedFirst = await upsertDoctorPayout({
         id: ids.payout,
         doctorId: ids.doctor,
         amount: 3_000_000,
         date: nowIso,
         method: 'TRANSFER',
+        trackingCode: 'DPO-DB360TST',
+        idempotencyKey: poIdemKey,
       });
+
+      const poSavedReplay = await upsertDoctorPayout({
+        id: `${ids.payout}-dup`,
+        doctorId: ids.doctor,
+        amount: 3_000_000,
+        date: nowIso,
+        method: 'TRANSFER',
+        trackingCode: 'DPO-OTHER999',
+        idempotencyKey: poIdemKey,
+      });
+      expect(poSavedReplay.id).toBe(poSavedFirst.id);
+      expect(poSavedReplay.trackingCode).toBe('DPO-DB360TST');
 
       const insIdemKey = `${tag}-idem-ins`;
       const insSavedFirst = await upsertInstallmentPlan({
@@ -288,7 +321,8 @@ describe.skipIf(!hasLiveDb)('360° Layer 2 — Live Cloud SQL PostgreSQL End-to-
         isDone: false,
       });
 
-      await upsertLabOrder({
+      const labIdemKey = `${tag}-idem-lab`;
+      const labSavedFirst = await upsertLabOrder({
         id: ids.lab,
         patientId: ids.patient,
         doctorId: ids.doctor,
@@ -299,9 +333,29 @@ describe.skipIf(!hasLiveDb)('360° Layer 2 — Live Cloud SQL PostgreSQL End-to-
         expectedDate: nowIso,
         cost: 4_000_000,
         status: 'SENT',
+        trackingCode: 'LAB-DB360TST',
+        idempotencyKey: labIdemKey,
       });
 
-      await upsertImplantCase({
+      const labSavedReplay = await upsertLabOrder({
+        id: `${ids.lab}-dup`,
+        patientId: ids.patient,
+        doctorId: ids.doctor,
+        toothNumber: 'UR6',
+        labName: 'لابراتوار تست ۳۶۰',
+        type: 'FIXED',
+        sentDate: nowIso,
+        expectedDate: nowIso,
+        cost: 4_000_000,
+        status: 'SENT',
+        trackingCode: 'LAB-OTHER999',
+        idempotencyKey: labIdemKey,
+      });
+      expect(labSavedReplay.id).toBe(labSavedFirst.id);
+      expect(labSavedReplay.trackingCode).toBe('LAB-DB360TST');
+
+      const impIdemKey = `${tag}-idem-imp`;
+      const impSavedFirst = await upsertImplantCase({
         id: ids.implant,
         patientId: ids.patient,
         doctorId: ids.doctor,
@@ -311,7 +365,25 @@ describe.skipIf(!hasLiveDb)('360° Layer 2 — Live Cloud SQL PostgreSQL End-to-
         stage: 'SURGERY',
         surgeryDate: nowIso,
         nextStageDate: nowIso,
+        trackingCode: 'IMP-DB360TST',
+        idempotencyKey: impIdemKey,
       });
+
+      const impSavedReplay = await upsertImplantCase({
+        id: `${ids.implant}-dup`,
+        patientId: ids.patient,
+        doctorId: ids.doctor,
+        toothNumber: 'UR6',
+        brand: 'Osstem',
+        model: 'TSIII',
+        stage: 'SURGERY',
+        surgeryDate: nowIso,
+        nextStageDate: nowIso,
+        trackingCode: 'IMP-OTHER999',
+        idempotencyKey: impIdemKey,
+      });
+      expect(impSavedReplay.id).toBe(impSavedFirst.id);
+      expect(impSavedReplay.trackingCode).toBe('IMP-DB360TST');
 
       await upsertInventoryItem({
         id: ids.inventory,
@@ -399,6 +471,8 @@ describe.skipIf(!hasLiveDb)('360° Layer 2 — Live Cloud SQL PostgreSQL End-to-
         expectedDate: nowIso,
         cost: 4_000_000,
         status: 'DELIVERED',
+        trackingCode: 'LAB-DB360TST',
+        idempotencyKey: labIdemKey,
       });
 
       // 3. Read full snapshot and verify all 18 records + updates round-tripped intact
@@ -411,7 +485,9 @@ describe.skipIf(!hasLiveDb)('360° Layer 2 — Live Cloud SQL PostgreSQL End-to-
       expect(Array.isArray(savedPatient?.toothStates)).toBe(true);
       expect(savedLab?.status).toBe('DELIVERED');
       expect(snap.doctors.some((d) => d.id === ids.doctor)).toBe(true);
-      expect(snap.appointments.some((a) => a.id === ids.appointment)).toBe(true);
+      const savedApt = snap.appointments.find((a) => a.id === ids.appointment);
+      expect(savedApt?.trackingCode).toBe('APT-DB360TST');
+      expect(snap.appointments.filter((a) => a.idempotencyKey === `${tag}-idem-apt`).length).toBe(1);
       const savedTrt = snap.treatmentRecords.find((t) => t.id === ids.treatment);
       const savedTx = snap.financeTransactions.find((t) => t.id === ids.transaction);
       expect(savedTrt?.trackingCode).toBe('TRT-DB360TST');
@@ -424,10 +500,16 @@ describe.skipIf(!hasLiveDb)('360° Layer 2 — Live Cloud SQL PostgreSQL End-to-
       expect(snap.installmentPlans.filter((p) => p.idempotencyKey === `${tag}-idem-ins`).length).toBe(1);
       expect(savedChq?.trackingCode).toBe('CHQ-DB360TST');
       expect(snap.cheques.filter((c) => c.idempotencyKey === `${tag}-idem-chq`).length).toBe(1);
-      expect(snap.doctorPayouts.some((p) => p.id === ids.payout)).toBe(true);
+      const savedPayout = snap.doctorPayouts.find((p) => p.id === ids.payout);
+      const savedImplant = snap.implantCases.find((c) => c.id === ids.implant);
+      expect(savedPayout?.trackingCode).toBe('DPO-DB360TST');
+      expect(snap.doctorPayouts.filter((p) => p.idempotencyKey === `${tag}-idem-dpo`).length).toBe(1);
+      expect(savedLab?.trackingCode).toBe('LAB-DB360TST');
+      expect(snap.labOrders.filter((l) => l.idempotencyKey === `${tag}-idem-lab`).length).toBe(1);
+      expect(savedImplant?.trackingCode).toBe('IMP-DB360TST');
+      expect(snap.implantCases.filter((c) => c.idempotencyKey === `${tag}-idem-imp`).length).toBe(1);
       expect(snap.financeTransactions.some((t) => t.id === ids.transaction)).toBe(true);
       expect(snap.customReminders.some((r) => r.id === ids.reminder)).toBe(true);
-      expect(snap.implantCases.some((c) => c.id === ids.implant)).toBe(true);
       expect(snap.inventoryItems.some((i) => i.id === ids.inventory)).toBe(true);
       expect(snap.services.some((s) => s.id === ids.service)).toBe(true);
       expect(snap.staffMembers.some((s) => s.id === ids.staff)).toBe(true);

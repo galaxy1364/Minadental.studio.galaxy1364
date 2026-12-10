@@ -6,20 +6,37 @@ import { cn, toPersianDigits, triggerHaptic } from '../utils';
 import { AddAppointmentModal } from '../components/AddAppointmentModal';
 import { WaitlistModal } from '../components/WaitlistModal';
 import { PersianCalendar } from '../components/PersianCalendar';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
 export default function Appointments() {
-  const { appointments, patients, updateAppointmentStatus, updateAppointment, waitlist, addPatient } = useAppStore();
+  const {
+    appointments,
+    patients,
+    updateAppointmentStatus,
+    convertTempAppointmentToPatient,
+    canManageAppointments,
+  } = useAppStore();
   const navigate = useNavigate();
-  const [selectedDate, setSelectedDate] = useState(new Date());
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [searchParams] = useSearchParams();
+  const [selectedDate, setSelectedDate] = useState<Date>(() => {
+    const param = searchParams.get('date');
+    if (param) {
+      const parsed = new Date(param);
+      if (!Number.isNaN(parsed.getTime())) return parsed;
+    }
+    return new Date();
+  });
+  const initialPatientId = searchParams.get('patientId');
+  const initialCallerPhone = searchParams.get('callerPhone') || '';
+  const [isModalOpen, setIsModalOpen] = useState(() => Boolean(initialPatientId || initialCallerPhone));
   const [isWaitlistOpen, setIsWaitlistOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'LIST' | 'UNIT'>('LIST');
   const [isCalendarExpanded, setIsCalendarExpanded] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState(() => searchParams.get('q') || '');
+  const [isSearchOpen, setIsSearchOpen] = useState(() => Boolean(searchParams.get('q')));
   const [activeFilter, setActiveFilter] = useState<'ALL' | 'BOOKED' | 'ARRIVED' | 'IN_UNIT' | 'TREATED' | 'PENDING_PAYMENT' | 'COMPLETED' | 'CANCELLED_NO_SHOW'>('ALL');
   const [expandedApptId, setExpandedApptId] = useState<string | null>(null);
+  const [convertingApptId, setConvertingApptId] = useState<string | null>(null);
 
   const handlePrevDay = () => setSelectedDate(subDays(selectedDate, 1));
   const handleNextDay = () => setSelectedDate(addDays(selectedDate, 1));
@@ -30,7 +47,8 @@ export default function Appointments() {
     const time = format(new Date(appt.date), 'HH:mm');
     const dateStr = format(new Date(appt.date), 'yyyy/MM/dd');
     const pName = patient ? `${patient.firstName} ${patient.lastName}` : appt.tempPatient ? `${appt.tempPatient.firstName} ${appt.tempPatient.lastName}` : 'ناشناس';
-    const text = `نوبت دندانپزشکی مینادنت\nبیمار: ${pName}\nتاریخ: ${dateStr}\nساعت: ${time}`;
+    const trackingLine = appt.trackingCode ? `\nکد پیگیری: ${appt.trackingCode}` : '';
+    const text = `نوبت دندانپزشکی مینادنتال\nبیمار: ${pName}\nتاریخ: ${dateStr}\nساعت: ${time}${trackingLine}`;
     if (navigator.share) {
       try {
         await navigator.share({
@@ -61,8 +79,8 @@ export default function Appointments() {
       }
     }
 
-    if (searchQuery) {
-      const query = searchQuery.toLowerCase();
+    if (searchQuery.trim()) {
+      const query = searchQuery.trim().toLowerCase();
       filtered = filtered.filter(a => {
         const patient = patients.find(p => p.id === a.patientId);
         const nameMatch = patient 
@@ -70,8 +88,9 @@ export default function Appointments() {
           : a.tempPatient 
             ? `${a.tempPatient.firstName} ${a.tempPatient.lastName}`.toLowerCase().includes(query)
             : false;
-        const phoneMatch = patient?.mobile.includes(query) || a.tempPatient?.mobile?.includes(query);
-        return nameMatch || phoneMatch;
+        const phoneMatch = Boolean(patient?.mobile.includes(query) || a.tempPatient?.mobile?.includes(query));
+        const trackingMatch = Boolean(a.trackingCode?.toLowerCase().includes(query));
+        return nameMatch || phoneMatch || trackingMatch;
       });
     }
 
@@ -97,26 +116,18 @@ export default function Appointments() {
   });
 
   const handleCreatePatient = async (appt: any) => {
-    if (!appt.tempPatient) return;
+    if (!appt.tempPatient || convertingApptId === appt.id) return;
+    setConvertingApptId(appt.id);
     triggerHaptic('success');
     try {
-      const createdPatient = await addPatient({
-        firstName: appt.tempPatient.firstName,
-        lastName: appt.tempPatient.lastName,
-        mobile: appt.tempPatient.mobile || '',
-        nationalId: '',
-        gender: 'OTHER',
-        birthDate: '',
-        medicalHistory: '',
-        allergies: '',
-      });
-      updateAppointment(appt.id, {
-        patientId: createdPatient.id,
-        tempPatient: undefined,
-      });
-      navigate(`/patients/${createdPatient.id}`);
+      const createdPatient = await convertTempAppointmentToPatient(appt.id);
+      if (createdPatient) {
+        navigate(`/patients/${createdPatient.id}`);
+      }
     } catch (error) {
       console.error('Failed to create patient:', error);
+    } finally {
+      setConvertingApptId(null);
     }
   };
 
@@ -174,6 +185,8 @@ export default function Appointments() {
             <span className="hidden sm:inline">نوبت</span>
           </button>
           <button 
+            title="جستجوی نوبت"
+            aria-label="جستجوی نوبت"
             onClick={() => { triggerHaptic('light'); setIsSearchOpen(!isSearchOpen); }}
             className={cn("p-1.5 sm:p-2 rounded-lg transition-colors", isSearchOpen ? "bg-teal-100 text-teal-700 dark:bg-teal-900/40 dark:text-teal-400" : "bg-gray-100 hover:bg-gray-200 text-gray-600 dark:bg-gray-800 dark:text-gray-400")}
           >
@@ -220,7 +233,7 @@ export default function Appointments() {
           <Search className="absolute right-4 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
           <input 
             type="text" 
-            placeholder="جستجوی نام یا موبایل بیمار..." 
+            placeholder="جستجوی نام، موبایل یا کد پیگیری (APT-)..." 
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full bg-white dark:bg-gray-800 border-none rounded-2xl py-2 pr-10 pl-4 shadow-sm ring-1 ring-gray-900/5 dark:ring-gray-100/10 focus:ring-2 focus:ring-teal-500 text-base font-medium"
@@ -266,8 +279,13 @@ export default function Appointments() {
                               <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" title="دارای آلرژی ثبت شده"></span>
                             )}
                           </Link>
-                          <div className="flex items-center gap-1.5 text-[10px] text-gray-500 mt-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-gray-500 mt-0.5">
                             <span className="truncate">{appt.type}</span>
+                            {appt.trackingCode && (
+                              <span dir="ltr" className="font-mono font-bold px-1.5 py-0.2 rounded bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300">
+                                {appt.trackingCode}
+                              </span>
+                            )}
                             {patient ? (
                               <span className="flex items-center" dir="ltr">
                                 {toPersianDigits(patient.mobile)}
@@ -334,11 +352,12 @@ export default function Appointments() {
                            </button>
                            {!patient && appt.tempPatient && (
                              <button 
+                               disabled={convertingApptId === appt.id}
                                onClick={() => handleCreatePatient(appt)}
-                               className="flex items-center justify-center gap-1 flex-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-2 py-1.5 rounded-lg text-[11px] font-bold transition-colors"
+                               className="flex items-center justify-center gap-1 flex-1 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-700 px-2 py-1.5 rounded-lg text-[11px] font-bold transition-colors"
                              >
                                <UserPlus className="w-3.5 h-3.5" />
-                               تشکیل پرونده
+                               {convertingApptId === appt.id ? 'در حال ثبت...' : 'تشکیل پرونده'}
                              </button>
                            )}
                            <div className="relative flex-1">
@@ -357,9 +376,9 @@ export default function Appointments() {
                                <option value="IN_UNIT">درمانگاه (روی یونیت)</option>
                                <option value="CONSULTATION_ONLY">فقط مشاوره</option>
                                <option value="TREATED">درمان انجام شد</option>
-                               <option value="PENDING_PAYMENT">ارجاع به صندوق</option>
-                               <option value="COMPLETED">تسویه و بایگانی</option>
-                               <option value="CANCELLED">کنسل شده</option>
+                               {canManageAppointments && <option value="PENDING_PAYMENT">ارجاع به صندوق</option>}
+                               {canManageAppointments && <option value="COMPLETED">تسویه و بایگانی</option>}
+                               {canManageAppointments && <option value="CANCELLED">کنسل شده</option>}
                                <option value="NO_SHOW">عدم حضور</option>
                              </select>
                              <button className="flex items-center justify-center w-full gap-1 text-teal-600 bg-teal-50 px-2 py-1.5 rounded-lg hover:bg-teal-100 transition-colors text-[11px] font-bold border border-teal-100">
@@ -472,7 +491,13 @@ export default function Appointments() {
         )}
       </div>
       
-      {isModalOpen && <AddAppointmentModal onClose={() => setIsModalOpen(false)} />}
+      {isModalOpen && (
+        <AddAppointmentModal
+          initialPatientId={initialPatientId}
+          initialCallerPhone={initialCallerPhone}
+          onClose={() => setIsModalOpen(false)}
+        />
+      )}
       {isWaitlistOpen && <WaitlistModal onClose={() => setIsWaitlistOpen(false)} />}
     </div>
   );

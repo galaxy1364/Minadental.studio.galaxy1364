@@ -31,13 +31,16 @@ import { db, auth, authFetch, signInWithGoogle, signOutUser, OperationType, hand
 import { onAuthStateChanged } from 'firebase/auth';
 import { doc, setDoc, deleteDoc } from 'firebase/firestore';
 import { calculateDoctorShare } from './utils/financeEngine';
+import { findAppointmentConflict, normalizeMobile } from './utils/appointmentEngine';
 import { addDays } from 'date-fns-jalali';
 
 const sanitizeForFirestore = (obj: any): any => JSON.parse(JSON.stringify(obj));
 
 const TRACKING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
-export function generateTrackingCode(prefix: 'TRT' | 'PAY' | 'CHQ' | 'INS'): string {
+export function generateTrackingCode(
+  prefix: 'TRT' | 'PAY' | 'CHQ' | 'INS' | 'APT' | 'LAB' | 'IMP' | 'DPO'
+): string {
   let suffix = '';
   for (let i = 0; i < 8; i++) {
     suffix += TRACKING_ALPHABET[Math.floor(Math.random() * TRACKING_ALPHABET.length)];
@@ -184,6 +187,7 @@ interface AppContextType extends AppState {
   canViewFinance: boolean;
   canManageStaff: boolean;
   canRecordTreatments: boolean;
+  canManageAppointments: boolean;
   login: (phone: string, code: string) => Promise<void>;
   loginWithGoogleAccount: () => Promise<boolean>;
   switchClinicRole: (role: Role, name?: string) => void;
@@ -641,22 +645,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
   });
 
   const idempotencyCacheRef = useRef<{
+    appointments: Map<string, Appointment>;
     treatments: Map<string, TreatmentRecord>;
     transactions: Map<string, FinanceTransaction>;
     labs: Map<string, LabOrder>;
     implants: Map<string, ImplantLifecycle>;
     cheques: Map<string, ChequeRecord>;
     installments: Map<string, InstallmentPlan>;
+    payouts: Map<string, DoctorPayout>;
     inFlightInstallments: Map<string, Promise<InstallmentPlan>>;
+    inFlightConversions: Map<string, Promise<Patient | null>>;
     inFlightActions: Set<string>;
   }>({
+    appointments: new Map(),
     treatments: new Map(),
     transactions: new Map(),
     labs: new Map(),
     implants: new Map(),
     cheques: new Map(),
     installments: new Map(),
+    payouts: new Map(),
     inFlightInstallments: new Map(),
+    inFlightConversions: new Map(),
     inFlightActions: new Set(),
   });
 
@@ -743,6 +753,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     Boolean(matchedStaffRecord?.canViewFinance);
   const canManageStaff = activeRole === 'MANAGER' || Boolean(matchedStaffRecord?.canManageStaff);
   const canRecordTreatments = activeRole === 'MANAGER' || activeRole === 'DOCTOR';
+  const canManageAppointments =
+    activeRole === 'MANAGER' || activeRole === 'DOCTOR' || activeRole === 'SECRETARY';
 
   const setTheme = (theme: 'light' | 'dark') => {
     setState((prev) => ({ ...prev, theme }));
@@ -865,17 +877,64 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= APPOINTMENTS =================
   const addAppointment = async (apptData: Omit<Appointment, 'id' | 'createdAt'>) => {
+    const idemKey = apptData.idempotencyKey?.trim();
+    if (idemKey) {
+      const cached =
+        idempotencyCacheRef.current.appointments.get(idemKey) ||
+        state.appointments.find((a) => a.idempotencyKey === idemKey);
+      if (cached) return cached;
+    }
+
+    const poolMap = new Map<string, Appointment>();
+    state.appointments.forEach((a) => poolMap.set(a.id, a));
+    idempotencyCacheRef.current.appointments.forEach((a) => poolMap.set(a.id, a));
+
+    const conflict = findAppointmentConflict(
+      {
+        date: apptData.date,
+        durationMinutes: apptData.durationMinutes,
+        unitId: apptData.unitId,
+        doctorId: apptData.doctorId,
+        patientId: apptData.patientId,
+      },
+      Array.from(poolMap.values())
+    );
+    if (conflict) {
+      throw new Error(conflict.message);
+    }
+
+    const trackingCode = apptData.trackingCode || generateTrackingCode('APT');
     const newAppt: Appointment = {
       ...apptData,
       id: uuidv4(),
+      trackingCode,
+      ...(idemKey ? { idempotencyKey: idemKey } : {}),
       createdAt: new Date().toISOString(),
     };
+
+    if (idemKey) {
+      idempotencyCacheRef.current.appointments.set(idemKey, newAppt);
+    } else {
+      idempotencyCacheRef.current.appointments.set(newAppt.id, newAppt);
+    }
+
     await syncDocEverywhere('appointments', newAppt.id, newAppt);
-    setState((prev) => ({ ...prev, appointments: [...prev.appointments, newAppt] }));
+    setState((prev) => ({
+      ...prev,
+      appointments: prev.appointments.some((a) => a.id === newAppt.id)
+        ? prev.appointments
+        : [...prev.appointments, newAppt],
+    }));
     return newAppt;
   };
 
   const updateAppointmentStatus = (id: string, status: Appointment['status']) => {
+    if (
+      !canManageAppointments &&
+      (status === 'COMPLETED' || status === 'PENDING_PAYMENT' || status === 'CANCELLED')
+    ) {
+      return;
+    }
     const target = state.appointments.find((a) => a.id === id);
     if (!target) return;
     const merged = { ...target, status };
@@ -897,17 +956,69 @@ export function AppProvider({ children }: { children: ReactNode }) {
     syncDocEverywhere('appointments', id, merged);
   };
 
-  const convertTempAppointmentToPatient = async (appointmentId: string) => {
-    const appt = state.appointments.find((a) => a.id === appointmentId);
-    if (!appt || !appt.tempPatient) return null;
-    const created = await addPatient({
-      firstName: appt.tempPatient.firstName,
-      lastName: appt.tempPatient.lastName,
-      mobile: appt.tempPatient.mobile,
-      notes: 'تبدیل‌شده از نوبت آنلاین/موقت',
-    });
-    updateAppointment(appointmentId, { patientId: created.id, tempPatient: undefined });
-    return created;
+  const convertTempAppointmentToPatient = async (appointmentId: string): Promise<Patient | null> => {
+    const existingFlight = idempotencyCacheRef.current.inFlightConversions.get(appointmentId);
+    if (existingFlight) return existingFlight;
+
+    const run = (async (): Promise<Patient | null> => {
+      const appt = state.appointments.find((a) => a.id === appointmentId);
+      if (!appt || !appt.tempPatient) return null;
+
+      const normalizedTempMobile = normalizeMobile(appt.tempPatient.mobile);
+      let resolvedPatient = normalizedTempMobile
+        ? state.patients.find((p) => normalizeMobile(p.mobile) === normalizedTempMobile)
+        : undefined;
+
+      if (!resolvedPatient) {
+        resolvedPatient = await addPatient({
+          firstName: appt.tempPatient.firstName,
+          lastName: appt.tempPatient.lastName,
+          mobile: appt.tempPatient.mobile,
+          notes: 'تبدیل‌شده از نوبت آنلاین/موقت',
+        });
+      }
+
+      const relatedTempIds = new Set<string>([appointmentId]);
+      if (normalizedTempMobile) {
+        state.appointments.forEach((candidate) => {
+          if (
+            candidate.tempPatient &&
+            !candidate.patientId &&
+            normalizeMobile(candidate.tempPatient.mobile) === normalizedTempMobile
+          ) {
+            relatedTempIds.add(candidate.id);
+          }
+        });
+      }
+
+      const updatedAppointments: Appointment[] = [];
+      setState((prev) => ({
+        ...prev,
+        appointments: prev.appointments.map((app) => {
+          if (!relatedTempIds.has(app.id)) return app;
+          const merged: Appointment = {
+            ...app,
+            patientId: resolvedPatient!.id,
+            tempPatient: undefined,
+          };
+          updatedAppointments.push(merged);
+          return merged;
+        }),
+      }));
+
+      for (const updated of updatedAppointments) {
+        await syncDocEverywhere('appointments', updated.id, updated);
+      }
+
+      return resolvedPatient;
+    })();
+
+    idempotencyCacheRef.current.inFlightConversions.set(appointmentId, run);
+    try {
+      return await run;
+    } finally {
+      idempotencyCacheRef.current.inFlightConversions.delete(appointmentId);
+    }
   };
 
   // ================= LAB =================
@@ -919,9 +1030,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         state.labOrders.find((l) => l.idempotencyKey === idemKey);
       if (cached) return cached;
     }
+    const trackingCode = order.trackingCode || generateTrackingCode('LAB');
     const newOrder: LabOrder = {
       ...order,
       id: uuidv4(),
+      trackingCode,
       ...(idemKey ? { idempotencyKey: idemKey } : {}),
     };
     if (idemKey) {
@@ -1002,9 +1115,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         state.implantCases.find((i) => i.idempotencyKey === idemKey);
       if (cached) return cached;
     }
+    const trackingCode = implant.trackingCode || generateTrackingCode('IMP');
     const newImplant: ImplantLifecycle = {
       ...implant,
       id: uuidv4(),
+      trackingCode,
       ...(idemKey ? { idempotencyKey: idemKey } : {}),
       createdAt: new Date().toISOString(),
     };
@@ -1497,13 +1612,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const addDoctorPayout = async (payoutData: Omit<DoctorPayout, 'id' | 'createdAt'>) => {
+    const idemKey = payoutData.idempotencyKey?.trim();
+    if (idemKey) {
+      const cached =
+        idempotencyCacheRef.current.payouts.get(idemKey) ||
+        state.doctorPayouts.find((p) => p.idempotencyKey === idemKey);
+      if (cached) return cached;
+    }
+    const trackingCode = payoutData.trackingCode || generateTrackingCode('DPO');
     const newPayout: DoctorPayout = {
       ...payoutData,
       id: uuidv4(),
+      trackingCode,
+      ...(idemKey ? { idempotencyKey: idemKey } : {}),
       createdAt: new Date().toISOString(),
     };
+    if (idemKey) {
+      idempotencyCacheRef.current.payouts.set(idemKey, newPayout);
+    }
     await syncDocEverywhere('doctorPayouts', newPayout.id, newPayout);
-    setState((prev) => ({ ...prev, doctorPayouts: [newPayout, ...prev.doctorPayouts] }));
+    setState((prev) => ({
+      ...prev,
+      doctorPayouts: prev.doctorPayouts.some((p) => p.id === newPayout.id)
+        ? prev.doctorPayouts
+        : [newPayout, ...prev.doctorPayouts],
+    }));
     return newPayout;
   };
 
@@ -1831,6 +1964,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         canViewFinance,
         canManageStaff,
         canRecordTreatments,
+        canManageAppointments,
         login,
         loginWithGoogleAccount,
         switchClinicRole,

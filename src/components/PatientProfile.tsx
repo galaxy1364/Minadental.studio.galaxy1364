@@ -446,10 +446,20 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
                 <p className="text-xs text-gray-500">سفارشی ثبت نشده است.</p>
               ) : (
                 patientLabs.map((l) => (
-                  <div key={l.id} className="p-3 rounded-xl bg-gray-50 dark:bg-gray-900 flex justify-between text-xs">
+                  <div key={l.id} className="p-3 rounded-xl bg-gray-50 dark:bg-gray-900 flex justify-between items-center gap-2 text-xs">
                     <div>
-                      <p className="font-bold">{l.labName} {l.toothNumber ? `(${l.toothNumber})` : ''}</p>
-                      <p className="text-gray-500">تحویل موردانتظار: {formatJalaliShort(l.expectedDate)}</p>
+                      <div className="flex items-center flex-wrap gap-1.5">
+                        <p className="font-bold">{l.labName} {l.toothNumber ? `(${l.toothNumber})` : ''}</p>
+                        {l.trackingCode && (
+                          <span
+                            dir="ltr"
+                            className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300 select-all"
+                          >
+                            {l.trackingCode}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-gray-500 mt-0.5">تحویل موردانتظار: {formatJalaliShort(l.expectedDate)}</p>
                     </div>
                     <span className="font-bold text-violet-600">{l.status}</span>
                   </div>
@@ -465,10 +475,20 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
                 <p className="text-xs text-gray-500">ایمپلنتی ثبت نشده است.</p>
               ) : (
                 patientImplants.map((imp) => (
-                  <div key={imp.id} className="p-3 rounded-xl bg-gray-50 dark:bg-gray-900 flex justify-between text-xs">
+                  <div key={imp.id} className="p-3 rounded-xl bg-gray-50 dark:bg-gray-900 flex justify-between items-center gap-2 text-xs">
                     <div>
-                      <p className="font-bold">دندان {imp.toothNumber} • {imp.brand} {imp.model || ''}</p>
-                      {imp.nextStageDate && <p className="text-gray-500">موعد مرحله بعد: {formatJalaliShort(imp.nextStageDate)}</p>}
+                      <div className="flex items-center flex-wrap gap-1.5">
+                        <p className="font-bold">دندان {imp.toothNumber} • {imp.brand} {imp.model || ''}</p>
+                        {imp.trackingCode && (
+                          <span
+                            dir="ltr"
+                            className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300 select-all"
+                          >
+                            {imp.trackingCode}
+                          </span>
+                        )}
+                      </div>
+                      {imp.nextStageDate && <p className="text-gray-500 mt-0.5">موعد مرحله بعد: {formatJalaliShort(imp.nextStageDate)}</p>}
                     </div>
                     <span className="font-bold text-sky-600">{imp.stage}</span>
                   </div>

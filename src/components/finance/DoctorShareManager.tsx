@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Stethoscope,
   SlidersHorizontal,
@@ -9,6 +9,7 @@ import {
   X,
   UserPlus,
   Calculator,
+  Printer,
 } from 'lucide-react';
 import { useAppStore } from '../../store';
 import { DoctorShareModel } from '../../types';
@@ -20,6 +21,7 @@ import {
   getShareModelLabel,
   parseNumericInput,
 } from '../../utils/financeEngine';
+import { printOfficialClinicReport } from '../../utils/exportPrint';
 
 interface DoctorShareManagerProps {
   searchQuery?: string;
@@ -45,6 +47,9 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
   const [isAddProductionOpen, setIsAddProductionOpen] = useState(false);
   const [isAddPayoutOpen, setIsAddPayoutOpen] = useState(false);
   const [isAddDoctorOpen, setIsAddDoctorOpen] = useState(false);
+  const [isSubmittingPayout, setIsSubmittingPayout] = useState(false);
+  const submitPayoutLockRef = useRef(false);
+  const payoutIdemKeyRef = useRef(`dpo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
 
   // Selected doctor for config edit
   const activeDoctor = useMemo(
@@ -181,20 +186,118 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
 
   const handleAddPayout = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitPayoutLockRef.current) return;
     const amount = parseNumericInput(payoutForm.amount);
     if (!payoutForm.doctorId || amount <= 0) return;
 
-    triggerHaptic('success');
-    await addDoctorPayout({
-      doctorId: payoutForm.doctorId,
-      amount,
-      date: new Date().toISOString(),
-      method: payoutForm.method,
-      notes: payoutForm.notes.trim() || undefined,
-    });
+    submitPayoutLockRef.current = true;
+    setIsSubmittingPayout(true);
+    try {
+      triggerHaptic('success');
+      await addDoctorPayout({
+        doctorId: payoutForm.doctorId,
+        amount,
+        date: new Date().toISOString(),
+        method: payoutForm.method,
+        notes: payoutForm.notes.trim() || undefined,
+        idempotencyKey: payoutIdemKeyRef.current,
+      });
+      payoutIdemKeyRef.current = `dpo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      setIsAddPayoutOpen(false);
+      setPayoutForm((p) => ({ ...p, amount: '', notes: '' }));
+    } finally {
+      submitPayoutLockRef.current = false;
+      setIsSubmittingPayout(false);
+    }
+  };
 
-    setIsAddPayoutOpen(false);
-    setPayoutForm((p) => ({ ...p, amount: '', notes: '' }));
+  const handlePrintDoctorSettlement = () => {
+    triggerHaptic('light');
+    const title = activeDoctor
+      ? `صورت‌حساب سهم پزشک — ${activeDoctor.name}`
+      : 'صورت‌حساب سهم پزشکان کلینیک (تجمیعی)';
+    const subtitle = activeDoctor
+      ? `${activeDoctor.specialty} | مدل محاسبه: ${getShareModelLabel(
+          activeDoctor.shareModel,
+          activeDoctor.sharePercent,
+          activeDoctor.deductLabCost
+        )}`
+      : 'مبنای محاسبه: کارکرد واقعی انجام‌شده (مستقل از بدهی بیماران)';
+
+    printOfficialClinicReport({
+      title,
+      subtitle,
+      periodLabel: 'کل کارکرد ثبت‌شده',
+      summaryItems: [
+        {
+          label: 'کل کارکرد انجام‌شده',
+          value: `${toPersianDigits(summary.grossProduction.toLocaleString())} تومان`,
+          accent: 'slate',
+        },
+        {
+          label: 'هزینه لابراتوار کسرشده',
+          value: `${toPersianDigits(summary.totalLabCost.toLocaleString())} تومان`,
+          accent: 'amber',
+        },
+        {
+          label: 'سهم قطعی پزشک (از کارکرد)',
+          value: `${toPersianDigits(summary.totalDoctorShare.toLocaleString())} تومان`,
+          accent: 'teal',
+        },
+        {
+          label: 'جمع پرداختی به پزشک',
+          value: `${toPersianDigits(summary.totalPaidToDoctor.toLocaleString())} تومان`,
+          accent: 'emerald',
+        },
+        {
+          label: 'مانده قابل پرداخت به پزشک',
+          value: `${toPersianDigits(summary.remainingPayableToDoctor.toLocaleString())} تومان`,
+          accent: 'rose',
+        },
+        {
+          label: 'سهم خالص کلینیک',
+          value: `${toPersianDigits(summary.clinicNetShare.toLocaleString())} تومان`,
+          accent: 'slate',
+        },
+      ],
+      sections: [
+        {
+          heading: 'ریز کارکرد و درمان‌های محاسبه‌شده',
+          columns: ['کد پیگیری', 'تاریخ', 'بیمار', 'درمان / دندان', 'کارکرد', 'لابراتوار', 'سهم پزشک'],
+          rows: visibleRecords.map((rec) => {
+            const p = patients.find((x) => x.id === rec.patientId);
+            return [
+              rec.trackingCode || '—',
+              formatJalaliShort(rec.date),
+              p ? `${p.firstName} ${p.lastName}` : 'ناشناس',
+              `${rec.title}${rec.toothNumber ? ` (${rec.toothNumber})` : ''}`,
+              toPersianDigits(rec.fee.toLocaleString()),
+              toPersianDigits(rec.labCost.toLocaleString()),
+              toPersianDigits(rec.calculatedDoctorShare.toLocaleString()),
+            ];
+          }),
+          emptyText: 'کارکردی برای این پزشک ثبت نشده است.',
+        },
+        {
+          heading: 'ریز پرداخت‌ها و تسویه‌ها با پزشک',
+          columns: ['کد پیگیری', 'تاریخ', 'پزشک', 'روش پرداخت', 'مبلغ (تومان)', 'توضیحات'],
+          rows: visiblePayouts.map((po) => {
+            const doc = doctors.find((d) => d.id === po.doctorId);
+            return [
+              po.trackingCode || '—',
+              formatJalaliShort(po.date),
+              doc?.name || 'پزشک',
+              po.method === 'TRANSFER' ? 'واریز بانکی' : po.method === 'CASH' ? 'نقدی' : 'چک',
+              toPersianDigits(po.amount.toLocaleString()),
+              po.notes || '—',
+            ];
+          }),
+          emptyText: 'پرداختی ثبت نشده است.',
+        },
+      ],
+      rightSignatureLabel: 'تأیید و امضای مدیر کلینیک',
+      leftSignatureLabel: activeDoctor ? `تأیید و امضای ${activeDoctor.name}` : 'تأیید و امضای پزشک / حسابداری',
+    });
   };
 
   const handleCreateDoctor = async (e: React.FormEvent) => {
@@ -308,6 +411,15 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
           >
             <Plus className="w-4 h-4" />
             ثبت کارکرد
+          </button>
+          <button
+            type="button"
+            data-testid="doctor-share-print-btn"
+            onClick={handlePrintDoctorSettlement}
+            className="flex items-center gap-1.5 px-3 py-2 bg-indigo-50 dark:bg-indigo-900/30 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 rounded-xl text-xs font-bold whitespace-nowrap"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            چاپ صورت‌حساب
           </button>
           <button
             onClick={() => {
@@ -568,7 +680,17 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
               return (
                 <div key={po.id} className="px-4 py-3 flex items-center justify-between gap-3">
                   <div>
-                    <p className="text-xs font-bold text-slate-900 dark:text-white">{doc?.name || 'پزشک'}</p>
+                    <div className="flex items-center flex-wrap gap-1.5">
+                      <p className="text-xs font-bold text-slate-900 dark:text-white">{doc?.name || 'پزشک'}</p>
+                      {po.trackingCode && (
+                        <span
+                          dir="ltr"
+                          className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300 select-all"
+                        >
+                          {po.trackingCode}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[11px] text-slate-500 mt-0.5">
                       {formatJalaliShort(po.date)} ·{' '}
                       {po.method === 'TRANSFER' ? 'واریز بانکی' : po.method === 'CASH' ? 'نقدی' : 'چک'}
@@ -806,9 +928,10 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
               </div>
               <button
                 type="submit"
-                className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm rounded-xl transition-colors"
+                disabled={isSubmittingPayout}
+                className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-sm rounded-xl transition-colors"
               >
-                ثبت تسویه با پزشک
+                {isSubmittingPayout ? 'در حال ثبت تسویه...' : 'ثبت تسویه با پزشک'}
               </button>
             </form>
           </div>

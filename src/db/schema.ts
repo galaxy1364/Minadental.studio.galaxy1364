@@ -59,6 +59,8 @@ export const appointments = pgTable('appointments', {
   type: text('type').notNull(),
   notes: text('notes'),
   tempPatient: jsonb('temp_patient'),
+  trackingCode: text('tracking_code'),
+  idempotencyKey: text('idempotency_key'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -95,6 +97,8 @@ export const doctorPayouts = pgTable('doctor_payouts', {
   date: text('date').notNull(),
   method: text('method').notNull(),
   notes: text('notes'),
+  trackingCode: text('tracking_code'),
+  idempotencyKey: text('idempotency_key'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -198,6 +202,7 @@ export const labOrders = pgTable('lab_orders', {
   cost: bigint('cost', { mode: 'number' }).default(0),
   status: text('status').notNull().default('SENT'),
   notes: text('notes'),
+  trackingCode: text('tracking_code'),
   idempotencyKey: text('idempotency_key'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
@@ -216,6 +221,7 @@ export const implantCases = pgTable('implant_cases', {
   nextStageDate: text('next_stage_date'),
   complication: text('complication'),
   notes: text('notes'),
+  trackingCode: text('tracking_code'),
   idempotencyKey: text('idempotency_key'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });

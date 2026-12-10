@@ -66,6 +66,8 @@ export interface Appointment {
   status: PatientJourneyStatus;
   type: string;
   notes?: string;
+  trackingCode?: string;
+  idempotencyKey?: string;
   createdAt: string;
 }
 
@@ -93,6 +95,7 @@ export interface ImplantLifecycle {
   nextStageDate?: string;
   complication?: string;
   notes?: string;
+  trackingCode?: string;
   idempotencyKey?: string;
   createdAt?: string;
 }
@@ -111,6 +114,7 @@ export interface LabOrder {
   cost?: number;
   status: 'SENT' | 'DELAYED' | 'RECEIVED' | 'QC' | 'REWORK' | 'DELIVERED';
   notes?: string;
+  trackingCode?: string;
   idempotencyKey?: string;
 }
 
@@ -175,6 +179,8 @@ export interface DoctorPayout {
   date: string;
   method: 'TRANSFER' | 'CASH' | 'CHEQUE';
   notes?: string;
+  trackingCode?: string;
+  idempotencyKey?: string;
   createdAt: string;
 }
 

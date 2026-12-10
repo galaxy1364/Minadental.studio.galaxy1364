@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAppStore } from '../store';
 import {
   FlaskConical,
@@ -27,11 +28,23 @@ export default function Lab() {
     addLabDirectoryEntry,
   } = useAppStore();
 
+  const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<'ALL' | 'SENT' | 'DELAYED' | 'RECEIVED' | 'DELIVERED' | 'DIRECTORY'>('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState(() => searchParams.get('q') || '');
+  const [isSearchOpen, setIsSearchOpen] = useState(() => Boolean(searchParams.get('q')));
   const [isAddOrderOpen, setIsAddOrderOpen] = useState(false);
   const [isAddLabOpen, setIsAddLabOpen] = useState(false);
+  const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
+  const submitOrderLockRef = useRef(false);
+  const orderIdemKeyRef = useRef(`lab-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+
+  useEffect(() => {
+    const qParam = searchParams.get('q');
+    if (qParam) {
+      setSearchQuery(qParam);
+      setIsSearchOpen(true);
+    }
+  }, [searchParams]);
 
   const [orderForm, setOrderForm] = useState({
     patientId: patients[0]?.id || '',
@@ -79,7 +92,8 @@ export default function Lab() {
         return (
           pName.includes(q) ||
           order.labName.toLowerCase().includes(q) ||
-          (order.toothNumber || '').toLowerCase().includes(q)
+          (order.toothNumber || '').toLowerCase().includes(q) ||
+          (order.trackingCode || '').toLowerCase().includes(q)
         );
       }
       return true;
@@ -88,26 +102,36 @@ export default function Lab() {
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitOrderLockRef.current) return;
     if (!orderForm.patientId || !orderForm.labName.trim()) return;
-    triggerHaptic('success');
-    const days = Math.max(1, parseInt(orderForm.expectedDays, 10) || 7);
-    const nowIso = new Date().toISOString();
-    const expectedIso = new Date(Date.now() + days * 86400000).toISOString();
-    await addLabOrder({
-      patientId: orderForm.patientId,
-      doctorId: orderForm.doctorId || doctors[0]?.id || '',
-      toothNumber: orderForm.toothNumber.trim() || undefined,
-      labName: orderForm.labName.trim(),
-      labPhone: orderForm.labPhone.trim() || undefined,
-      type: orderForm.type,
-      sentDate: nowIso,
-      expectedDate: expectedIso,
-      cost: parseNumericInput(orderForm.cost),
-      status: 'SENT',
-      notes: orderForm.notes.trim() || undefined,
-    });
-    setIsAddOrderOpen(false);
-    setOrderForm((prev) => ({ ...prev, notes: '' }));
+    submitOrderLockRef.current = true;
+    setIsSubmittingOrder(true);
+    try {
+      triggerHaptic('success');
+      const days = Math.max(1, parseInt(orderForm.expectedDays, 10) || 7);
+      const nowIso = new Date().toISOString();
+      const expectedIso = new Date(Date.now() + days * 86400000).toISOString();
+      await addLabOrder({
+        patientId: orderForm.patientId,
+        doctorId: orderForm.doctorId || doctors[0]?.id || '',
+        toothNumber: orderForm.toothNumber.trim() || undefined,
+        labName: orderForm.labName.trim(),
+        labPhone: orderForm.labPhone.trim() || undefined,
+        type: orderForm.type,
+        sentDate: nowIso,
+        expectedDate: expectedIso,
+        cost: parseNumericInput(orderForm.cost),
+        status: 'SENT',
+        notes: orderForm.notes.trim() || undefined,
+        idempotencyKey: orderIdemKeyRef.current,
+      });
+      orderIdemKeyRef.current = `lab-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      setIsAddOrderOpen(false);
+      setOrderForm((prev) => ({ ...prev, notes: '' }));
+    } finally {
+      submitOrderLockRef.current = false;
+      setIsSubmittingOrder(false);
+    }
   };
 
   const handleSubmitLab = (e: React.FormEvent) => {
@@ -232,7 +256,7 @@ export default function Lab() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="جستجو بر اساس نام بیمار، لابراتوار یا شماره دندان..."
+            placeholder="جستجو بر اساس نام بیمار، کد پیگیری (LAB-)، لابراتوار یا شماره دندان..."
             className="w-full pr-10 pl-4 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:ring-2 focus:ring-violet-500 outline-none"
           />
         </div>
@@ -321,6 +345,14 @@ export default function Lab() {
                         <span className="px-2 py-0.5 rounded-md bg-violet-50 dark:bg-violet-900/30 text-violet-700 dark:text-violet-300 text-[10px] font-bold">
                           {order.type === 'FIXED' ? 'پروتز ثابت' : 'پروتز متحرک'}
                         </span>
+                        {order.trackingCode && (
+                          <span
+                            dir="ltr"
+                            className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded-md bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300 border border-teal-200/60 dark:border-teal-800/60 select-all"
+                          >
+                            {order.trackingCode}
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mt-2">
@@ -498,9 +530,10 @@ export default function Lab() {
               </div>
               <button
                 type="submit"
-                className="w-full py-3 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold text-sm shadow-lg shadow-violet-600/20"
+                disabled={isSubmittingOrder}
+                className="w-full py-3 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-60 text-white font-bold text-sm shadow-lg shadow-violet-600/20"
               >
-                ثبت سفارش و ارسال به لابراتوار
+                {isSubmittingOrder ? 'در حال ثبت سفارش...' : 'ثبت سفارش و ارسال به لابراتوار'}
               </button>
             </form>
           </div>

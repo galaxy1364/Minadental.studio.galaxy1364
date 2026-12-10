@@ -1,10 +1,159 @@
 import React, { useState, useEffect } from 'react';
-import { Download, WifiOff, X } from 'lucide-react';
+import { Download, Smartphone, Share, PlusSquare, WifiOff, X } from 'lucide-react';
 import { triggerHaptic } from '../utils';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
+
+export function usePWAInstall() {
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isInstalled, setIsInstalled] = useState(false);
+  const [isIOS, setIsIOS] = useState(false);
+
+  useEffect(() => {
+    const isStandaloneMode =
+      (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches) ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+    setIsInstalled(isStandaloneMode);
+
+    const userAgent = window.navigator.userAgent.toLowerCase();
+    const isIOSDevice = /iphone|ipad|ipod/.test(userAgent);
+    setIsIOS(isIOSDevice);
+
+    const handleBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e as BeforeInstallPromptEvent);
+    };
+
+    const handleAppInstalled = () => {
+      setIsInstalled(true);
+      setDeferredPrompt(null);
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('appinstalled', handleAppInstalled);
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', handleAppInstalled);
+    };
+  }, []);
+
+  const install = async () => {
+    if (!deferredPrompt) return false;
+    await deferredPrompt.prompt();
+    const { outcome } = await deferredPrompt.userChoice;
+    if (outcome === 'accepted') {
+      setIsInstalled(true);
+      setDeferredPrompt(null);
+      return true;
+    }
+    return false;
+  };
+
+  return {
+    isInstallable: Boolean(deferredPrompt),
+    isInstalled,
+    isIOS,
+    install,
+  };
+}
+
+export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const [showGuide, setShowGuide] = useState(false);
+
+  if (isInstalled) return null;
+
+  const handleClick = async () => {
+    triggerHaptic('medium');
+    if (isInstallable) {
+      await install();
+      return;
+    }
+    setShowGuide(true);
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="pwa-install-btn"
+        onClick={handleClick}
+        className={
+          compact
+            ? 'w-full flex items-center gap-2 px-3 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300 text-xs font-bold transition-colors'
+            : 'flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-sm transition-colors'
+        }
+      >
+        <Smartphone className="w-4 h-4 shrink-0" />
+        <span>
+          {isInstallable
+            ? 'نصب اپلیکیشن مینادنتال (یک کلیک)'
+            : isIOS
+              ? 'نصب روی آیفون (Add to Home Screen)'
+              : 'راهنمای نصب اپلیکیشن (PWA موبایل)'}
+        </span>
+      </button>
+
+      {showGuide && (
+        <div
+          data-testid="pwa-ios-guide-modal"
+          dir="rtl"
+          className="fixed inset-0 z-[110] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-black text-base text-slate-900 dark:text-white flex items-center gap-2">
+                <Smartphone className="w-5 h-5 text-teal-600" />
+                {isIOS ? 'نصب مینادنتال روی آیفون (iOS)' : 'نصب مینادنتال روی موبایل و دسکتاپ'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowGuide(false)}
+                className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {isIOS ? (
+              <ol className="space-y-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                <li className="flex items-start gap-2">
+                  <Share className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
+                  <span>
+                    ۱. در نوار پایین مرورگر <strong>Safari</strong> روی دکمه <strong>Share</strong> بزنید.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <PlusSquare className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
+                  <span>
+                    ۲. صفحه را بالا بکشید و گزینه <strong>Add to Home Screen</strong> را انتخاب و <strong>Add</strong> را بزنید.
+                  </span>
+                </li>
+              </ol>
+            ) : (
+              <ol className="space-y-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                <li>۱. در مرورگر Chrome (اندروید یا دسکتاپ) منوی سه نقطه بالا را باز کنید.</li>
+                <li>۲. گزینه <strong>Install App</strong> یا <strong>Add to Home screen</strong> را انتخاب کنید.</li>
+                <li>۳. آیکون مینادنتال به صفحه اصلی اضافه می‌شود و تمام‌صفحه اجرا خواهد شد.</li>
+              </ol>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowGuide(false)}
+              className="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold"
+            >
+              متوجه شدم
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
 }
 
 export function OfflineIndicator() {
@@ -36,63 +185,36 @@ export function OfflineIndicator() {
 }
 
 export function PWAInstallPrompt() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showPrompt, setShowPrompt] = useState(false);
-  const [isIOS, setIsIOS] = useState(false);
-  const [isStandalone, setIsStandalone] = useState(false);
 
   useEffect(() => {
-    const isStandaloneMode =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    setIsStandalone(isStandaloneMode);
+    if (isInstalled) {
+      setShowPrompt(false);
+      return;
+    }
 
-    const userAgent = window.navigator.userAgent.toLowerCase();
-    const isIOSDevice = /iphone|ipad|ipod/.test(userAgent);
-    setIsIOS(isIOSDevice);
+    const hasSeenPrompt = localStorage.getItem('minadent_pwa_prompt_dismissed');
+    if (hasSeenPrompt) return;
 
-    if (isStandaloneMode) return;
+    if (isInstallable) {
+      setShowPrompt(true);
+      return;
+    }
 
-    if (isIOSDevice) {
+    if (isIOS) {
       const timer = setTimeout(() => {
-        const hasSeenPrompt = localStorage.getItem('minadent_pwa_prompt_dismissed');
-        if (!hasSeenPrompt) setShowPrompt(true);
+        setShowPrompt(true);
       }, 3000);
       return () => clearTimeout(timer);
     }
-
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
-      const hasSeenPrompt = localStorage.getItem('minadent_pwa_prompt_dismissed');
-      if (!hasSeenPrompt) setShowPrompt(true);
-    };
-
-    const handleAppInstalled = () => {
-      setIsStandalone(true);
-      setShowPrompt(false);
-      setDeferredPrompt(null);
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
-
-    return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
-    };
-  }, []);
+  }, [isInstallable, isInstalled, isIOS]);
 
   const handleInstallClick = async () => {
     triggerHaptic('success');
-    if (deferredPrompt) {
-      await deferredPrompt.prompt();
-      const { outcome } = await deferredPrompt.userChoice;
-      if (outcome === 'accepted') {
-        setShowPrompt(false);
-        setIsStandalone(true);
-      }
-      setDeferredPrompt(null);
+    const accepted = await install();
+    if (accepted) {
+      setShowPrompt(false);
     }
   };
 
@@ -102,7 +224,7 @@ export function PWAInstallPrompt() {
     localStorage.setItem('minadent_pwa_prompt_dismissed', 'true');
   };
 
-  if (!showPrompt || isStandalone) return null;
+  if (!showPrompt || isInstalled) return null;
 
   return (
     <div className="fixed bottom-24 left-4 right-4 sm:left-auto sm:w-[400px] z-50 animate-in slide-in-from-bottom-5 fade-in duration-300">

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import { LayoutDashboard, Users, Calendar, CircleDollarSign, FlaskConical, Stethoscope, Wallet, Megaphone, Package, Globe, Bot, LayoutGrid, X, Image, UserCog, PieChart, ShieldPlus, TrendingUp } from 'lucide-react';
-import { cn, triggerHaptic } from '../../utils';
+import { cn, toPersianDigits, triggerHaptic } from '../../utils';
 import { useAppStore } from '../../store';
 
 const mainNavItems = [
@@ -22,26 +22,30 @@ const moreNavItems = [
   { path: '/lab', icon: FlaskConical, label: 'لابراتوار', badge: 'lab' },
   { path: '/personal-finance', icon: Wallet, label: 'مالی شخصی' },
   { path: '/crm', icon: Megaphone, label: 'ارتباطات' },
-  { path: '/inventory', icon: Package, label: 'انبار' },
+  { path: '/inventory', icon: Package, label: 'انبار', badge: 'inventory' },
   { path: '/online-booking', icon: Globe, label: 'نوبت آنلاین' },
   { path: '/ai-assistant', icon: Bot, label: 'دستیار AI' },
 ];
 
 export function BottomDock() {
-  const { appointments } = useAppStore();
+  const { appointments, labOrders, implantCases, inventoryItems } = useAppStore();
   const [isMoreOpen, setIsMoreOpen] = useState(false);
 
   const getBadgeCount = (badgeType?: string) => {
     if (!badgeType) return 0;
     switch (badgeType) {
       case 'treatments':
-        return appointments.filter(a => a.status === 'IN_UNIT').length;
+        return appointments.filter((a) => a.status === 'IN_UNIT').length;
       case 'lab':
-        return 0; // Mock lab count
+        return labOrders.filter((l) => l.status !== 'DELIVERED').length;
+      case 'implants':
+        return implantCases.filter((i) => i.stage !== 'COMPLETED').length;
+      case 'inventory':
+        return inventoryItems.filter((i) => i.stock <= i.minStock).length;
       case 'finance':
-        return appointments.filter(a => a.status === 'PENDING_PAYMENT').length;
+        return appointments.filter((a) => a.status === 'PENDING_PAYMENT').length;
       case 'appointments':
-        return appointments.filter(a => a.status === 'BOOKED' || a.status === 'CONFIRMED').length;
+        return appointments.filter((a) => a.status === 'BOOKED' || a.status === 'CONFIRMED').length;
       default:
         return 0;
     }
@@ -81,8 +85,11 @@ export function BottomDock() {
                 <div className="relative">
                   <item.icon className="w-6 h-6" />
                   {badgeCount > 0 && (
-                    <span className="absolute -top-1.5 -right-2 bg-red-500 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-full border-2 border-white dark:border-gray-800">
-                      {badgeCount}
+                    <span
+                      data-testid={item.badge ? `dock-badge-${item.badge}` : undefined}
+                      className="absolute -top-1.5 -right-2 bg-red-500 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-full border-2 border-white dark:border-gray-800"
+                    >
+                      {toPersianDigits(badgeCount)}
                     </span>
                   )}
                 </div>
@@ -122,8 +129,11 @@ export function BottomDock() {
                       )} 
                     />
                     {badgeCount > 0 && (
-                      <span className="absolute -top-1.5 -right-2 bg-red-500 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-full border-2 border-white dark:border-gray-800">
-                        {badgeCount}
+                      <span
+                        data-testid={item.badge ? `dock-badge-${item.badge}` : undefined}
+                        className="absolute -top-1.5 -right-2 bg-red-500 text-white text-[9px] font-bold px-1.5 py-0.5 rounded-full border-2 border-white dark:border-gray-800"
+                      >
+                        {toPersianDigits(badgeCount)}
                       </span>
                     )}
                   </div>

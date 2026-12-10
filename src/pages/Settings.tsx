@@ -16,11 +16,16 @@ import {
   Tag,
   LogOut,
   Users,
+  Edit3,
+  Check,
+  X,
+  Smartphone,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
 import { downloadCsv, downloadJsonFile } from '../utils/exportPrint';
 import { formatJalaliShort, parseNumericInput } from '../utils/financeEngine';
+import { PWAInstallButton } from '../components/PWAInstallPrompt';
 import { ServiceTariff } from '../types';
 
 const SERVICE_CATEGORIES: { id: ServiceTariff['category']; label: string }[] = [
@@ -38,9 +43,12 @@ export default function Settings() {
     setTheme,
     currentUser,
     canEditPrices,
+    canManageStaff,
+    canViewFinance,
     logout,
     services,
     addServiceTariff,
+    updateServiceTariff,
     deleteServiceTariff,
     exportBackupJson,
     importBackupJson,
@@ -57,6 +65,9 @@ export default function Settings() {
   const [activeTab, setActiveTab] = useState<'GENERAL' | 'TARIFFS' | 'BACKUP_EXPORT'>('GENERAL');
   const [statusMessage, setStatusMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [editingTariffId, setEditingTariffId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState({ defaultFee: '', defaultLabCost: '', durationMinutes: '' });
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [newService, setNewService] = useState({
     title: '',
@@ -65,6 +76,27 @@ export default function Settings() {
     defaultLabCost: '0',
     durationMinutes: '30',
   });
+
+  const handleStartEditTariff = (srv: ServiceTariff) => {
+    setEditingTariffId(srv.id);
+    setEditDraft({
+      defaultFee: String(srv.defaultFee),
+      defaultLabCost: String(srv.defaultLabCost || 0),
+      durationMinutes: String(srv.durationMinutes || 30),
+    });
+  };
+
+  const handleSaveEditTariff = (id: string) => {
+    if (!canEditPrices) return;
+    triggerHaptic('success');
+    updateServiceTariff(id, {
+      defaultFee: parseNumericInput(editDraft.defaultFee),
+      defaultLabCost: parseNumericInput(editDraft.defaultLabCost),
+      durationMinutes: Math.max(10, parseInt(editDraft.durationMinutes, 10) || 30),
+    });
+    setEditingTariffId(null);
+    showToast('ok', 'تعرفه خدمت با موفقیت به‌روزرسانی شد.');
+  };
 
   const showToast = (type: 'ok' | 'err', text: string) => {
     setStatusMessage({ type, text });
@@ -96,6 +128,11 @@ export default function Settings() {
   };
 
   const handleLocalBackupRestore = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!canManageStaff) {
+      showToast('err', 'بازیابی اطلاعات تنها برای مدیر کلینیک مجاز است.');
+      e.target.value = '';
+      return;
+    }
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
@@ -280,6 +317,22 @@ export default function Settings() {
             </button>
           </div>
 
+          {/* PWA Installation Card */}
+          <div className="bg-white dark:bg-slate-800 p-5 rounded-3xl border border-slate-100 dark:border-slate-700 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-teal-50 dark:bg-teal-900/40 text-teal-600 dark:text-teal-300 flex items-center justify-center">
+                <Smartphone className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-sm text-slate-900 dark:text-white">نصب اپلیکیشن روی آیفون و اندروید (PWA)</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  اجرای تمام‌صفحه، آیکون اختصاصی روی صفحه اصلی و دسترسی سریع در مطب
+                </p>
+              </div>
+            </div>
+            <PWAInstallButton />
+          </div>
+
           {/* Account Card */}
           <div className="bg-white dark:bg-slate-800 p-5 rounded-3xl border border-slate-100 dark:border-slate-700 flex flex-wrap items-center justify-between gap-4">
             <div>
@@ -321,7 +374,7 @@ export default function Settings() {
                 <Tag className="w-4 h-4 text-teal-600" />
                 افزودن خدمت / تعرفه جدید
               </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 gap-2.5">
                 <input
                   required
                   type="text"
@@ -347,50 +400,156 @@ export default function Settings() {
                   onChange={(e) => setNewService((p) => ({ ...p, defaultFee: e.target.value }))}
                   className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-bold"
                 />
+                <input
+                  type="text"
+                  data-testid="tariff-lab-cost-input"
+                  placeholder="هزینه لابراتوار (تومان)"
+                  dir="ltr"
+                  value={newService.defaultLabCost}
+                  onChange={(e) => setNewService((p) => ({ ...p, defaultLabCost: e.target.value }))}
+                  className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-bold"
+                />
+                <input
+                  type="number"
+                  data-testid="tariff-duration-input"
+                  min={10}
+                  placeholder="مدت (دقیقه)"
+                  dir="ltr"
+                  value={newService.durationMinutes}
+                  onChange={(e) => setNewService((p) => ({ ...p, durationMinutes: e.target.value }))}
+                  className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-bold"
+                />
+              </div>
+              <div className="flex justify-end">
                 <button
                   type="submit"
-                  className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center justify-center gap-1"
+                  className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center justify-center gap-1"
                 >
-                  <Plus className="w-4 h-4" /> افزودن
+                  <Plus className="w-4 h-4" /> افزودن تعرفه
                 </button>
               </div>
             </form>
           )}
 
           <div className="space-y-2">
-            {services.map((srv) => (
-              <div
-                key={srv.id}
-                className="bg-white dark:bg-slate-800 p-3.5 rounded-2xl border border-slate-100 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2"
-              >
-                <div>
-                  <h4 className="font-bold text-sm text-slate-900 dark:text-white">{srv.title}</h4>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {SERVICE_CATEGORIES.find((c) => c.id === srv.category)?.label} • مدت استاندارد: {toPersianDigits(srv.durationMinutes)} دقیقه
-                  </p>
-                </div>
-                <div className="flex items-center gap-3">
-                  <div className="text-left">
-                    <p className="text-sm font-black text-teal-600 dark:text-teal-400 tabular-nums">
-                      {toPersianDigits(srv.defaultFee.toLocaleString())} تومان
+            {services.map((srv) => {
+              const isEditing = editingTariffId === srv.id;
+              return (
+                <div
+                  key={srv.id}
+                  className="bg-white dark:bg-slate-800 p-3.5 rounded-2xl border border-slate-100 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div>
+                    <h4 className="font-bold text-sm text-slate-900 dark:text-white">{srv.title}</h4>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {SERVICE_CATEGORIES.find((c) => c.id === srv.category)?.label} • مدت استاندارد: {toPersianDigits(srv.durationMinutes)} دقیقه
                     </p>
-                    {srv.defaultLabCost > 0 && (
-                      <p className="text-[10px] text-slate-400 tabular-nums">
-                        لابراتوار پیش‌فرض: {toPersianDigits(srv.defaultLabCost.toLocaleString())}
-                      </p>
-                    )}
                   </div>
-                  {canEditPrices && (
-                    <button
-                      onClick={() => deleteServiceTariff(srv.id)}
-                      className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-400 hover:text-red-600"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+
+                  {isEditing ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={editDraft.defaultFee}
+                        onChange={(e) => setEditDraft((d) => ({ ...d, defaultFee: e.target.value }))}
+                        placeholder="تعرفه"
+                        className="w-28 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                      />
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={editDraft.defaultLabCost}
+                        onChange={(e) => setEditDraft((d) => ({ ...d, defaultLabCost: e.target.value }))}
+                        placeholder="لابراتوار"
+                        className="w-24 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                      />
+                      <input
+                        type="number"
+                        min={10}
+                        dir="ltr"
+                        value={editDraft.durationMinutes}
+                        onChange={(e) => setEditDraft((d) => ({ ...d, durationMinutes: e.target.value }))}
+                        className="w-16 px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                      />
+                      <button
+                        type="button"
+                        data-testid="tariff-edit-save-btn"
+                        onClick={() => handleSaveEditTariff(srv.id)}
+                        className="p-2 rounded-xl bg-emerald-600 text-white"
+                        title="ذخیره تغییر"
+                      >
+                        <Check className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingTariffId(null)}
+                        className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-500"
+                        title="انصراف"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2.5">
+                      <div className="text-left">
+                        <p className="text-sm font-black text-teal-600 dark:text-teal-400 tabular-nums">
+                          {toPersianDigits(srv.defaultFee.toLocaleString())} تومان
+                        </p>
+                        {srv.defaultLabCost > 0 && (
+                          <p className="text-[10px] text-slate-400 tabular-nums">
+                            لابراتوار پیش‌فرض: {toPersianDigits(srv.defaultLabCost.toLocaleString())}
+                          </p>
+                        )}
+                      </div>
+                      {canEditPrices && (
+                        <>
+                          <button
+                            type="button"
+                            data-testid="tariff-edit-btn"
+                            onClick={() => handleStartEditTariff(srv)}
+                            className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-500 hover:text-teal-600"
+                            title="ویرایش تعرفه"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          {confirmDeleteId === srv.id ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  deleteServiceTariff(srv.id);
+                                  setConfirmDeleteId(null);
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl bg-red-600 text-white text-[10px] font-bold"
+                              >
+                                تأیید حذف
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-2 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-500 text-[10px] font-bold"
+                              >
+                                لغو
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(srv.id)}
+                              className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-400 hover:text-red-600"
+                              title="حذف تعرفه"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
                   )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -414,20 +573,32 @@ export default function Settings() {
                 <Download className="w-4 h-4" />
                 دانلود بکاپ کامل محلی (JSON)
               </button>
-              <button
-                onClick={() => fileInputRef.current?.click()}
-                className="w-full py-3 px-4 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-2 hover:bg-slate-200"
-              >
-                <Upload className="w-4 h-4" />
-                بازیابی اطلاعات از فایل بکاپ (JSON)
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="application/json"
-                onChange={handleLocalBackupRestore}
-                className="hidden"
-              />
+              {canManageStaff ? (
+                <>
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full py-3 px-4 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-2 hover:bg-slate-200"
+                  >
+                    <Upload className="w-4 h-4" />
+                    بازیابی اطلاعات از فایل بکاپ (JSON)
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="application/json"
+                    onChange={handleLocalBackupRestore}
+                    className="hidden"
+                  />
+                </>
+              ) : (
+                <div
+                  data-testid="settings-restore-locked"
+                  className="p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-200 flex items-center gap-2"
+                >
+                  <Lock className="w-4 h-4 shrink-0" />
+                  بازیابی کل پایگاه داده از فایل پشتیبان تنها برای مدیر کلینیک مجاز است.
+                </div>
+              )}
               <button
                 disabled={syncing}
                 onClick={handleCloudSync}
@@ -448,29 +619,39 @@ export default function Settings() {
             <p className="text-xs text-slate-500">
               فایل‌ها با کدگذاری UTF-8 BOM تولید می‌شوند و مستقیم با فونت فارسی در Excel باز می‌شوند.
             </p>
-            <div className="space-y-2 pt-1">
-              <button
-                onClick={handleExportFinanceCsv}
-                className="w-full py-3 px-4 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-bold flex items-center justify-center gap-2 hover:bg-emerald-100"
+            {canViewFinance ? (
+              <div className="space-y-2 pt-1">
+                <button
+                  onClick={handleExportFinanceCsv}
+                  className="w-full py-3 px-4 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-bold flex items-center justify-center gap-2 hover:bg-emerald-100"
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  خروجی اکسل تراکنش‌های مالی ({toPersianDigits(financeTransactions.length)})
+                </button>
+                <button
+                  onClick={handleExportChequesCsv}
+                  className="w-full py-3 px-4 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-xs font-bold flex items-center justify-center gap-2 hover:bg-blue-100"
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  خروجی اکسل چک‌های پاس‌شونده و ضمانت ({toPersianDigits(cheques.length)})
+                </button>
+                <button
+                  onClick={handleExportDoctorSharesCsv}
+                  className="w-full py-3 px-4 rounded-xl bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-xs font-bold flex items-center justify-center gap-2 hover:bg-purple-100"
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  خروجی اکسل کارکرد و سهم پزشکان ({toPersianDigits(treatmentRecords.length)})
+                </button>
+              </div>
+            ) : (
+              <div
+                data-testid="settings-finance-export-locked"
+                className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-xs font-bold text-amber-800 dark:text-amber-200 flex items-center gap-2"
               >
-                <FileSpreadsheet className="w-4 h-4" />
-                خروجی اکسل تراکنش‌های مالی ({toPersianDigits(financeTransactions.length)})
-              </button>
-              <button
-                onClick={handleExportChequesCsv}
-                className="w-full py-3 px-4 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-xs font-bold flex items-center justify-center gap-2 hover:bg-blue-100"
-              >
-                <FileSpreadsheet className="w-4 h-4" />
-                خروجی اکسل چک‌های پاس‌شونده و ضمانت ({toPersianDigits(cheques.length)})
-              </button>
-              <button
-                onClick={handleExportDoctorSharesCsv}
-                className="w-full py-3 px-4 rounded-xl bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-xs font-bold flex items-center justify-center gap-2 hover:bg-purple-100"
-              >
-                <FileSpreadsheet className="w-4 h-4" />
-                خروجی اکسل کارکرد و سهم پزشکان ({toPersianDigits(treatmentRecords.length)})
-              </button>
-            </div>
+                <Lock className="w-4 h-4 shrink-0" />
+                دسترسی به خروجی‌های مالی، چک و سهم پزشکان برای نقش فعلی شما مسدود است.
+              </div>
+            )}
           </div>
         </div>
       )}

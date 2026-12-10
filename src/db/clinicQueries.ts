@@ -176,6 +176,16 @@ export async function upsertDoctor(row: typeof doctors.$inferInsert) {
 
 export async function upsertAppointment(row: typeof appointments.$inferInsert) {
   try {
+    if (row.idempotencyKey) {
+      const existing = await db
+        .select()
+        .from(appointments)
+        .where(eq(appointments.idempotencyKey, row.idempotencyKey))
+        .limit(1);
+      if (existing.length > 0 && existing[0].id !== row.id) {
+        return existing[0];
+      }
+    }
     const [saved] = await db
       .insert(appointments)
       .values(row)
@@ -191,6 +201,8 @@ export async function upsertAppointment(row: typeof appointments.$inferInsert) {
           type: row.type,
           notes: row.notes ?? null,
           tempPatient: row.tempPatient ?? null,
+          trackingCode: row.trackingCode ?? null,
+          idempotencyKey: row.idempotencyKey ?? null,
         },
       })
       .returning();
@@ -244,6 +256,16 @@ export async function upsertTreatmentRecord(row: typeof treatmentRecords.$inferI
 
 export async function upsertDoctorPayout(row: typeof doctorPayouts.$inferInsert) {
   try {
+    if (row.idempotencyKey) {
+      const existing = await db
+        .select()
+        .from(doctorPayouts)
+        .where(eq(doctorPayouts.idempotencyKey, row.idempotencyKey))
+        .limit(1);
+      if (existing.length > 0 && existing[0].id !== row.id) {
+        return existing[0];
+      }
+    }
     const [saved] = await db
       .insert(doctorPayouts)
       .values(row)
@@ -255,6 +277,8 @@ export async function upsertDoctorPayout(row: typeof doctorPayouts.$inferInsert)
           date: row.date,
           method: row.method,
           notes: row.notes ?? null,
+          trackingCode: row.trackingCode ?? null,
+          idempotencyKey: row.idempotencyKey ?? null,
         },
       })
       .returning();
@@ -454,6 +478,7 @@ export async function upsertLabOrder(row: typeof labOrders.$inferInsert) {
           cost: row.cost ?? 0,
           status: row.status,
           notes: row.notes ?? null,
+          trackingCode: row.trackingCode ?? null,
           idempotencyKey: row.idempotencyKey ?? null,
         },
       })
@@ -492,6 +517,7 @@ export async function upsertImplantCase(row: typeof implantCases.$inferInsert) {
           nextStageDate: row.nextStageDate ?? null,
           complication: row.complication ?? null,
           notes: row.notes ?? null,
+          trackingCode: row.trackingCode ?? null,
           idempotencyKey: row.idempotencyKey ?? null,
         },
       })

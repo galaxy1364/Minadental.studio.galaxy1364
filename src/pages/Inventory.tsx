@@ -10,9 +10,11 @@ import {
   Trash2,
   X,
   Calendar,
+  Printer,
 } from 'lucide-react';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
 import { formatJalaliShort, parseNumericInput } from '../utils/financeEngine';
+import { printOfficialClinicReport } from '../utils/exportPrint';
 import { InventoryItem } from '../types';
 
 const CATEGORIES = ['همه', 'مواد ترمیمی', 'دارو و بی‌حسی', 'قطعات ایمپلنت', 'مصرفی عمومی', 'ابزار و تجهیزات'];
@@ -27,6 +29,7 @@ export default function Inventory() {
   const [adjustTarget, setAdjustTarget] = useState<InventoryItem | null>(null);
   const [adjustMode, setAdjustMode] = useState<'IN' | 'OUT'>('IN');
   const [adjustQty, setAdjustQty] = useState('1');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [form, setForm] = useState({
     name: '',
@@ -100,11 +103,57 @@ export default function Inventory() {
   const handleApplyAdjust = (e: React.FormEvent) => {
     e.preventDefault();
     if (!adjustTarget) return;
-    const qty = Math.max(1, parseInt(adjustQty, 10) || 1);
+    const rawQty = Math.max(1, parseInt(adjustQty, 10) || 1);
+    const effectiveDelta = adjustMode === 'IN' ? rawQty : -Math.min(rawQty, adjustTarget.stock);
     triggerHaptic('medium');
-    adjustInventoryStock(adjustTarget.id, adjustMode === 'IN' ? qty : -qty);
+    if (effectiveDelta !== 0) {
+      adjustInventoryStock(adjustTarget.id, effectiveDelta);
+    }
     setAdjustTarget(null);
     setAdjustQty('1');
+  };
+
+  const handlePrintShortageReport = () => {
+    triggerHaptic('medium');
+    const flagged = inventoryItems.filter((item) => {
+      const low = item.stock <= item.minStock;
+      const exp = Boolean(item.expiryDate && (new Date(item.expiryDate).getTime() - Date.now()) / 86400000 <= 30);
+      return low || exp;
+    });
+    const sourceItems = flagged.length > 0 ? flagged : inventoryItems;
+    printOfficialClinicReport({
+      title: 'گزارش رسمی کسری موجودی و اقلام نزدیک به انقضای انبار',
+      subtitle: flagged.length > 0 ? 'فهرست اقلام نیازمند سفارش مجدد یا بررسی انقضا' : 'فهرست کامل اقلام موجود در انبار کلینیک',
+      dateIso: new Date().toISOString(),
+      summaryItems: [
+        { label: 'کل اقلام انبار', value: toPersianDigits(inventoryItems.length), accent: 'slate' },
+        { label: 'اقلام دارای کسری', value: toPersianDigits(stats.lowStock), accent: 'rose' },
+        { label: 'نزدیک به انقضا (۳۰ روز)', value: toPersianDigits(stats.expiringSoon), accent: 'amber' },
+        { label: 'ارزش کل موجودی', value: `${toPersianDigits(stats.totalValue.toLocaleString())} تومان`, accent: 'teal' },
+      ],
+      sections: [
+        {
+          heading: flagged.length > 0 ? 'اقلام بحرانی و نزدیک به انقضا' : 'فهرست کل موجودی انبار',
+          columns: ['نام کالا', 'دسته‌بندی', 'موجودی فعلی', 'حداقل آلارم', 'تاریخ انقضا', 'وضعیت'],
+          rows: sourceItems.map((i) => {
+            const low = i.stock <= i.minStock;
+            const exp = Boolean(i.expiryDate && (new Date(i.expiryDate).getTime() - Date.now()) / 86400000 <= 30);
+            const status = low && exp ? 'کسری + انقضای نزدیک' : low ? 'کسری موجودی' : exp ? 'انقضای نزدیک' : 'نرمال';
+            return [
+              i.name,
+              i.category,
+              `${toPersianDigits(i.stock)} ${i.unit}`,
+              toPersianDigits(i.minStock),
+              i.expiryDate ? formatJalaliShort(i.expiryDate) : '—',
+              status,
+            ];
+          }),
+          emptyText: 'کالایی در انبار ثبت نشده است.',
+        },
+      ],
+      rightSignatureLabel: 'مسئول انبار کلینیک',
+      leftSignatureLabel: 'مدیر کلینیک مینادنتال',
+    });
   };
 
   return (
@@ -122,16 +171,28 @@ export default function Inventory() {
             کنترل موجودی، آلارم کمبود و تاریخ انقضا متصل به سیستم یادآوری
           </p>
         </div>
-        <button
-          onClick={() => {
-            triggerHaptic('light');
-            setIsAddOpen(true);
-          }}
-          className="flex items-center gap-2 bg-amber-600 hover:bg-amber-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold shadow-lg shadow-amber-600/20"
-        >
-          <Plus className="w-4 h-4" />
-          ثبت کالای جدید
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="inventory-print-shortage-btn"
+            onClick={handlePrintShortageReport}
+            className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 px-3.5 py-2.5 rounded-xl text-xs font-bold"
+          >
+            <Printer className="w-4 h-4" />
+            چاپ گزارش کسری و انقضا
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setIsAddOpen(true);
+            }}
+            className="flex items-center gap-2 bg-amber-600 hover:bg-amber-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold shadow-lg shadow-amber-600/20"
+          >
+            <Plus className="w-4 h-4" />
+            ثبت کالای جدید
+          </button>
+        </div>
       </div>
 
       {/* KPIs */}
@@ -266,13 +327,36 @@ export default function Inventory() {
                 >
                   <ArrowUpFromLine className="w-3.5 h-3.5" /> مصرف
                 </button>
-                <button
-                  onClick={() => deleteInventoryItem(item.id)}
-                  className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-400 hover:text-red-600"
-                  title="حذف کالا"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                {confirmDeleteId === item.id ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        deleteInventoryItem(item.id);
+                        setConfirmDeleteId(null);
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-red-600 text-white text-[10px] font-bold"
+                    >
+                      تأیید حذف
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="px-2 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-500 text-[10px] font-bold"
+                    >
+                      لغو
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteId(item.id)}
+                    className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-400 hover:text-red-600"
+                    title="حذف کالا"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
               </div>
             </div>
           );

@@ -56,7 +56,12 @@ async function syncAuthenticatedUser(req: AuthRequest) {
   return getOrCreateUser(uid, email, name);
 }
 
-export type ClinicPermission = 'EDIT_PRICES' | 'MANAGE_STAFF' | 'VIEW_FINANCE' | 'RECORD_TREATMENTS';
+export type ClinicPermission =
+  | 'EDIT_PRICES'
+  | 'MANAGE_STAFF'
+  | 'VIEW_FINANCE'
+  | 'RECORD_TREATMENTS'
+  | 'MANAGE_APPOINTMENTS';
 
 export function hasClinicPermission(
   userRole: string,
@@ -76,6 +81,13 @@ export function hasClinicPermission(
   if (permission === 'VIEW_FINANCE') return Boolean(staffRecord.canViewFinance);
   if (permission === 'RECORD_TREATMENTS') {
     return staffRecord.role === 'MANAGER' || staffRecord.role === 'DOCTOR';
+  }
+  if (permission === 'MANAGE_APPOINTMENTS') {
+    return (
+      staffRecord.role === 'MANAGER' ||
+      staffRecord.role === 'DOCTOR' ||
+      staffRecord.role === 'SECRETARY'
+    );
   }
   return false;
 }
@@ -226,7 +238,7 @@ export function createApp() {
   // Appointments
   app.put('/api/clinic/appointments/:id', requireAuth, async (req: AuthRequest, res) => {
     try {
-      await syncAuthenticatedUser(req);
+      if (!(await ensurePermission(req, res, 'MANAGE_APPOINTMENTS'))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
       if (
@@ -251,6 +263,8 @@ export function createApp() {
         type: b.type,
         notes: typeof b.notes === 'string' ? b.notes : null,
         tempPatient: b.tempPatient && typeof b.tempPatient === 'object' ? b.tempPatient : null,
+        trackingCode: isNonEmptyString(b.trackingCode, 32) ? b.trackingCode.trim() : null,
+        idempotencyKey: isNonEmptyString(b.idempotencyKey, 128) ? b.idempotencyKey.trim() : null,
       });
       res.json({ appointment: saved });
     } catch (error) {
@@ -326,6 +340,8 @@ export function createApp() {
         date: b.date,
         method: b.method,
         notes: typeof b.notes === 'string' ? b.notes : null,
+        trackingCode: isNonEmptyString(b.trackingCode, 32) ? b.trackingCode.trim() : null,
+        idempotencyKey: isNonEmptyString(b.idempotencyKey, 128) ? b.idempotencyKey.trim() : null,
       });
       res.json({ payout: saved });
     } catch (error) {
@@ -547,6 +563,7 @@ export function createApp() {
         cost: isNonNegativeNumber(b.cost) ? Math.round(b.cost) : 0,
         status: isNonEmptyString(b.status, 30) ? b.status : 'SENT',
         notes: typeof b.notes === 'string' ? b.notes : null,
+        trackingCode: isNonEmptyString(b.trackingCode, 32) ? b.trackingCode.trim() : null,
         idempotencyKey: isNonEmptyString(b.idempotencyKey, 128) ? b.idempotencyKey.trim() : null,
       });
       res.json({ labOrder: saved });
@@ -583,6 +600,7 @@ export function createApp() {
         nextStageDate: typeof b.nextStageDate === 'string' ? b.nextStageDate : null,
         complication: typeof b.complication === 'string' ? b.complication : null,
         notes: typeof b.notes === 'string' ? b.notes : null,
+        trackingCode: isNonEmptyString(b.trackingCode, 32) ? b.trackingCode.trim() : null,
         idempotencyKey: isNonEmptyString(b.idempotencyKey, 128) ? b.idempotencyKey.trim() : null,
       });
       res.json({ implantCase: saved });

@@ -1,26 +1,39 @@
-import React, { useState } from 'react';
-import { X, Search, ChevronRight, Clock, Calendar as CalendarIcon, User, Stethoscope } from 'lucide-react';
+import React, { useState, useRef } from 'react';
+import { X, Search, ChevronRight, Clock, Calendar as CalendarIcon, User, AlertCircle } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { useAppStore } from '../store';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
-import { format, addDays } from 'date-fns-jalali';
+import { format } from 'date-fns-jalali';
 import { PersianCalendar } from './PersianCalendar';
+import { findAppointmentConflict } from '../utils/appointmentEngine';
+import type { Appointment } from '../types';
 
 interface Props {
   onClose: () => void;
   onSuccess?: (patientId: string) => void;
+  initialPatientId?: string | null;
+  initialCallerPhone?: string;
 }
 
-export function AddAppointmentModal({ onClose, onSuccess }: Props) {
+export function AddAppointmentModal({ onClose, onSuccess, initialPatientId = null, initialCallerPhone = '' }: Props) {
   const { patients, appointments, doctors, addAppointment } = useAppStore();
-  
-  const [step, setStep] = useState(1);
+  const navigate = useNavigate();
+
+  const initialPatient = initialPatientId ? patients.find((p) => p.id === initialPatientId) || null : null;
+
+  const [step, setStep] = useState(initialPatient ? 2 : 1);
   const [isSuccess, setIsSuccess] = useState(false);
-  const [search, setSearch] = useState('');
+  const [createdAppt, setCreatedAppt] = useState<Appointment | null>(null);
+  const [search, setSearch] = useState(initialCallerPhone || initialPatient?.mobile || '');
   const [timeConflictError, setTimeConflictError] = useState<string | null>(null);
-  
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitLockRef = useRef(false);
+  const idempotencyKeyRef = useRef(`apt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+
   // Form State
-  const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
-  const [tempPatient, setTempPatient] = useState({ firstName: '', lastName: '', mobile: '' });
+  const [selectedPatientId, setSelectedPatientId] = useState<string | null>(initialPatient?.id || null);
+  const [tempPatient, setTempPatient] = useState({ firstName: '', lastName: '', mobile: initialCallerPhone || '' });
   const [selectedUnit, setSelectedUnit] = useState<string>('');
   const [selectedType, setSelectedType] = useState<string>('');
   const [selectedDoctor, setSelectedDoctor] = useState<string>(doctors[0]?.id || '');
@@ -46,29 +59,42 @@ export function AddAppointmentModal({ onClose, onSuccess }: Props) {
   };
 
   
-  const handleSubmit = () => {
-    if (!selectedTime) return;
-    
-    const [hours, minutes] = selectedTime.split(':').map(Number);
-    const appointmentDate = new Date(selectedDate);
-    appointmentDate.setHours(hours, minutes, 0, 0);
-    
-    triggerHaptic('success');
-    addAppointment({
-      patientId: selectedPatientId || undefined,
-      tempPatient: !selectedPatientId ? tempPatient : undefined,
-      doctorId: selectedDoctor,
-      unitId: selectedUnit,
-      date: appointmentDate.toISOString(),
-      durationMinutes: duration,
-      status: 'BOOKED',
-      type: selectedType,
-    });
-    
-    setIsSuccess(true);
-    setTimeout(() => {
-      onClose();
-    }, 2500);
+  const handleSubmit = async () => {
+    if (!selectedTime || !selectedDoctor || !selectedUnit || submitLockRef.current) return;
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    setSubmitError(null);
+
+    try {
+      const [hours, minutes] = selectedTime.split(':').map(Number);
+      const appointmentDate = new Date(selectedDate);
+      appointmentDate.setHours(hours, minutes, 0, 0);
+
+      const saved = await addAppointment({
+        patientId: selectedPatientId || undefined,
+        tempPatient: !selectedPatientId ? tempPatient : undefined,
+        doctorId: selectedDoctor,
+        unitId: selectedUnit,
+        date: appointmentDate.toISOString(),
+        durationMinutes: Math.max(10, duration || 30),
+        status: 'BOOKED',
+        type: selectedType,
+        idempotencyKey: idempotencyKeyRef.current,
+      });
+
+      triggerHaptic('success');
+      setCreatedAppt(saved);
+      setIsSuccess(true);
+      if (selectedPatientId && onSuccess) {
+        onSuccess(selectedPatientId);
+      }
+    } catch (err) {
+      triggerHaptic('error');
+      setSubmitError(err instanceof Error ? err.message : 'ثبت نوبت با خطا مواجه شد.');
+    } finally {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 const renderStep1 = () => (
     <div className="space-y-4 animate-in fade-in slide-in-from-left-4 duration-300">
@@ -225,22 +251,22 @@ const renderStep1 = () => (
       const slotDate = new Date(selectedDate);
       const [hours, minutes] = time.split(':').map(Number);
       slotDate.setHours(hours, minutes, 0, 0);
-      const slotEnd = new Date(slotDate.getTime() + duration * 60000);
-
-      for (const appt of appointments) {
-        if (appt.status === 'CANCELLED' || appt.status === 'NO_SHOW') continue;
-        
-        const apptDate = new Date(appt.date);
-        const apptEnd = new Date(apptDate.getTime() + (appt.durationMinutes || 30) * 60000);
-        
-        const overlaps = slotDate < apptEnd && apptDate < slotEnd;
-        if (overlaps) {
-          if (appt.unitId === selectedUnit && appt.unitId !== 'NONE') return 'تداخل یونیت';
-          if (appt.doctorId === selectedDoctor) return 'تداخل پزشک';
-          if (selectedPatientId && appt.patientId === selectedPatientId) return 'تداخل بیمار';
-        }
-      }
-      return null;
+      const conflict = findAppointmentConflict(
+        {
+          date: slotDate.toISOString(),
+          durationMinutes: duration,
+          unitId: selectedUnit,
+          doctorId: selectedDoctor,
+          patientId: selectedPatientId || undefined,
+        },
+        appointments
+      );
+      if (!conflict) return null;
+      return conflict.reason === 'UNIT'
+        ? 'تداخل یونیت'
+        : conflict.reason === 'DOCTOR'
+          ? 'تداخل پزشک'
+          : 'تداخل بیمار';
     };
 
     return (
@@ -391,40 +417,58 @@ const renderStep1 = () => (
           </div>
         </div>
 
-        <p className="text-xs text-gray-500 text-center mt-6">
-          پس از تایید نهایی، پیامک نوبت به بیمار ارسال خواهد شد.
+        {submitError && (
+          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-xs font-bold text-red-700 dark:text-red-300 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{submitError}</span>
+          </div>
+        )}
+
+        <p className="text-xs text-gray-500 text-center mt-4">
+          پس از تایید نهایی، کد پیگیری نوبت تولید شده و در فهرست کلینیک ثبت می‌شود.
         </p>
       </div>
     );
   };
 
-  
   if (isSuccess) {
     const p = selectedPatientId ? patients.find(x => x.id === selectedPatientId) : null;
     const name = p ? `${p.firstName} ${p.lastName}` : `${tempPatient.firstName} ${tempPatient.lastName}`;
-    
+
     return (
       <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-gray-900/60 backdrop-blur-sm" dir="rtl">
         <div className="bg-white dark:bg-gray-900 w-full max-w-sm rounded-3xl shadow-2xl p-8 flex flex-col items-center text-center animate-in zoom-in-95 duration-300">
-          <div className="w-20 h-20 bg-teal-100 dark:bg-teal-900/50 rounded-full flex items-center justify-center mb-6">
+          <div className="w-20 h-20 bg-teal-100 dark:bg-teal-900/50 rounded-full flex items-center justify-center mb-5">
             <svg className="w-10 h-10 text-teal-600 dark:text-teal-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7"></path>
             </svg>
           </div>
           <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">ثبت موفق</h2>
-          <p className="text-gray-500 mb-6 leading-relaxed">
-            نوبت هوشمند برای <strong className="text-gray-900 dark:text-white">{name}</strong> در تاریخ <span dir="ltr">{toPersianDigits(format(selectedDate, 'yyyy/MM/dd'))}</span> ساعت {toPersianDigits(selectedTime)} با موفقیت ثبت شد و پیامک تایید ارسال گردید.
+          <p className="text-gray-500 mb-4 leading-relaxed text-sm">
+            نوبت برای <strong className="text-gray-900 dark:text-white">{name}</strong> در تاریخ <span dir="ltr">{toPersianDigits(format(selectedDate, 'yyyy/MM/dd'))}</span> ساعت {toPersianDigits(selectedTime)} ثبت شد.
           </p>
+          {createdAppt?.trackingCode && (
+            <div className="w-full mb-5 px-4 py-2.5 rounded-2xl bg-teal-50 dark:bg-teal-900/30 border border-teal-200 dark:border-teal-800">
+              <span className="text-[11px] text-teal-700 dark:text-teal-300 block">کد پیگیری نوبت</span>
+              <span
+                data-testid="appointment-tracking-code"
+                dir="ltr"
+                className="font-mono font-black text-base text-teal-800 dark:text-teal-200 tracking-wider"
+              >
+                {createdAppt.trackingCode}
+              </span>
+            </div>
+          )}
           <div className="flex gap-3 w-full">
             <button onClick={onClose} className="flex-1 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 text-gray-700 dark:text-gray-300 font-bold py-3 rounded-xl transition-colors">
               بستن
             </button>
             {selectedPatientId && (
-              <button 
+              <button
                 onClick={() => {
                   onClose();
-                  window.location.href = `/patients?id=${selectedPatientId}`;
-                }} 
+                  navigate(`/patients/${selectedPatientId}`);
+                }}
                 className="flex-1 bg-teal-600 hover:bg-teal-700 text-white font-bold py-3 rounded-xl transition-colors shadow-lg shadow-teal-600/20"
               >
                 مشاهده پرونده
@@ -496,7 +540,7 @@ const renderStep1 = () => (
                 onClick={handleNext}
                 disabled={
                   (step === 1 && !selectedPatientId && (!tempPatient.mobile || !tempPatient.firstName || !tempPatient.lastName)) || 
-                  (step === 2 && (!selectedUnit || !selectedType)) ||
+                  (step === 2 && (!selectedUnit || !selectedType || !selectedDoctor)) ||
                   (step === 3 && !selectedTime)
                 }
                 className="flex-1 flex items-center justify-center gap-2 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 disabled:hover:bg-teal-600 text-white py-3 rounded-xl font-bold transition-all"
@@ -507,10 +551,10 @@ const renderStep1 = () => (
             ) : (
               <button
                 onClick={handleSubmit}
-                disabled={!selectedTime}
+                disabled={!selectedTime || isSubmitting}
                 className="flex-1 bg-gradient-to-l from-teal-500 to-teal-700 hover:from-teal-600 hover:to-teal-800 disabled:opacity-50 text-white py-3 rounded-xl font-bold transition-all shadow-lg shadow-teal-600/20"
               >
-                ثبت نهایی نوبت
+                {isSubmitting ? 'در حال ثبت...' : 'ثبت نهایی نوبت'}
               </button>
             )}
           </div>

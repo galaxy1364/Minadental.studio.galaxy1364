@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
+import { auth } from '../lib/firebase';
 import { Role } from '../types';
 
 const ROLE_LABELS: Record<Role, { label: string; color: string }> = {
@@ -37,6 +38,9 @@ export default function HR() {
   } = useAppStore();
 
   const [isAddOpen, setIsAddOpen] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const isAuthenticatedOwner = auth.currentUser?.email?.toLowerCase() === 'galaxy.mehdi1364@gmail.com';
+  const canPreviewRoles = canManageStaff || isAuthenticatedOwner;
   const [form, setForm] = useState({
     name: '',
     role: 'SECRETARY' as Role,
@@ -99,7 +103,7 @@ export default function HR() {
         )}
       </div>
 
-      {/* Active Role Banner & Quick Switcher */}
+      {/* Active Role Banner & Manager-Only Role Preview */}
       <div className="bg-gradient-to-l from-indigo-600 to-violet-600 rounded-3xl p-5 text-white shadow-lg">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -109,27 +113,40 @@ export default function HR() {
               نقش: {ROLE_LABELS[currentUser?.role || 'MANAGER']?.label}
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {(['MANAGER', 'DOCTOR', 'SECRETARY', 'ASSISTANT'] as Role[]).map((r) => (
-              <button
-                key={r}
-                onClick={() => {
-                  triggerHaptic('light');
-                  switchClinicRole(r);
-                }}
-                className={cn(
-                  'px-3 py-1.5 rounded-xl text-xs font-bold transition-all',
-                  currentUser?.role === r
-                    ? 'bg-white text-indigo-700 shadow'
-                    : 'bg-white/15 hover:bg-white/25 text-white'
-                )}
-              >
-                تست نقش {r === 'MANAGER' ? 'مدیر' : r === 'DOCTOR' ? 'پزشک' : r === 'SECRETARY' ? 'منشی' : 'دستیار'}
-              </button>
-            ))}
-          </div>
+          {canPreviewRoles && (
+            <div data-testid="hr-role-switcher" className="flex flex-wrap gap-2">
+              {(['MANAGER', 'DOCTOR', 'SECRETARY', 'ASSISTANT'] as Role[]).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    switchClinicRole(r);
+                  }}
+                  className={cn(
+                    'px-3 py-1.5 rounded-xl text-xs font-bold transition-all',
+                    currentUser?.role === r
+                      ? 'bg-white text-indigo-700 shadow'
+                      : 'bg-white/15 hover:bg-white/25 text-white'
+                  )}
+                >
+                  پیش‌نمایش {r === 'MANAGER' ? 'مدیر' : r === 'DOCTOR' ? 'پزشک' : r === 'SECRETARY' ? 'منشی' : 'دستیار'}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
+
+      {!canManageStaff && (
+        <div
+          data-testid="hr-rbac-readonly"
+          className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-xs font-bold text-amber-800 dark:text-amber-200 flex items-center gap-2"
+        >
+          <Lock className="w-4 h-4 shrink-0" />
+          تغییر نقش، تعریف پرسنل جدید و ویرایش سطوح دسترسی تنها برای مدیر کلینیک مجاز است.
+        </div>
+      )}
 
       {/* Staff List */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -160,13 +177,36 @@ export default function HR() {
                   </div>
                 </div>
                 {canManageStaff && !isOwner && (
-                  <button
-                    onClick={() => deleteStaffMember(member.id)}
-                    className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-400 hover:text-red-600"
-                    title="حذف پرسنل"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  confirmDeleteId === member.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          deleteStaffMember(member.id);
+                          setConfirmDeleteId(null);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-red-600 text-white text-[10px] font-bold"
+                      >
+                        تأیید حذف
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-2 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[10px] font-bold"
+                      >
+                        انصراف
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(member.id)}
+                      className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-400 hover:text-red-600"
+                      title="حذف پرسنل"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )
                 )}
               </div>
 
