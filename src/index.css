@@ -132,7 +132,20 @@
   }
 
   .qbank-tile {
-    border-radius: 24px 10px 24px 24px;
+    border-radius: 26px 10px 26px 26px;
+  }
+
+  .qbank-spring-arrow {
+    transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1), background-color 180ms ease;
+    will-change: transform;
+  }
+
+  .qbank-tile:hover .qbank-spring-arrow {
+    transform: translateY(-3px) scale(1.06);
+  }
+
+  .qbank-tile:active .qbank-spring-arrow {
+    transform: translateY(2px) scale(0.94);
   }
 
   /* Hide scrollbar for Chrome, Safari and Opera */

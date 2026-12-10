@@ -197,11 +197,12 @@ export function BottomDock() {
               >
                 {({ isActive }) => (
                   <>
-                    {/* Corner Counter Badge — clean separation from icon */}
+                    {/* Corner Counter Badge — clean top-right corner separation, never touching icon */}
                     {badgeCount > 0 && (
                       <span
                         data-testid={item.badge ? `dock-badge-${item.badge}` : undefined}
-                        className="absolute top-1 left-2 min-w-[16px] h-4 px-1 bg-rose-600 text-white text-[9px] font-black rounded-full flex items-center justify-center tabular-nums"
+                        data-badge-placement="corner-clear"
+                        className="absolute top-0.5 right-1.5 min-w-[16px] h-4 px-1 bg-rose-600 text-white text-[9px] font-black rounded-full flex items-center justify-center tabular-nums ring-2 ring-white dark:ring-slate-900"
                       >
                         {toPersianDigits(badgeCount)}
                       </span>
