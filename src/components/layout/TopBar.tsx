@@ -19,7 +19,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useNetworkStatus } from '../../hooks/useNetworkStatus';
 import { NotificationsPopover } from '../NotificationsPopover';
 import { PWAInstallButton } from '../PWAInstallPrompt';
-import { AnimatedToothLogo } from '../AnimatedToothLogo';
+import { AnimatedToothLogo } from '../../AnimatedToothLogo';
 import { cn, searchPatients, toPersianDigits, triggerHaptic } from '../../utils';
 import { useRecentPatients } from '../PatientSelectorField';
 import { normalizeMobile } from '../../utils/appointmentEngine';

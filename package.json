@@ -13,7 +13,8 @@
     "test": "vitest run",
     "test:360": "npm run lint && npm test && npm run build",
     "mobile:check": "node scripts/mobile-package.mjs",
-    "research:check": "node scripts/research-gate.mjs"
+    "research:check": "node scripts/research-gate.mjs",
+    "enterprise:check": "node scripts/enterprise-defensive-gate.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.9.0",

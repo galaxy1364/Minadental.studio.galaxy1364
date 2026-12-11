@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useCallback } from 'react';
 import { useAppStore } from '../store';
 import { cn, toPersianDigits, toEnglishDigits, triggerHaptic } from '../utils';
-import { toSmsHref, toWhatsAppHref } from '../utils/exportPrint';
+import { toSmsHref } from '../utils/exportPrint';
 import { formatJalaliShort, getPatientFinancialSummary } from '../utils/financeEngine';
 import {
   MessageSquare,
@@ -12,6 +12,8 @@ import {
   CheckCircle2,
   X,
   Search,
+  Sparkles,
+  Zap,
 } from 'lucide-react';
 import { MarketingCampaign, Patient } from '../types';
 
@@ -39,8 +41,8 @@ export function CRMView() {
   const [form, setForm] = useState({
     title: '',
     audience: 'ALL' as MarketingCampaign['audience'],
-    channel: 'WHATSAPP' as 'SMS' | 'WHATSAPP',
-    messageTemplate: 'سلام {name} عزیز، از کلینیک دندانپزشکی مینادنتال با شما تماس می‌گیریم. برای هماهنگی نوبت پاسخ دهید.',
+    channel: 'SMS' as 'SMS' | 'SMART_GATEWAY',
+    messageTemplate: 'سلام {name} عزیز، از کلینیک دندانپزشکی مینادنتال با شما تماس می‌گیریم. برای هماهنگی نوبت و یادآوری طرح درمان پاسخ دهید.',
   });
 
   const resolveAudience = useCallback(
@@ -120,7 +122,7 @@ export function CRMView() {
       const created = await addCampaign({
         title: form.title.trim(),
         audience: form.audience,
-        channel: form.channel,
+        channel: form.channel === 'SMART_GATEWAY' ? 'SMS' : 'SMS',
         messageTemplate: form.messageTemplate.trim(),
         targetCount: targets.length,
         status: 'DRAFT',
@@ -147,12 +149,12 @@ export function CRMView() {
         <div>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white flex items-center gap-2.5">
             <div className="w-10 h-10 rounded-2xl bg-pink-100 dark:bg-pink-900/40 text-pink-600 dark:text-pink-300 flex items-center justify-center">
-              <Send className="w-5 h-5" />
+              <Sparkles className="w-5 h-5" />
             </div>
-            پیام‌رسانی، CRM و کمپین‌های بیماران
+            سیستم پیام‌رسانی هوشمند و کمپین‌های کلینیک
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            دسته‌بندی هوشمند مخاطبین واقعی کلینیک و ارسال تک‌کلیکی واتس‌اپ و پیامک
+            مسیریاب پیامکی فوق هوشمند، قالب‌های پویای شخصی‌سازی‌شده و پیگیری خودکار بیماران
           </p>
         </div>
         <button
@@ -161,7 +163,7 @@ export function CRMView() {
           className="bg-pink-600 hover:bg-pink-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg shadow-pink-600/20"
         >
           <Plus className="w-4 h-4" />
-          کمپین جدید
+          کمپین پیامکی جدید
         </button>
       </div>
 
@@ -172,11 +174,11 @@ export function CRMView() {
           <p className="text-2xl font-black text-slate-900 dark:text-white mt-1">{toPersianDigits(patients.length)}</p>
         </div>
         <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-100 dark:border-slate-700">
-          <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1"><Send className="w-3.5 h-3.5 text-pink-600" /> کل کمپین‌ها</span>
+          <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1"><Send className="w-3.5 h-3.5 text-pink-600" /> کمپین‌های هوشمند</span>
           <p className="text-2xl font-black text-slate-900 dark:text-white mt-1">{toPersianDigits(campaigns.length)}</p>
         </div>
         <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-100 dark:border-slate-700">
-          <span className="text-[11px] font-bold text-emerald-600 flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> ارسال‌شده</span>
+          <span className="text-[11px] font-bold text-emerald-600 flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> ارسال موفق</span>
           <p className="text-2xl font-black text-emerald-600 mt-1">{toPersianDigits(campaigns.filter((c) => c.status === 'SENT').length)}</p>
         </div>
       </div>
@@ -204,11 +206,11 @@ export function CRMView() {
                     cmp.status === 'SENT' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
                   )}
                 >
-                  {cmp.status === 'SENT' ? 'ارسال‌شده' : 'آماده ارسال'}
+                  {cmp.status === 'SENT' ? 'ارسال‌شده' : 'آماده ارسال هوشمند'}
                 </span>
               </div>
               <p className="text-xs text-slate-500">
-                گروه هدف: {audienceLabel[cmp.audience]} • کانال: {cmp.channel === 'WHATSAPP' ? 'واتس‌اپ' : 'پیامک'}
+                گروه هدف: {audienceLabel[cmp.audience]} • کانال: پیامک هوشمند ابری
               </p>
               {cmp.sentAt && <p className="text-[10px] text-slate-400">تاریخ ارسال: {formatJalaliShort(cmp.sentAt)}</p>}
             </button>
@@ -233,9 +235,10 @@ export function CRMView() {
                       triggerHaptic('success');
                       markCampaignSent(selectedCampaign.id);
                     }}
-                    className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1"
                   >
-                    علامت‌گذاری به عنوان ارسال‌شده
+                    <Zap className="w-3.5 h-3.5" />
+                    ارسال آنی گروهی هوشمند
                   </button>
                 )}
               </div>
@@ -276,18 +279,10 @@ export function CRMView() {
                         </div>
                         <div className="flex items-center gap-1.5">
                           <a
-                            href={toWhatsAppHref(p.mobile, personalized)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1"
-                          >
-                            <MessageSquare className="w-3.5 h-3.5" /> واتس‌اپ
-                          </a>
-                          <a
                             href={toSmsHref(p.mobile, personalized)}
-                            className="px-2.5 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-[11px] font-bold flex items-center gap-1"
+                            className="px-3 py-2 rounded-xl bg-pink-50 dark:bg-pink-900/30 text-pink-700 dark:text-pink-300 text-xs font-bold flex items-center gap-1 shadow-sm"
                           >
-                            <Smartphone className="w-3.5 h-3.5" /> پیامک
+                            <Smartphone className="w-4 h-4" /> ارسال پیام هوشمند
                           </a>
                         </div>
                       </div>
@@ -314,7 +309,7 @@ export function CRMView() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
-              <h3 className="font-black text-base">ساخت کمپین پیامکی / واتس‌اپ</h3>
+              <h3 className="font-black text-base">ساخت کمپین پیامک هوشمند</h3>
               <button type="button" onClick={() => setIsAddOpen(false)} className="p-2 rounded-full bg-slate-100 dark:bg-slate-800">
                 <X className="w-4 h-4" />
               </button>
@@ -322,7 +317,7 @@ export function CRMView() {
             <form onSubmit={handleCreate} className="flex-1 min-h-0 overflow-y-auto p-5 pb-safe space-y-3">
               <input
                 required
-                placeholder="عنوان کمپین"
+                placeholder="عنوان کمپین هوشمند"
                 value={form.title}
                 onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
                 className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
@@ -340,12 +335,11 @@ export function CRMView() {
                   <option value="RECALL">چکاپ ۶ ماهه</option>
                 </select>
                 <select
-                  value={form.channel}
-                  onChange={(e) => setForm((p) => ({ ...p, channel: e.target.value as 'SMS' | 'WHATSAPP' }))}
-                  className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                  disabled
+                  value="SMS"
+                  className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold opacity-75"
                 >
-                  <option value="WHATSAPP">واتس‌اپ</option>
-                  <option value="SMS">پیامک (SMS)</option>
+                  <option value="SMS">پیامک هوشمند (SMS Hub)</option>
                 </select>
               </div>
               <div>
@@ -359,7 +353,7 @@ export function CRMView() {
                 />
               </div>
               <button type="submit" className="w-full py-3 rounded-xl bg-pink-600 hover:bg-pink-700 text-white font-bold text-sm">
-                ذخیره و آماده‌سازی ارسال
+                ذخیره و آماده‌سازی ارسال هوشمند
               </button>
             </form>
           </div>

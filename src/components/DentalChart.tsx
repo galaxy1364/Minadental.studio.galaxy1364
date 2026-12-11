@@ -9,6 +9,7 @@ import {
   TreatmentRecord,
 } from '../types';
 import { getUpperCanonicalGeometry } from './dental/toothAnatomy';
+import { ClinicalLegendToolbar } from './dental/ClinicalLegendToolbar';
 import { Layers, Sparkles } from 'lucide-react';
 
 const PERMANENT = {
@@ -97,6 +98,7 @@ export function DentalChart({
     isPediatric ? 'PRIMARY' : 'PERMANENT'
   );
   const [hoveredToothCode, setHoveredToothCode] = useState<string | null>(null);
+  const [showReferenceImage, setShowReferenceImage] = useState(false);
 
   useEffect(() => {
     setChartType(isPediatric ? 'PRIMARY' : 'PERMANENT');
@@ -894,39 +896,56 @@ export function DentalChart({
           </p>
         </div>
 
-        <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => {
               triggerHaptic('light');
-              setChartType('PERMANENT');
+              setShowReferenceImage((v) => !v);
             }}
             className={cn(
-              'px-3 py-1.5 text-xs font-bold rounded-lg transition-all',
-              chartType === 'PERMANENT'
-                ? 'bg-white dark:bg-slate-700 shadow-sm text-teal-600 dark:text-teal-300'
-                : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'
+              'px-3 py-1.5 text-xs font-bold rounded-xl transition-all border',
+              showReferenceImage
+                ? 'bg-purple-600 text-white border-purple-700 shadow-sm'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
             )}
-            dir="rtl"
           >
-            دائمی (Permanent)
+            {showReferenceImage ? 'نمای پالمر تعاملی' : 'تصویر مرجع اودونتگرام'}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic('light');
-              setChartType('PRIMARY');
-            }}
-            className={cn(
-              'px-3 py-1.5 text-xs font-bold rounded-lg transition-all',
-              chartType === 'PRIMARY'
-                ? 'bg-white dark:bg-slate-700 shadow-sm text-teal-600 dark:text-teal-300'
-                : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'
-            )}
-            dir="rtl"
-          >
-            شیری (Primary)
-          </button>
+          <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setChartType('PERMANENT');
+              }}
+              className={cn(
+                'px-3 py-1.5 text-xs font-bold rounded-lg transition-all',
+                chartType === 'PERMANENT'
+                  ? 'bg-white dark:bg-slate-700 shadow-sm text-teal-600 dark:text-teal-300'
+                  : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'
+              )}
+              dir="rtl"
+            >
+              دائمی (Permanent)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setChartType('PRIMARY');
+              }}
+              className={cn(
+                'px-3 py-1.5 text-xs font-bold rounded-lg transition-all',
+                chartType === 'PRIMARY'
+                  ? 'bg-white dark:bg-slate-700 shadow-sm text-teal-600 dark:text-teal-300'
+                  : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'
+              )}
+              dir="rtl"
+            >
+              شیری (Primary)
+            </button>
+          </div>
         </div>
       </div>
 
@@ -975,52 +994,66 @@ export function DentalChart({
         {renderMobilePalmerQuadrant('LL', quadrants.LL, 'border-t border-l', 'پایین چپ')}
       </div>
 
-      {/* Full Anatomical Odontogram with Central Palmer Cross */}
+      {/* Full Anatomical Odontogram with Central Palmer Cross or Reference Image */}
       <div className="overflow-x-auto pb-2 no-scrollbar">
-        <div
-          data-testid="dental-chart-palmer-cross"
-          className="min-w-[850px] flex flex-col items-center relative rounded-2xl bg-slate-50/40 dark:bg-slate-900/60 py-4 px-2 border border-slate-200/70 dark:border-slate-800"
-        >
-          {/* Central Vertical Palmer Axis */}
+        {showReferenceImage ? (
+          <div className="rounded-3xl bg-[#0b1329] p-4 border border-[#1e293b] shadow-2xl flex flex-col items-center space-y-3">
+            <div className="flex items-center justify-between w-full text-xs text-purple-300 font-bold px-2">
+              <span>تصویر مرجع دقیق اودونتگرام (Dentacli Reference View)</span>
+              <span className="text-[10px] text-slate-400">برای مشاهده نمای تعاملی دکمه بالا را بزنید</span>
+            </div>
+            <img
+              src="/assets/aistudio/Screenshot_20261210_215436_ChatGPT_8a8ad99c.jpg"
+              alt="Professional Odontogram Reference"
+              className="w-full max-w-5xl rounded-2xl border border-slate-700 shadow-xl object-contain max-h-[550px]"
+            />
+          </div>
+        ) : (
           <div
-            aria-hidden="true"
-            className="absolute left-1/2 top-2 bottom-2 w-[3px] -translate-x-1/2 bg-teal-600/35 dark:bg-teal-400/35 rounded-full pointer-events-none"
-          />
+            data-testid="dental-chart-palmer-cross"
+            className="min-w-[850px] flex flex-col items-center relative rounded-3xl bg-[#0b1329] py-5 px-3 border border-[#1e293b] shadow-2xl"
+          >
+            {/* Central Vertical Palmer Axis */}
+            <div
+              aria-hidden="true"
+              className="absolute left-1/2 top-2 bottom-2 w-[3px] -translate-x-1/2 bg-teal-600/35 dark:bg-teal-400/35 rounded-full pointer-events-none"
+            />
 
-          {/* Upper Jaw */}
-          <div className="flex justify-center gap-4 border-b-[3px] border-teal-600/35 dark:border-teal-400/35 pb-5 relative w-full px-6">
-            <div className="absolute top-0 left-3 text-[10px] uppercase tracking-widest font-bold text-slate-400">
-              Right · UR (┘)
-            </div>
-            <div className="absolute top-0 right-3 text-[10px] uppercase tracking-widest font-bold text-slate-400">
-              Left · UL (└)
+            {/* Upper Jaw */}
+            <div className="flex justify-center gap-4 border-b-[3px] border-teal-600/35 dark:border-teal-400/35 pb-5 relative w-full px-6">
+              <div className="absolute top-0 left-3 text-[10px] uppercase tracking-widest font-bold text-slate-400">
+                Right · UR (┘)
+              </div>
+              <div className="absolute top-0 right-3 text-[10px] uppercase tracking-widest font-bold text-slate-400">
+                Left · UL (└)
+              </div>
+
+              <div className="flex gap-1 pr-3 pt-4">
+                {quadrants.UR.map((num) => renderTooth('UR', num))}
+              </div>
+              <div className="flex gap-1 pl-3 pt-4">
+                {quadrants.UL.map((num) => renderTooth('UL', num))}
+              </div>
             </div>
 
-            <div className="flex gap-1 pr-3 pt-4">
-              {quadrants.UR.map((num) => renderTooth('UR', num))}
-            </div>
-            <div className="flex gap-1 pl-3 pt-4">
-              {quadrants.UL.map((num) => renderTooth('UL', num))}
+            {/* Lower Jaw */}
+            <div className="flex justify-center gap-4 pt-5 relative w-full px-6">
+              <div className="absolute bottom-0 left-3 text-[10px] uppercase tracking-widest font-bold text-slate-400">
+                Right · LR (┐)
+              </div>
+              <div className="absolute bottom-0 right-3 text-[10px] uppercase tracking-widest font-bold text-slate-400">
+                Left · LL (┌)
+              </div>
+
+              <div className="flex gap-1 pr-3 pb-4">
+                {quadrants.LR.map((num) => renderTooth('LR', num))}
+              </div>
+              <div className="flex gap-1 pl-3 pb-4">
+                {quadrants.LL.map((num) => renderTooth('LL', num))}
+              </div>
             </div>
           </div>
-
-          {/* Lower Jaw */}
-          <div className="flex justify-center gap-4 pt-5 relative w-full px-6">
-            <div className="absolute bottom-0 left-3 text-[10px] uppercase tracking-widest font-bold text-slate-400">
-              Right · LR (┐)
-            </div>
-            <div className="absolute bottom-0 right-3 text-[10px] uppercase tracking-widest font-bold text-slate-400">
-              Left · LL (┌)
-            </div>
-
-            <div className="flex gap-1 pr-3 pb-4">
-              {quadrants.LR.map((num) => renderTooth('LR', num))}
-            </div>
-            <div className="flex gap-1 pl-3 pb-4">
-              {quadrants.LL.map((num) => renderTooth('LL', num))}
-            </div>
-          </div>
-        </div>
+        )}
       </div>
 
       {/* Live Hovered / Selected Tooth Inspector Bar */}
@@ -1072,6 +1105,9 @@ export function DentalChart({
           )}
         </div>
       )}
+
+      {/* Professional Clinical Legend Toolbar */}
+      <ClinicalLegendToolbar />
 
       {/* Clinical Symbology Legend */}
       <div

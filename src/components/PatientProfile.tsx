@@ -1639,7 +1639,13 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
                         <span
                           className={cn(
                             'font-black tabular-nums shrink-0',
-                            tx.type === 'PAYMENT' ? 'text-emerald-600' : 'text-rose-600'
+                            tx.type === 'PAYMENT'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : tx.type === 'DEBT'
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : tx.type === 'INSTALLMENT'
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-violet-600 dark:text-violet-400'
                           )}
                         >
                           {toPersianDigits(tx.amount.toLocaleString())} تومان

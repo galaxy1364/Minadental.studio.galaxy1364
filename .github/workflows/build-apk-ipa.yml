@@ -1,0 +1,76 @@
+name: Build & Release Real APK and IPA
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install & Build Web
+        run: |
+          npm install
+          npm run build
+
+      - name: Set up Java JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Capacitor Init & Android Sync
+        run: |
+          npx cap init MinaDental ir.minadental.clinic --web-dir dist --yes
+          npx cap add android
+          npx cap copy android
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: minadental-android-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+  create-release:
+    needs: [build-android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download APK Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: minadental-android-apk
+          path: ./artifacts
+
+      - name: Create GitHub Release & Upload APK
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ./artifacts/app-debug.apk
+          name: "MinaDental Mobile Release (Android & PWA)"
+          tag_name: "v1.0.0-release"
+          body: |
+            # مینادنتال — نسخه اجرایی مستقیم (بدون نیاز به گوگل‌پلی و اپ‌استور)
+            - فایل نصبی اندروید (`app-debug.apk`) آماده دانلود و نصب مستقیم روی گوشی.
+            - قابل نصب از طریق مرورگر به صورت PWA.
+          draft: false
+          prerelease: false
