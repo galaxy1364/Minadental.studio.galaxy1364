@@ -39,6 +39,7 @@ import { PatientTimeline } from './PatientTimeline';
 import { PaymentModal } from './PaymentModal';
 import { AddAppointmentModal } from './AddAppointmentModal';
 import { PalmerToothBadge } from './PalmerToothBadge';
+import { DentalChart } from './DentalChart';
 import { SignaturePad } from './SignaturePad';
 import { formatJalaliShort, getPatientFinancialSummary } from '../utils/financeEngine';
 import { printClinicDocument, toWhatsAppHref, toSmsHref } from '../utils/exportPrint';
@@ -146,6 +147,10 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
   const [consentType, setConsentType] = useState<'GENERAL' | 'IMPLANT'>('GENERAL');
 
   const [isQuickTreatmentOpen, setIsQuickTreatmentOpen] = useState(false);
+  const [selectedProfileTooth, setSelectedProfileTooth] = useState<{ quadrant: string; number: string | number } | null>({
+    quadrant: 'UR',
+    number: 6,
+  });
   const [quickToothNumber, setQuickToothNumber] = useState('UR6');
   const [quickProcedureTitle, setQuickProcedureTitle] = useState('ترمیم کامپوزیت و زیبایی');
   const [quickDoctorId, setQuickDoctorId] = useState(
@@ -472,6 +477,16 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
     return Array.from(set);
   }, [patientTreatments, patientLabs, patientImplants]);
 
+  const patientToothCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    patientTreatments.forEach((t) => {
+      const parsed = parsePalmerTooth(t.toothNumber);
+      const code = parsed ? parsed.canonical : t.toothNumber;
+      if (code) map[code] = (map[code] || 0) + 1;
+    });
+    return map;
+  }, [patientTreatments]);
+
   const handleQuickAddTreatment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickToothNumber.trim() || !quickProcedureTitle.trim() || !quickDoctorId || isSavingQuickTreatment) return;
@@ -502,7 +517,9 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
               ? 'IMPLANT'
               : matchedService?.category === 'PROSTHESIS'
                 ? 'CROWN'
-                : 'DECAYED';
+                : matchedService?.category === 'SURGERY' && /کشید|extraction/i.test(quickProcedureTitle)
+                  ? 'EXTRACTED'
+                  : 'HEALTHY';
         updatePatientToothState(livePatient.id, parsedTooth.canonical, nextStatus);
       }
       setIsQuickTreatmentOpen(false);
@@ -557,7 +574,9 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
             ? 'IMPLANT'
             : plan.category === 'PROSTHESIS'
               ? 'CROWN'
-              : 'DECAYED';
+              : plan.category === 'SURGERY' && /کشید|extraction/i.test(plan.title)
+                ? 'EXTRACTED'
+                : 'HEALTHY';
       updatePatientToothState(livePatient.id, parsedTooth.canonical, nextStatus);
     }
     updatePatient(livePatient.id, {
@@ -987,6 +1006,56 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
               ))}
             </div>
           )}
+
+          {/* Live Patient Anatomical Palmer Odontogram */}
+          <div data-testid="patient-profile-live-dental-chart">
+            <DentalChart
+              compact
+              selectedTooth={selectedProfileTooth}
+              toothStates={livePatient.toothStates}
+              toothTreatmentCounts={patientToothCounts}
+              treatmentRecords={patientTreatments}
+              treatmentPlans={treatmentPlans}
+              implantCases={patientImplants}
+              labOrders={patientLabs}
+              isPediatric={jalaliAgeInfo?.isPediatric}
+              onToothClick={(quadrant, number, surface) => {
+                const code = `${quadrant}${number}`;
+                setSelectedProfileTooth({ quadrant, number });
+                setQuickToothNumber(code);
+                setPlanTooth(code);
+                if (surface && canRecordTreatments) {
+                  const mapKey: Record<string, 'mesial' | 'distal' | 'occlusal' | 'buccal' | 'lingual'> = {
+                    M: 'mesial',
+                    D: 'distal',
+                    O: 'occlusal',
+                    B: 'buccal',
+                    L: 'lingual',
+                  };
+                  const sKey = mapKey[surface.toUpperCase()];
+                  if (sKey) {
+                    const existingState = livePatient.toothStates?.find((ts) => ts.toothNumber === code) || {
+                      toothNumber: code,
+                      status: 'DECAYED' as const,
+                      surfaces: { mesial: false, distal: false, occlusal: false, buccal: false, lingual: false },
+                    };
+                    updatePatientToothState(livePatient.id, {
+                      ...existingState,
+                      status: existingState.status === 'HEALTHY' ? 'DECAYED' : existingState.status,
+                      surfaces: {
+                        ...existingState.surfaces,
+                        [sKey]: !existingState.surfaces[sKey],
+                      },
+                    });
+                    return;
+                  }
+                }
+                if (canRecordTreatments && !surface) {
+                  setIsQuickTreatmentOpen(true);
+                }
+              }}
+            />
+          </div>
 
           {isQuickTreatmentOpen && (
             <form
@@ -1832,7 +1901,7 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
           data-overlay-mode="fullscreen-mobile"
           className="fixed inset-0 z-[120] bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
-          <div className="bg-white dark:bg-slate-900 w-full sm:max-w-lg rounded-none sm:rounded-3xl shadow-2xl overflow-hidden h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] flex flex-col">
+          <div className="bg-white dark:bg-slate-900 w-full sm:max-w-lg rounded-none sm:rounded-3xl shadow-2xl overflow-hidden h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] pt-safe sm:pt-0 flex flex-col">
             <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0 sticky top-0 bg-white dark:bg-slate-900 z-10">
               <h3 className="font-black text-sm text-slate-900 dark:text-white">ویرایش مشخصات بیمار و تکمیل پرونده</h3>
               <button
@@ -2283,7 +2352,7 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
           data-overlay-mode="fullscreen-mobile"
           className="fixed inset-0 z-[120] bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
-          <div className="bg-white dark:bg-slate-900 w-full sm:max-w-md rounded-none sm:rounded-3xl shadow-2xl overflow-hidden h-[100dvh] max-h-[100dvh] sm:h-auto flex flex-col">
+          <div className="bg-white dark:bg-slate-900 w-full sm:max-w-md rounded-none sm:rounded-3xl shadow-2xl overflow-hidden h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] pt-safe sm:pt-0 flex flex-col">
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
               <h3 className="font-black text-sm flex items-center gap-2">
                 <PenTool className="w-4 h-4 text-violet-600" /> رضایت‌نامه آگاهانه و امضای دیجیتال
@@ -2346,7 +2415,7 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
           data-overlay-mode="fullscreen-mobile"
           className="fixed inset-0 z-[120] bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
-          <div className="bg-white dark:bg-slate-900 w-full sm:max-w-md rounded-none sm:rounded-3xl shadow-2xl overflow-hidden h-[100dvh] max-h-[100dvh] sm:h-auto flex flex-col">
+          <div className="bg-white dark:bg-slate-900 w-full sm:max-w-md rounded-none sm:rounded-3xl shadow-2xl overflow-hidden h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] pt-safe sm:pt-0 flex flex-col">
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
               <h3 className="font-black text-sm flex items-center gap-2">
                 <Pill className="w-4 h-4 text-indigo-600" /> صدور و چاپ نسخه دارویی

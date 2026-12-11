@@ -707,39 +707,50 @@ export default function Patients() {
 
       {/* KPI Modal */}
       {isKpiModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-gray-900/40 backdrop-blur-sm p-4 animate-in fade-in">
-          <div className="bg-white dark:bg-gray-900 w-full max-w-sm rounded-[2rem] shadow-2xl p-6 relative animate-in slide-in-from-bottom-8">
-            <button
-              onClick={() => setIsKpiModalOpen(false)}
-              className="absolute top-4 left-4 p-2 bg-gray-100 dark:bg-gray-800 text-gray-500 hover:text-gray-900 dark:hover:text-white rounded-full transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-6">آمار بیماران</h3>
-
-            <div className="grid grid-cols-2 gap-3 mb-6">
-              <div className="bg-indigo-50/50 dark:bg-indigo-900/10 p-4 rounded-2xl border border-indigo-100 dark:border-indigo-800">
-                <p className="text-xs font-bold text-indigo-600 mb-1">کل بیماران</p>
-                <p className="text-2xl font-black text-indigo-700" dir="ltr">
-                  {toPersianDigits(patients.length)}
-                </p>
-              </div>
-              <div className="bg-blue-50/50 dark:bg-blue-900/10 p-4 rounded-2xl border border-blue-100 dark:border-blue-800">
-                <p className="text-xs font-bold text-blue-600 mb-1">دارای نوبت</p>
-                <p className="text-2xl font-black text-blue-700" dir="ltr">
-                  {toPersianDigits(
-                    appointments.filter((a, i, self) => self.findIndex((t) => t.patientId === a.patientId) === i).length
-                  )}
-                </p>
-              </div>
+        <div
+          data-overlay-mode="fullscreen-mobile"
+          className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-gray-900/40 backdrop-blur-sm animate-in fade-in"
+          onClick={() => setIsKpiModalOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-gray-900 w-full sm:max-w-sm rounded-none sm:rounded-[2rem] shadow-2xl overflow-hidden h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] pt-safe sm:pt-0 flex flex-col animate-in slide-in-from-bottom-8"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between shrink-0">
+              <h3 className="text-lg font-bold text-gray-900 dark:text-white">آمار بیماران</h3>
+              <button
+                onClick={() => setIsKpiModalOpen(false)}
+                className="p-2 bg-gray-100 dark:bg-gray-800 text-gray-500 hover:text-gray-900 dark:hover:text-white rounded-full transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
-            <button
-              onClick={() => setIsKpiModalOpen(false)}
-              className="w-full py-3 bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-white rounded-xl font-bold transition-all"
-            >
-              بستن
-            </button>
+            <div className="flex-1 min-h-0 overflow-y-auto p-6 pb-safe flex flex-col justify-between gap-6">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="bg-indigo-50/50 dark:bg-indigo-900/10 p-4 rounded-2xl border border-indigo-100 dark:border-indigo-800">
+                  <p className="text-xs font-bold text-indigo-600 mb-1">کل بیماران</p>
+                  <p className="text-2xl font-black text-indigo-700" dir="ltr">
+                    {toPersianDigits(patients.length)}
+                  </p>
+                </div>
+                <div className="bg-blue-50/50 dark:bg-blue-900/10 p-4 rounded-2xl border border-blue-100 dark:border-blue-800">
+                  <p className="text-xs font-bold text-blue-600 mb-1">دارای نوبت</p>
+                  <p className="text-2xl font-black text-blue-700" dir="ltr">
+                    {toPersianDigits(
+                      appointments.filter((a, i, self) => self.findIndex((t) => t.patientId === a.patientId) === i).length
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                onClick={() => setIsKpiModalOpen(false)}
+                className="w-full py-3 bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-white rounded-xl font-bold transition-all"
+              >
+                بستن
+              </button>
+            </div>
           </div>
         </div>
       )}

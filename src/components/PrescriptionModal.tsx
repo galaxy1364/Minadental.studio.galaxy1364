@@ -48,10 +48,14 @@ export function PrescriptionModal({ patientName, onClose, onSave }: Prescription
   };
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4" dir="rtl">
+    <div
+      data-overlay-mode="fullscreen-mobile"
+      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4"
+      dir="rtl"
+    >
       <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={onClose} />
       
-      <div className="bg-white dark:bg-slate-900 w-full max-w-3xl rounded-none sm:rounded-3xl shadow-2xl relative z-10 flex flex-col h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[90vh] animate-in slide-in-from-bottom-full sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-200 overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 w-full max-w-3xl rounded-none sm:rounded-3xl shadow-2xl relative z-10 flex flex-col h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[90vh] pt-safe sm:pt-0 pb-safe sm:pb-0 animate-in slide-in-from-bottom-full sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-200 overflow-hidden">
         
         {/* Header */}
         <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">

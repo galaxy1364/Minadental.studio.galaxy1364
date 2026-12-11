@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import { useAppStore } from '../store';
 import {
   Settings as SettingsIcon,
@@ -20,11 +20,23 @@ import {
   Check,
   X,
   Smartphone,
+  BellRing,
+  Send,
+  ChevronLeft,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
 import { downloadCsv, downloadJsonFile } from '../utils/exportPrint';
-import { formatJalaliShort, parseNumericInput } from '../utils/financeEngine';
+import {
+  buildLiveReminders,
+  formatJalaliShort,
+  isFinancialReminderItem,
+  parseNumericInput,
+} from '../utils/financeEngine';
+import {
+  getPhoneNotificationStatus,
+  sendTestPhoneNotification,
+} from '../utils/phoneNotifications';
 import { PWAInstallButton } from '../components/PWAInstallPrompt';
 import { ServiceTariff } from '../types';
 
@@ -59,7 +71,51 @@ export default function Settings() {
     treatmentRecords,
     doctors,
     patients,
+    cheques: allCheques,
+    installmentPlans,
+    appointments,
+    customReminders,
+    labOrders,
+    implantCases,
+    inventoryItems,
+    personalFinance,
+    reminderSettings,
+    updateReminderSettings,
   } = useAppStore();
+
+  const reminderSummary = useMemo(() => {
+    const all = buildLiveReminders({
+      cheques: allCheques,
+      installmentPlans,
+      appointments,
+      customReminders,
+      patients,
+      labOrders,
+      implantCases,
+      inventoryItems,
+      personalFinance,
+      treatmentRecords,
+      settings: reminderSettings,
+    });
+    const scoped = canViewFinance ? all : all.filter((r) => !isFinancialReminderItem(r));
+    return {
+      total: scoped.length,
+      urgent: scoped.filter((r) => r.severity === 'URGENT').length,
+    };
+  }, [
+    allCheques,
+    installmentPlans,
+    appointments,
+    customReminders,
+    patients,
+    labOrders,
+    implantCases,
+    inventoryItems,
+    personalFinance,
+    treatmentRecords,
+    reminderSettings,
+    canViewFinance,
+  ]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState<'GENERAL' | 'TARIFFS' | 'BACKUP_EXPORT'>('GENERAL');
@@ -68,6 +124,11 @@ export default function Settings() {
   const [editingTariffId, setEditingTariffId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState({ defaultFee: '', defaultLabCost: '', durationMinutes: '' });
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const phoneStatus = useMemo(
+    () => getPhoneNotificationStatus(),
+    [reminderSettings.browserNotificationsEnabled, statusMessage]
+  );
 
   const [newService, setNewService] = useState({
     title: '',
@@ -270,7 +331,7 @@ export default function Settings() {
             className={cn(
               'px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap border',
               activeTab === t.id
-                ? 'bg-teal-600 text-white border-teal-600 shadow-sm'
+                ? 'bg-slate-800 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-800 dark:border-slate-100 shadow-sm'
                 : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
             )}
           >
@@ -315,6 +376,60 @@ export default function Settings() {
                 )}
               />
             </button>
+          </div>
+
+          {/* Smart Reminders & Phone Notifications Hub Card */}
+          <div
+            data-testid="settings-reminders-hub-card"
+            className="bg-white dark:bg-slate-800 p-5 rounded-3xl border border-slate-100 dark:border-slate-700 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-300 flex items-center justify-center">
+                  <BellRing className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+                    مرکز یادآوری هوشمند و اعلان‌های گوشی
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    وضعیت: <strong className="text-slate-700 dark:text-slate-200">{phoneStatus.statusLabel}</strong> ·{' '}
+                    {toPersianDigits(reminderSummary.total)} یادآوری فعال ({toPersianDigits(reminderSummary.urgent)} فوری)
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    triggerHaptic('medium');
+                    if (!reminderSettings.browserNotificationsEnabled) {
+                      updateReminderSettings({ browserNotificationsEnabled: true });
+                    }
+                    const res = await sendTestPhoneNotification(
+                      reminderSummary.urgent,
+                      reminderSettings.soundAndVibrateEnabled ?? true
+                    );
+                    showToast(res.ok ? 'ok' : 'err', res.message);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  تست اعلان گوشی
+                </button>
+                <Link
+                  to="/reminders?tab=SETTINGS"
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold flex items-center gap-1"
+                >
+                  تنظیمات کامل یادآوری
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {phoneStatus.hint}
+            </p>
           </div>
 
           {/* Unified Mobile Packaging Card (PWA / Android APK / iOS IPA) */}
@@ -451,7 +566,7 @@ export default function Settings() {
               <div className="flex justify-end">
                 <button
                   type="submit"
-                  className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center justify-center gap-1"
+                  className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-900 dark:bg-slate-100 dark:text-slate-900 text-white text-xs font-bold flex items-center justify-center gap-1"
                 >
                   <Plus className="w-4 h-4" /> افزودن تعرفه
                 </button>
@@ -596,7 +711,7 @@ export default function Settings() {
             <div className="space-y-2 pt-1">
               <button
                 onClick={handleLocalBackupDownload}
-                className="w-full py-3 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center justify-center gap-2"
+                className="w-full py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-900 dark:bg-slate-100 dark:text-slate-900 text-white text-xs font-bold flex items-center justify-center gap-2"
               >
                 <Download className="w-4 h-4" />
                 دانلود بکاپ کامل محلی (JSON)

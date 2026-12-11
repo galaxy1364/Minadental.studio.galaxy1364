@@ -32,6 +32,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { doc, setDoc, deleteDoc } from 'firebase/firestore';
 import { calculateDoctorShare, getMonthlyDoctorProductionBefore } from './utils/financeEngine';
 import { findAppointmentConflict, normalizeMobile } from './utils/appointmentEngine';
+import { parsePalmerTooth } from './utils/palmer';
 import { addDays, format } from 'date-fns-jalali';
 
 const sanitizeForFirestore = (obj: any): any => JSON.parse(JSON.stringify(obj));
@@ -213,7 +214,7 @@ interface AppContextType extends AppState {
   // Waitlist & Chart
   addToWaitlist: (item: Omit<WaitlistItem, 'id' | 'createdAt' | 'status'>) => Promise<WaitlistItem>;
   updateWaitlistStatus: (id: string, status: WaitlistItem['status']) => void;
-  updatePatientToothState: (patientId: string, toothState: any) => void;
+  updatePatientToothState: (patientId: string, toothStateOrCode: any, optionalStatus?: any) => void;
   // Implants
   addImplantCase: (implant: Omit<ImplantLifecycle, 'id'>) => Promise<ImplantLifecycle>;
   updateImplantStage: (id: string, stage: ImplantLifecycle['stage'], nextStageDate?: string) => void;
@@ -239,6 +240,8 @@ interface AppContextType extends AppState {
   addDoctorPayout: (payout: Omit<DoctorPayout, 'id' | 'createdAt'>) => Promise<DoctorPayout>;
   // Reminders
   updateReminderSettings: (updates: Partial<ReminderSettings>) => void;
+  snoozeReminder: (reminderId: string, hours?: number) => void;
+  clearSnoozedReminders: () => void;
   addCustomReminder: (reminder: Omit<CustomReminder, 'id' | 'createdAt' | 'isDone'>) => Promise<CustomReminder>;
   toggleCustomReminderDone: (id: string) => void;
   deleteCustomReminder: (id: string) => void;
@@ -559,6 +562,18 @@ const defaultReminderSettings: ReminderSettings = {
   guaranteeReviewDaysBefore: 5,
   appointmentHoursBefore: 2,
   browserNotificationsEnabled: false,
+  labDaysBefore: 2,
+  implantDaysBefore: 7,
+  inventoryExpiryDaysBefore: 30,
+  inventoryLowStockEnabled: true,
+  personalFinanceDaysBefore: 5,
+  recallDays: 180,
+  soundAndVibrateEnabled: true,
+  quietHoursEnabled: false,
+  quietStartHour: 22,
+  quietEndHour: 8,
+  digestEnabled: true,
+  snoozedUntilMap: {},
 };
 
 const defaultCustomReminders: CustomReminder[] = [
@@ -1291,15 +1306,90 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }));
   };
 
-  const updatePatientToothState = (patientId: string, toothState: any) => {
-    const target = state.patients.find((p) => p.id === patientId);
-    if (!target) return;
+  const resolveToothStatusFromTreatment = (
+    category: TreatmentRecord['category'],
+    title: string,
+    currentStatus?: string
+  ): 'HEALTHY' | 'DECAYED' | 'ROOT_CANAL' | 'CROWN' | 'IMPLANT' | 'EXTRACTED' | 'MISSING' => {
+    if (category === 'IMPLANT' || /ایمپلنت|فیکسچر|implant/i.test(title)) return 'IMPLANT';
+    if (category === 'PROSTHESIS' || /روکش|زیرکونیا|پروتز|لمینت|ونیر|crown/i.test(title)) return 'CROWN';
+    if (category === 'ENDO' || /عصب|ریشه|اندو|rct/i.test(title)) return 'ROOT_CANAL';
+    if (category === 'SURGERY' && /کشید|جراحی خارج|extraction/i.test(title)) return 'EXTRACTED';
+    if (category === 'RESTORATION') {
+      return currentStatus === 'ROOT_CANAL' || currentStatus === 'CROWN' || currentStatus === 'IMPLANT'
+        ? (currentStatus as any)
+        : 'HEALTHY';
+    }
+    return (currentStatus as any) || 'HEALTHY';
+  };
+
+  const upsertPatientToothStateInList = (
+    patientsList: Patient[],
+    patientId: string,
+    toothNumber: string,
+    status: 'HEALTHY' | 'DECAYED' | 'ROOT_CANAL' | 'CROWN' | 'IMPLANT' | 'EXTRACTED' | 'MISSING'
+  ): { nextPatients: Patient[]; updatedPatient: Patient | null } => {
+    const parsed = parsePalmerTooth(toothNumber);
+    const canonical = parsed ? parsed.canonical : toothNumber;
+    const target = patientsList.find((p) => p.id === patientId);
+    if (!target || !canonical) return { nextPatients: patientsList, updatedPatient: null };
+
     const existingStates = target.toothStates || [];
-    const existingIndex = existingStates.findIndex((ts) => ts.toothNumber === toothState.toothNumber);
+    const existingIndex = existingStates.findIndex((ts) => ts.toothNumber === canonical);
+    const prevTooth = existingIndex >= 0 ? existingStates[existingIndex] : null;
+    const nextTooth = {
+      toothNumber: canonical,
+      status,
+      surfaces: prevTooth?.surfaces || {
+        mesial: false,
+        distal: false,
+        occlusal: false,
+        buccal: false,
+        lingual: false,
+      },
+    };
     const newToothStates =
       existingIndex >= 0
-        ? existingStates.map((ts, idx) => (idx === existingIndex ? toothState : ts))
-        : [...existingStates, toothState];
+        ? existingStates.map((ts, idx) => (idx === existingIndex ? nextTooth : ts))
+        : [...existingStates, nextTooth];
+    const updatedPatient: Patient = { ...target, toothStates: newToothStates };
+    return {
+      nextPatients: patientsList.map((p) => (p.id === patientId ? updatedPatient : p)),
+      updatedPatient,
+    };
+  };
+
+  const updatePatientToothState = (patientId: string, toothStateOrCode: any, optionalStatus?: any) => {
+    const target = state.patients.find((p) => p.id === patientId);
+    if (!target) return;
+
+    const existingStates = target.toothStates || [];
+    let normalizedToothState: any;
+    if (typeof toothStateOrCode === 'string') {
+      const parsed = parsePalmerTooth(toothStateOrCode);
+      const canonical = parsed ? parsed.canonical : toothStateOrCode;
+      const prev = existingStates.find((ts) => ts.toothNumber === canonical);
+      normalizedToothState = {
+        toothNumber: canonical,
+        status: optionalStatus || prev?.status || 'HEALTHY',
+        surfaces: prev?.surfaces || {
+          mesial: false,
+          distal: false,
+          occlusal: false,
+          buccal: false,
+          lingual: false,
+        },
+      };
+    } else {
+      normalizedToothState = toothStateOrCode;
+    }
+
+    if (!normalizedToothState?.toothNumber) return;
+    const existingIndex = existingStates.findIndex((ts) => ts.toothNumber === normalizedToothState.toothNumber);
+    const newToothStates =
+      existingIndex >= 0
+        ? existingStates.map((ts, idx) => (idx === existingIndex ? normalizedToothState : ts))
+        : [...existingStates, normalizedToothState];
     const merged = { ...target, toothStates: newToothStates };
     setState((prev) => ({
       ...prev,
@@ -1329,12 +1419,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
       idempotencyCacheRef.current.implants.set(idemKey, newImplant);
     }
     await syncDocEverywhere('implantCases', newImplant.id, newImplant);
-    setState((prev) => ({
-      ...prev,
-      implantCases: prev.implantCases.some((i) => i.id === newImplant.id)
-        ? prev.implantCases
-        : [newImplant, ...prev.implantCases],
-    }));
+
+    let updatedPatientForSync: Patient | null = null;
+    setState((prev) => {
+      let nextPatients = prev.patients;
+      if (newImplant.patientId && newImplant.toothNumber) {
+        const res = upsertPatientToothStateInList(
+          prev.patients,
+          newImplant.patientId,
+          newImplant.toothNumber,
+          'IMPLANT'
+        );
+        nextPatients = res.nextPatients;
+        updatedPatientForSync = res.updatedPatient;
+      }
+      return {
+        ...prev,
+        patients: nextPatients,
+        implantCases: prev.implantCases.some((i) => i.id === newImplant.id)
+          ? prev.implantCases
+          : [newImplant, ...prev.implantCases],
+      };
+    });
+    if (updatedPatientForSync) {
+      syncDocEverywhere('patients', (updatedPatientForSync as Patient).id, updatedPatientForSync);
+    }
     return newImplant;
   };
 
@@ -1346,11 +1455,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
       stage,
       ...(nextStageDate !== undefined ? { nextStageDate } : {}),
     };
-    setState((prev) => ({
-      ...prev,
-      implantCases: prev.implantCases.map((i) => (i.id === id ? merged : i)),
-    }));
+    let updatedPatientForSync: Patient | null = null;
+    setState((prev) => {
+      let nextPatients = prev.patients;
+      if (merged.patientId && merged.toothNumber) {
+        const res = upsertPatientToothStateInList(
+          prev.patients,
+          merged.patientId,
+          merged.toothNumber,
+          'IMPLANT'
+        );
+        nextPatients = res.nextPatients;
+        updatedPatientForSync = res.updatedPatient;
+      }
+      return {
+        ...prev,
+        patients: nextPatients,
+        implantCases: prev.implantCases.map((i) => (i.id === id ? merged : i)),
+      };
+    });
     syncDocEverywhere('implantCases', id, merged);
+    if (updatedPatientForSync) {
+      syncDocEverywhere('patients', (updatedPatientForSync as Patient).id, updatedPatientForSync);
+    }
   };
 
   const updateImplantCase = (id: string, updates: Partial<ImplantLifecycle>) => {
@@ -1824,12 +1951,40 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     await syncDocEverywhere('treatmentRecords', newRecord.id, newRecord);
-    setState((prev) => ({
-      ...prev,
-      treatmentRecords: prev.treatmentRecords.some((t) => t.id === newRecord.id)
-        ? prev.treatmentRecords
-        : [newRecord, ...prev.treatmentRecords],
-    }));
+    let updatedPatientForSync: Patient | null = null;
+    setState((prev) => {
+      let nextPatients = prev.patients;
+      if (newRecord.patientId && newRecord.toothNumber) {
+        const pt = prev.patients.find((p) => p.id === newRecord.patientId);
+        const parsedTooth = parsePalmerTooth(newRecord.toothNumber);
+        const currentToothState = pt?.toothStates?.find(
+          (ts) => ts.toothNumber === (parsedTooth ? parsedTooth.canonical : newRecord.toothNumber)
+        );
+        const resolvedStatus = resolveToothStatusFromTreatment(
+          newRecord.category,
+          newRecord.title,
+          currentToothState?.status
+        );
+        const res = upsertPatientToothStateInList(
+          prev.patients,
+          newRecord.patientId,
+          newRecord.toothNumber,
+          resolvedStatus
+        );
+        nextPatients = res.nextPatients;
+        updatedPatientForSync = res.updatedPatient;
+      }
+      return {
+        ...prev,
+        patients: nextPatients,
+        treatmentRecords: prev.treatmentRecords.some((t) => t.id === newRecord.id)
+          ? prev.treatmentRecords
+          : [newRecord, ...prev.treatmentRecords],
+      };
+    });
+    if (updatedPatientForSync) {
+      syncDocEverywhere('patients', (updatedPatientForSync as Patient).id, updatedPatientForSync);
+    }
 
     if (alsoAddPatientDebt) {
       await addFinanceTransaction({
@@ -1883,6 +2038,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setState((prev) => ({
       ...prev,
       reminderSettings: { ...prev.reminderSettings, ...updates },
+    }));
+  };
+
+  const snoozeReminder = (reminderId: string, hours = 24) => {
+    const untilIso = new Date(Date.now() + Math.max(1, hours) * 60 * 60 * 1000).toISOString();
+    const nowTs = Date.now();
+    setState((prev) => {
+      const cleaned: Record<string, string> = {};
+      const existing = prev.reminderSettings.snoozedUntilMap || {};
+      for (const [k, iso] of Object.entries(existing)) {
+        if (typeof iso !== 'string') continue;
+        const ts = new Date(iso).getTime();
+        if (!Number.isNaN(ts) && ts > nowTs) cleaned[k] = iso;
+      }
+      cleaned[reminderId] = untilIso;
+      return {
+        ...prev,
+        reminderSettings: {
+          ...prev.reminderSettings,
+          snoozedUntilMap: cleaned,
+        },
+      };
+    });
+  };
+
+  const clearSnoozedReminders = () => {
+    setState((prev) => ({
+      ...prev,
+      reminderSettings: {
+        ...prev.reminderSettings,
+        snoozedUntilMap: {},
+      },
     }));
   };
 
@@ -2237,6 +2424,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         addTreatmentRecord,
         addDoctorPayout,
         updateReminderSettings,
+        snoozeReminder,
+        clearSnoozedReminders,
         addCustomReminder,
         toggleCustomReminderDone,
         deleteCustomReminder,

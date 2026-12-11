@@ -1029,14 +1029,15 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
       {/* Add Production Modal */}
       {isAddProductionOpen && (
         <div
+          data-overlay-mode="fullscreen-mobile"
           className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setIsAddProductionOpen(false)}
         >
           <div
-            className="bg-white dark:bg-slate-900 w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden"
+            className="bg-white dark:bg-slate-900 w-full sm:max-w-lg rounded-none sm:rounded-3xl shadow-2xl h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] pt-safe sm:pt-0 flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
               <div>
                 <h3 className="font-bold text-sm text-slate-900 dark:text-white">ثبت کارکرد درمان و محاسبه سهم پزشک</h3>
                 <p className="text-[11px] text-slate-500">سهم پزشک بلافاصله از همین کارکرد محاسبه و ثبت می‌شود</p>
@@ -1046,7 +1047,7 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
               </button>
             </div>
 
-            <form onSubmit={handleAddProduction} className="p-5 overflow-y-auto space-y-3.5">
+            <form onSubmit={handleAddProduction} className="flex-1 min-h-0 p-5 pb-safe overflow-y-auto space-y-3.5">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">پزشک معالج</label>
@@ -1192,20 +1193,21 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
       {/* Add Doctor Payout Modal */}
       {isAddPayoutOpen && (
         <div
+          data-overlay-mode="fullscreen-mobile"
           className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setIsAddPayoutOpen(false)}
         >
           <div
-            className="bg-white dark:bg-slate-900 w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 space-y-4"
+            className="bg-white dark:bg-slate-900 w-full sm:max-w-md rounded-none sm:rounded-3xl shadow-2xl h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] pt-safe sm:pt-0 flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
               <h3 className="font-bold text-sm text-slate-900 dark:text-white">ثبت پرداخت / تسویه به پزشک</h3>
-              <button onClick={() => setIsAddPayoutOpen(false)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500">
+              <button onClick={() => setIsAddPayoutOpen(false)} className="p-2 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleAddPayout} className="space-y-3.5">
+            <form onSubmit={handleAddPayout} className="flex-1 min-h-0 overflow-y-auto p-5 pb-safe space-y-3.5">
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">پزشک</label>
                 <select
@@ -1269,20 +1271,21 @@ export function DoctorShareManager({ searchQuery = '' }: DoctorShareManagerProps
       {/* Add New Doctor Modal */}
       {isAddDoctorOpen && (
         <div
+          data-overlay-mode="fullscreen-mobile"
           className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setIsAddDoctorOpen(false)}
         >
           <div
-            className="bg-white dark:bg-slate-900 w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 space-y-4"
+            className="bg-white dark:bg-slate-900 w-full sm:max-w-md rounded-none sm:rounded-3xl shadow-2xl h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] pt-safe sm:pt-0 flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
               <h3 className="font-bold text-sm text-slate-900 dark:text-white">افزودن پزشک جدید و مدل سهم‌بندی</h3>
-              <button onClick={() => setIsAddDoctorOpen(false)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500">
+              <button onClick={() => setIsAddDoctorOpen(false)} className="p-2 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleCreateDoctor} className="space-y-3.5">
+            <form onSubmit={handleCreateDoctor} className="flex-1 min-h-0 overflow-y-auto p-5 pb-safe space-y-3.5">
               <input
                 required
                 type="text"

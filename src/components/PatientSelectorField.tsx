@@ -215,6 +215,7 @@ export function PatientSelectorField({
         createPortal(
           <div
             data-testid={`${testId}-portal`}
+            data-overlay-mode="fullscreen-mobile"
             dir="rtl"
             role="dialog"
             aria-modal="true"
@@ -223,7 +224,7 @@ export function PatientSelectorField({
             onClick={() => setIsOpen(false)}
           >
             <div
-              className="bg-white dark:bg-slate-900 w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200/80 dark:border-slate-700 flex flex-col max-h-[90dvh] h-[85dvh] sm:h-auto overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-150"
+              className="bg-white dark:bg-slate-900 w-full sm:max-w-lg rounded-none sm:rounded-3xl shadow-2xl border border-slate-200/80 dark:border-slate-700 flex flex-col h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[90dvh] pt-safe sm:pt-0 overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-150"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">

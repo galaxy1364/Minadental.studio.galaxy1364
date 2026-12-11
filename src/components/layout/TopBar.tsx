@@ -19,6 +19,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useNetworkStatus } from '../../hooks/useNetworkStatus';
 import { NotificationsPopover } from '../NotificationsPopover';
 import { PWAInstallButton } from '../PWAInstallPrompt';
+import { AnimatedToothLogo } from '../AnimatedToothLogo';
 import { cn, searchPatients, toPersianDigits, triggerHaptic } from '../../utils';
 import { useRecentPatients } from '../PatientSelectorField';
 import { normalizeMobile } from '../../utils/appointmentEngine';
@@ -223,9 +224,7 @@ export function TopBar() {
       )}
       <div className="flex items-center justify-between px-2 sm:px-4 py-2 max-w-7xl mx-auto w-full relative">
         <Link to="/" onClick={() => triggerHaptic('light')} className="tactile-key flex items-center gap-2 sm:gap-3">
-          <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-2xl bg-gradient-to-br from-purple-400 via-violet-500 to-teal-500 flex items-center justify-center text-white font-black shadow-md shadow-purple-500/20 text-lg sm:text-xl">
-            M
-          </div>
+          <AnimatedToothLogo size="md" />
           <div>
             <h1 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white leading-tight tracking-tight">مینادنتال</h1>
             <p className={cn('text-[10px] sm:text-xs font-bold transition-colors', activeTheme.activeText)}>

@@ -24,6 +24,7 @@ import { format, addDays, isSameDay } from 'date-fns-jalali';
 import { PersianCalendar } from './PersianCalendar';
 import { findAppointmentConflict, findNextAvailableSlots } from '../utils/appointmentEngine';
 import { parsePersianPatientVoiceTranscript, startPersianSpeechRecognition } from '../utils/voiceIntakeParser';
+import { useKeyboardOpen } from '../hooks/useKeyboardOpen';
 import type { Appointment } from '../types';
 
 interface Props {
@@ -102,6 +103,7 @@ export function AddAppointmentModal({
   const [isListeningVoice, setIsListeningVoice] = useState<boolean>(false);
   const [showQuickNewPatient, setShowQuickNewPatient] = useState<boolean>(false);
   const recentPatients = useRecentPatients(8);
+  const isKeyboardOpen = useKeyboardOpen();
 
   const filteredPatients = search.trim() ? searchPatients(patients, search).slice(0, 15) : [];
 
@@ -985,8 +987,12 @@ export function AddAppointmentModal({
     const name = p ? `${p.firstName} ${p.lastName}` : `${tempPatient.firstName} ${tempPatient.lastName}`;
 
     return (
-      <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-gray-900/60 backdrop-blur-sm" dir="rtl">
-        <div className="bg-white dark:bg-gray-900 w-full max-w-sm rounded-3xl shadow-2xl p-8 flex flex-col items-center text-center animate-in zoom-in-95 duration-300">
+      <div
+        data-overlay-mode="fullscreen-mobile"
+        className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-gray-900/60 backdrop-blur-sm"
+        dir="rtl"
+      >
+        <div className="bg-white dark:bg-gray-900 w-full sm:max-w-sm rounded-none sm:rounded-3xl shadow-2xl p-8 pt-safe pb-safe h-[100dvh] sm:h-auto flex flex-col items-center justify-center text-center animate-in zoom-in-95 duration-300">
           <div className="w-20 h-20 bg-sky-100 dark:bg-sky-900/50 rounded-full flex items-center justify-center mb-5">
             <svg className="w-10 h-10 text-sky-600 dark:text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7"></path>
@@ -1042,9 +1048,18 @@ export function AddAppointmentModal({
       className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-gray-900/60 backdrop-blur-sm"
       dir="rtl"
     >
-      <div className="bg-white dark:bg-gray-900 w-full sm:max-w-lg rounded-none sm:rounded-3xl shadow-2xl flex flex-col h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] animate-in slide-in-from-bottom-full sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-200 overflow-hidden">
+      <div
+        className={cn(
+          'bg-white dark:bg-gray-900 w-full sm:max-w-lg rounded-none sm:rounded-3xl shadow-2xl flex flex-col h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] pt-safe sm:pt-0 animate-in slide-in-from-bottom-full sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-200 overflow-hidden'
+        )}
+      >
         {/* Header */}
-        <div className="px-4 sm:px-6 py-2.5 sm:py-3.5 border-b border-sky-100 dark:border-sky-900/40 bg-gradient-to-l from-sky-50/80 to-white dark:from-sky-950/40 dark:to-gray-900 flex items-center justify-between shrink-0">
+        <div
+          className={cn(
+            'px-4 sm:px-6 border-b border-sky-100 dark:border-sky-900/40 bg-gradient-to-l from-sky-50/80 to-white dark:from-sky-950/40 dark:to-gray-900 flex items-center justify-between shrink-0 transition-all',
+            isKeyboardOpen ? 'py-1.5' : 'py-2.5 sm:py-3.5'
+          )}
+        >
           <div className="flex items-center gap-2">
             <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-sky-600 text-white flex items-center justify-center shadow-sm">
               <CalendarIcon className="w-4 h-4" />
@@ -1061,7 +1076,7 @@ export function AddAppointmentModal({
         </div>
 
         {/* Progress Bar */}
-        <div className="px-4 sm:px-6 pt-2 sm:pt-3 shrink-0 space-y-1.5">
+        <div className={cn('px-4 sm:px-6 shrink-0 space-y-1.5', isKeyboardOpen ? 'pt-1' : 'pt-2 sm:pt-3')}>
           {(initialUnitId || initialTime) && (
             <div
               data-testid="modal-prefilled-slot-banner"
@@ -1098,7 +1113,7 @@ export function AddAppointmentModal({
         </div>
 
         {/* Content */}
-        <div className="p-3 sm:p-5 flex-1 overflow-y-auto min-h-0">
+        <div className={cn('flex-1 overflow-y-auto min-h-0', isKeyboardOpen ? 'p-2.5 sm:p-5' : 'p-3 sm:p-5')}>
           {step === 1 && renderStep1()}
           {step === 2 && renderStep2()}
           {step === 3 && renderStep3()}
@@ -1106,7 +1121,14 @@ export function AddAppointmentModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-4 py-2.5 sm:p-4 pb-[calc(0.625rem+env(safe-area-inset-bottom))] border-t border-gray-100 dark:border-gray-800 bg-gray-50/60 dark:bg-gray-900 shrink-0">
+        <div
+          className={cn(
+            'border-t border-gray-100 dark:border-gray-800 bg-gray-50/60 dark:bg-gray-900 shrink-0',
+            isKeyboardOpen
+              ? 'px-3 py-1.5'
+              : 'px-4 py-2.5 sm:p-4 pb-[calc(0.625rem+env(safe-area-inset-bottom))]'
+          )}
+        >
           <div className="flex gap-2.5">
             {step > 1 && (
               <button

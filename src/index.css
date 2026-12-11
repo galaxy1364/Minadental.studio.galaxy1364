@@ -158,17 +158,79 @@
     -ms-overflow-style: none;  /* IE and Edge */
     scrollbar-width: none;  /* Firefox */
   }
-}
 
-@layer utilities {
-  .pb-safe {
-    padding-bottom: env(safe-area-inset-bottom);
+  .iphone-modal-overlay {
+    @apply fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-sm;
   }
-  .pt-safe {
+
+  .iphone-modal-sheet {
+    @apply bg-white dark:bg-slate-900 w-full rounded-none sm:rounded-3xl shadow-2xl flex flex-col h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] overflow-hidden;
     padding-top: env(safe-area-inset-top);
   }
-  .px-safe {
-    padding-left: env(safe-area-inset-left);
-    padding-right: env(safe-area-inset-right);
+
+  @media (min-width: 640px) {
+    .iphone-modal-sheet {
+      padding-top: 0;
+    }
   }
+
+  .gemini-fluid-backdrop {
+    background-size: 200% 200%;
+    animation: geminiFluidDrift 18s ease-in-out infinite;
+  }
+
+  .animate-bell-swing {
+    transform-origin: top center;
+    animation: bellSwing 2.8s ease-in-out infinite;
+  }
+}
+
+@keyframes geminiFluidDrift {
+  0%, 100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+@keyframes bellSwing {
+  0%, 72%, 100% {
+    transform: rotate(0deg);
+  }
+  76% {
+    transform: rotate(14deg);
+  }
+  80% {
+    transform: rotate(-12deg);
+  }
+  84% {
+    transform: rotate(8deg);
+  }
+  88% {
+    transform: rotate(-6deg);
+  }
+  92% {
+    transform: rotate(3deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gemini-fluid-backdrop,
+  .animate-bell-swing {
+    animation: none;
+  }
+}
+
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+@utility px-safe {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
 }

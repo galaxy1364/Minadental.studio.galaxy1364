@@ -633,11 +633,12 @@ export function ChequesManager({ searchQuery = '' }: ChequesManagerProps) {
       {/* Add Cheque Modal */}
       {isAddModalOpen && (
         <div
+          data-overlay-mode="fullscreen-mobile"
           className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setIsAddModalOpen(false)}
         >
           <div
-            className="bg-white dark:bg-slate-900 w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden"
+            className="bg-white dark:bg-slate-900 w-full sm:max-w-lg rounded-none sm:rounded-3xl shadow-2xl h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] pt-safe sm:pt-0 flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
@@ -675,7 +676,7 @@ export function ChequesManager({ searchQuery = '' }: ChequesManagerProps) {
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="p-5 overflow-y-auto space-y-4">
+            <form onSubmit={handleSubmit} className="flex-1 min-h-0 p-5 pb-safe overflow-y-auto space-y-4">
               {/* Switch Cheque Kind */}
               <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
                 <button

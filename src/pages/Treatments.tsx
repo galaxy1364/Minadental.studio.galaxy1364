@@ -5,6 +5,7 @@ import { useAppStore } from '../store';
 import { DentalChart } from '../components/DentalChart';
 import { PalmerToothBadge } from '../components/PalmerToothBadge';
 import { cn, toPersianDigits, triggerHaptic, getPatientMedicalFlags, searchPatients } from '../utils';
+import { calculateJalaliAge } from '../utils/palmer';
 import { isSameDay, format } from 'date-fns-jalali';
 import { useRecentPatients } from '../components/PatientSelectorField';
 
@@ -32,6 +33,8 @@ export default function Treatments() {
     appointments,
     services,
     treatmentRecords,
+    implantCases,
+    labOrders,
     canEditPrices,
     canRecordTreatments,
     updatePatientToothState,
@@ -119,17 +122,36 @@ export default function Treatments() {
 
   const selectedPatient = patients.find(p => p.id === selectedPatientId);
   const selectedPatientMedicalFlags = getPatientMedicalFlags(selectedPatient);
+  const selectedPatientAge = React.useMemo(
+    () => calculateJalaliAge(selectedPatient?.birthDate),
+    [selectedPatient?.birthDate]
+  );
+
+  const selectedPatientTreatments = React.useMemo(
+    () => (selectedPatientId ? treatmentRecords.filter((t) => t.patientId === selectedPatientId) : []),
+    [treatmentRecords, selectedPatientId]
+  );
+
+  const selectedPatientImplants = React.useMemo(
+    () => (selectedPatientId ? implantCases.filter((i) => i.patientId === selectedPatientId) : []),
+    [implantCases, selectedPatientId]
+  );
+
+  const selectedPatientLabs = React.useMemo(
+    () => (selectedPatientId ? labOrders.filter((l) => l.patientId === selectedPatientId) : []),
+    [labOrders, selectedPatientId]
+  );
 
   const toothTreatmentCounts = React.useMemo(() => {
     const map: Record<string, number> = {};
     if (!selectedPatientId) return map;
-    for (const tr of treatmentRecords) {
-      if (tr.patientId === selectedPatientId && tr.toothNumber) {
+    for (const tr of selectedPatientTreatments) {
+      if (tr.toothNumber) {
         map[tr.toothNumber] = (map[tr.toothNumber] || 0) + 1;
       }
     }
     return map;
-  }, [treatmentRecords, selectedPatientId]);
+  }, [selectedPatientTreatments, selectedPatientId]);
 
   const selectedToothCode = selectedTooth ? `${selectedTooth.quadrant}${selectedTooth.number}` : null;
   const selectedToothHistory = React.useMemo(() => {
@@ -190,9 +212,7 @@ export default function Treatments() {
           ? 'CROWN'
           : category === 'SURGERY'
             ? 'EXTRACTED'
-            : category === 'RESTORATION'
-              ? 'DECAYED'
-              : 'HEALTHY';
+            : 'HEALTHY';
 
   const handleSelectTooth = (quadrant: string, number: string | number) => {
     const targetTooth = { quadrant, number };
@@ -772,12 +792,44 @@ export default function Treatments() {
                 : 'یک دندان را برای درمان انتخاب کنید'}
             </p>
             <DentalChart 
-              onToothClick={(quadrant, number) => {
+              onToothClick={(quadrant, number, surface) => {
+                if (surface && selectedPatientId) {
+                  const mapKey: Record<string, 'mesial' | 'distal' | 'occlusal' | 'buccal' | 'lingual'> = {
+                    M: 'mesial',
+                    D: 'distal',
+                    O: 'occlusal',
+                    B: 'buccal',
+                    L: 'lingual',
+                  };
+                  const sKey = mapKey[surface.toUpperCase()];
+                  if (sKey) {
+                    const toothNumber = `${quadrant}${number}`;
+                    const existingState = selectedPatient?.toothStates?.find(ts => ts.toothNumber === toothNumber) || {
+                      toothNumber,
+                      status: 'DECAYED' as const,
+                      surfaces: { mesial: false, distal: false, occlusal: false, buccal: false, lingual: false },
+                    };
+                    updatePatientToothState(selectedPatientId, {
+                      ...existingState,
+                      status: existingState.status === 'HEALTHY' ? 'DECAYED' : existingState.status,
+                      surfaces: {
+                        ...existingState.surfaces,
+                        [sKey]: !existingState.surfaces[sKey],
+                      },
+                    });
+                    return;
+                  }
+                }
                 handleSelectTooth(quadrant, number);
               }}
               selectedTooth={selectedTooth}
               toothStates={selectedPatient?.toothStates}
               toothTreatmentCounts={toothTreatmentCounts}
+              treatmentRecords={selectedPatientTreatments}
+              treatmentPlans={selectedPatient?.treatmentPlans}
+              implantCases={selectedPatientImplants}
+              labOrders={selectedPatientLabs}
+              isPediatric={selectedPatientAge?.isPediatric}
             />
           </div>
         </div>
@@ -1250,13 +1302,16 @@ export default function Treatments() {
 
       {/* SMART CONFIRMATION MODAL */}
       {isConfirmModalOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-          <div 
+        <div
+          data-overlay-mode="fullscreen-mobile"
+          className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
             className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm"
             onClick={() => !isSubmitting && setIsConfirmModalOpen(false)}
           />
-          <div className="relative bg-white dark:bg-slate-900 w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
-            <div className="p-5 text-center">
+          <div className="relative bg-white dark:bg-slate-900 w-full sm:max-w-sm rounded-none sm:rounded-3xl shadow-2xl overflow-hidden h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] pt-safe sm:pt-0 flex flex-col animate-in zoom-in-95 duration-200">
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 text-center flex flex-col justify-center">
               <div className="w-14 h-14 bg-teal-100 dark:bg-teal-900/30 text-teal-600 mx-auto rounded-full flex items-center justify-center mb-4">
                 <Info className="w-7 h-7" />
               </div>
@@ -1265,7 +1320,7 @@ export default function Treatments() {
                 آیا از ثبت این درمان و اعمال تمامی فرآیندهای متصل به آن اطمینان دارید؟
               </p>
 
-              <div className="bg-slate-50 dark:bg-slate-800/50 rounded-2xl p-4 text-right space-y-3 mb-6 border border-slate-100 dark:border-slate-800">
+              <div className="bg-slate-50 dark:bg-slate-800/50 rounded-2xl p-4 text-right space-y-3 border border-slate-100 dark:border-slate-800">
                 <div className="flex justify-between items-center text-xs">
                   <span className="text-slate-500">عنوان:</span>
                   <span className="font-bold text-teal-600">{treatmentForm.title}</span>
@@ -1313,26 +1368,26 @@ export default function Treatments() {
                   <span className="font-bold text-slate-900 dark:text-white">{treatmentForm.addToImplant ? 'تشکیل پرونده' : 'ندارد'}</span>
                 </div>
               </div>
+            </div>
 
-              <div className="flex gap-3">
-                <button
-                  disabled={isSubmitting}
-                  onClick={() => {
-                    triggerHaptic('light');
-                    setIsConfirmModalOpen(false);
-                  }}
-                  className="flex-1 py-3.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-700 dark:text-slate-300 font-bold text-xs rounded-xl transition-colors"
-                >
-                  انصراف و اصلاح
-                </button>
-                <button
-                  disabled={isSubmitting}
-                  onClick={executeFinalSubmit}
-                  className="flex-1 py-3.5 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-lg shadow-teal-500/30 transition-colors"
-                >
-                  {isSubmitting ? 'در حال ثبت...' : 'تایید قطعی'}
-                </button>
-              </div>
+            <div className="p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] border-t border-slate-100 dark:border-slate-800 shrink-0 flex gap-3">
+              <button
+                disabled={isSubmitting}
+                onClick={() => {
+                  triggerHaptic('light');
+                  setIsConfirmModalOpen(false);
+                }}
+                className="flex-1 py-3.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-700 dark:text-slate-300 font-bold text-xs rounded-xl transition-colors"
+              >
+                انصراف و اصلاح
+              </button>
+              <button
+                disabled={isSubmitting}
+                onClick={executeFinalSubmit}
+                className="flex-1 py-3.5 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-lg shadow-teal-500/30 transition-colors"
+              >
+                {isSubmitting ? 'در حال ثبت...' : 'تایید قطعی'}
+              </button>
             </div>
           </div>
         </div>

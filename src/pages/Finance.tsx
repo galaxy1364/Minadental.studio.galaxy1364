@@ -947,23 +947,24 @@ export default function Finance() {
       {/* Real KPI Summary Modal */}
       {isKpiModalOpen && (
         <div
-          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm"
+          data-overlay-mode="fullscreen-mobile"
+          className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-sm"
           onClick={() => setIsKpiModalOpen(false)}
         >
           <div
-            className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-full max-w-sm overflow-hidden"
+            className="bg-white dark:bg-slate-900 rounded-none sm:rounded-3xl shadow-2xl w-full sm:max-w-sm overflow-hidden h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] pt-safe sm:pt-0 flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between p-4 border-b border-slate-100 dark:border-slate-800">
+            <div className="flex items-center justify-between p-4 border-b border-slate-100 dark:border-slate-800 shrink-0">
               <h3 className="font-black text-slate-900 dark:text-white text-sm">خلاصه وضعیت مالی کلینیک</h3>
               <button
                 onClick={() => setIsKpiModalOpen(false)}
-                className="p-1.5 text-slate-500 bg-slate-100 dark:bg-slate-800 rounded-xl"
+                className="p-2 text-slate-500 bg-slate-100 dark:bg-slate-800 rounded-full"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-4 grid grid-cols-2 gap-2.5">
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 pb-safe grid grid-cols-2 gap-2.5 content-start">
               <div className="bg-emerald-50/60 dark:bg-emerald-900/20 p-3 rounded-2xl">
                 <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">دریافتی امروز</p>
                 <p className="text-sm font-black text-emerald-700 dark:text-emerald-300 mt-1 tabular-nums">

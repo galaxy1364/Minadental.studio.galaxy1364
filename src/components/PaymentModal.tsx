@@ -136,8 +136,12 @@ export function PaymentModal({ patientId, defaultAmount = 0, onClose }: PaymentM
 
   if (isSuccess) {
     return (
-      <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm" dir="rtl">
-        <div className="bg-white dark:bg-slate-900 w-full max-w-sm rounded-3xl shadow-2xl p-7 flex flex-col items-center text-center animate-in zoom-in-95 duration-200">
+      <div
+        data-overlay-mode="fullscreen-mobile"
+        className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-sm"
+        dir="rtl"
+      >
+        <div className="bg-white dark:bg-slate-900 w-full sm:max-w-sm rounded-none sm:rounded-3xl shadow-2xl p-7 pt-safe pb-safe h-[100dvh] sm:h-auto flex flex-col items-center justify-center text-center animate-in zoom-in-95 duration-200">
           <div className="w-16 h-16 bg-emerald-100 dark:bg-emerald-900/50 rounded-full flex items-center justify-center mb-4">
             <DollarSign className="w-8 h-8 text-emerald-600 dark:text-emerald-400" />
           </div>
@@ -174,8 +178,13 @@ export function PaymentModal({ patientId, defaultAmount = 0, onClose }: PaymentM
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-sm" dir="rtl">
-      <div className="bg-white dark:bg-slate-900 w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col max-h-[92dvh] animate-in slide-in-from-bottom-full sm:zoom-in-95 duration-200 overflow-hidden">
+    <div
+      data-testid="payment-modal-shell"
+      data-overlay-mode="fullscreen-mobile"
+      className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-sm"
+      dir="rtl"
+    >
+      <div className="bg-white dark:bg-slate-900 w-full sm:max-w-md rounded-none sm:rounded-3xl shadow-2xl flex flex-col h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] pt-safe sm:pt-0 animate-in slide-in-from-bottom-full sm:zoom-in-95 duration-200 overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">

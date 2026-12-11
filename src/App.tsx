@@ -3,12 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import React, { useState, useEffect, useMemo } from 'react';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AppProvider, useAppStore } from './store';
 import { BottomDock } from './components/layout/BottomDock';
 import { TopBar } from './components/layout/TopBar';
 import { PWAInstallPrompt, OfflineIndicator } from './components/PWAInstallPrompt';
+import { cn } from './utils';
+import { getModuleThemeByPath } from './config/moduleThemes';
+import { buildLiveReminders } from './utils/financeEngine';
+import { dispatchSmartPhoneNotifications } from './utils/phoneNotifications';
 import Dashboard from './pages/Dashboard';
 import Patients from './pages/Patients';
 import PatientDetailPage from './pages/PatientDetailPage';
@@ -55,7 +59,7 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-slate-50 via-teal-50/40 to-purple-50/40 dark:from-slate-950 dark:via-slate-900 dark:to-purple-950/30 flex items-center justify-center p-4" dir="rtl">
         <div className="bg-white dark:bg-slate-900 p-8 rounded-3xl shadow-xl border border-slate-100 dark:border-slate-800 max-w-sm w-full text-center space-y-5">
-          <div className="w-20 h-20 bg-gradient-to-br from-purple-500 via-teal-500 to-cyan-600 text-white rounded-3xl flex items-center justify-center mx-auto text-4xl font-black shadow-xl shadow-purple-500/25">
+          <div className="w-20 h-20 bg-gradient-to-br from-purple-400 via-violet-500 to-fuchsia-500 text-white rounded-3xl flex items-center justify-center mx-auto text-4xl font-black shadow-xl shadow-purple-500/25">
             M
           </div>
           <div>
@@ -73,7 +77,7 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
             <button
               onClick={handleGoogleLogin}
               disabled={authLoading}
-              className="w-full py-3 px-4 bg-gradient-to-l from-purple-600 to-teal-600 hover:from-purple-700 hover:to-teal-700 disabled:opacity-60 text-white rounded-xl font-bold shadow-lg shadow-teal-600/20 transition-all text-sm"
+              className="w-full py-3 px-4 bg-gradient-to-l from-purple-600 to-violet-600 hover:from-purple-700 hover:to-violet-700 disabled:opacity-60 text-white rounded-xl font-bold shadow-lg shadow-purple-600/20 transition-all text-sm"
             >
               {authLoading ? 'در حال اتصال...' : 'ورود با حساب گوگل (همگام‌سازی ابری)'}
             </button>
@@ -94,8 +98,66 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
 }
 
 function AppLayout({ children }: { children: React.ReactNode }) {
+  const location = useLocation();
+  const activeTheme = useMemo(() => getModuleThemeByPath(location.pathname), [location.pathname]);
+  const {
+    cheques,
+    installmentPlans,
+    appointments,
+    customReminders,
+    patients,
+    labOrders,
+    implantCases,
+    inventoryItems,
+    personalFinance,
+    treatmentRecords,
+    reminderSettings,
+    canViewFinance,
+  } = useAppStore();
+
+  useEffect(() => {
+    const reminders = buildLiveReminders({
+      cheques,
+      installmentPlans,
+      appointments,
+      customReminders,
+      patients,
+      labOrders,
+      implantCases,
+      inventoryItems,
+      personalFinance,
+      treatmentRecords,
+      settings: reminderSettings,
+    });
+    void dispatchSmartPhoneNotifications({
+      reminders,
+      settings: reminderSettings,
+      canViewFinance,
+    });
+  }, [
+    cheques,
+    installmentPlans,
+    appointments,
+    customReminders,
+    patients,
+    labOrders,
+    implantCases,
+    inventoryItems,
+    personalFinance,
+    treatmentRecords,
+    reminderSettings,
+    canViewFinance,
+  ]);
+
   return (
-    <div className="h-[100dvh] max-h-[100dvh] flex flex-col overflow-hidden bg-gradient-to-br from-white via-teal-50/30 to-blue-50/30 dark:from-gray-950 dark:via-teal-900/10 dark:to-blue-900/10 text-gray-900 dark:text-gray-100 font-sans" dir="rtl">
+    <div
+      data-module-theme={activeTheme.id}
+      className={cn(
+        'h-[100dvh] max-h-[100dvh] flex flex-col overflow-hidden bg-gradient-to-br gemini-fluid-backdrop text-gray-900 dark:text-gray-100 font-sans transition-colors duration-700',
+        activeTheme.pageGradient
+      )}
+      dir="rtl"
+    >
       <TopBar />
       <main className="flex-1 overflow-y-auto min-h-0 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-6 relative">
         {children}

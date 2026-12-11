@@ -252,6 +252,7 @@ export type LiveReminderKind =
   | 'IMPLANT'
   | 'INVENTORY'
   | 'PERSONAL_FINANCE'
+  | 'RECALL'
   | 'CUSTOM';
 
 export interface LiveReminderItem {
@@ -270,6 +271,7 @@ export interface LiveReminderItem {
   secondaryRefId?: string;
   badgeText: string;
   customCategory?: CustomReminder['category'];
+  actionRoute?: string;
 }
 
 const FINANCIAL_REMINDER_KINDS = new Set<LiveReminderKind>([
@@ -310,6 +312,8 @@ export function buildLiveReminders(params: {
   implantCases?: ImplantLifecycle[];
   inventoryItems?: InventoryItem[];
   personalFinance?: PersonalFinanceItem[];
+  treatmentRecords?: TreatmentRecord[];
+  now?: Date;
 }): LiveReminderItem[] {
   const {
     cheques,
@@ -322,9 +326,21 @@ export function buildLiveReminders(params: {
     implantCases = [],
     inventoryItems = [],
     personalFinance = [],
+    treatmentRecords = [],
+    now: nowOverride,
   } = params;
-  const today = startOfDay(new Date());
+  const nowDate = nowOverride || new Date();
+  const today = startOfDay(nowDate);
   const results: LiveReminderItem[] = [];
+
+  const labLeadDays = Math.max(0, Number(settings.labDaysBefore ?? 2));
+  const implantLeadDays = Math.max(0, Number(settings.implantDaysBefore ?? 7));
+  const invExpLeadDays = Math.max(0, Number(settings.inventoryExpiryDaysBefore ?? 30));
+  const invLowStockEnabled = settings.inventoryLowStockEnabled ?? true;
+  const pfLeadDays = Math.max(0, Number(settings.personalFinanceDaysBefore ?? 5));
+  const apptHoursLead = Math.max(1, Number(settings.appointmentHoursBefore ?? 2));
+  const recallThresholdDays = Math.max(0, Number(settings.recallDays ?? 180));
+  const snoozedMap = settings.snoozedUntilMap || {};
 
   const getPatientInfo = (patientId?: string) => {
     const p = patientId ? patients.find((x) => x.id === patientId) : undefined;
@@ -363,6 +379,7 @@ export function buildLiveReminders(params: {
           patientMobile: pInfo.mobile,
           refId: cheque.id,
           badgeText: 'برگشتی فوری',
+          actionRoute: '/finance?tab=CHEQUES',
         });
       } else if (cheque.status === 'PENDING' && cheque.reminderEnabled) {
         if (daysDiff < 0) {
@@ -380,6 +397,7 @@ export function buildLiveReminders(params: {
             patientMobile: pInfo.mobile,
             refId: cheque.id,
             badgeText: `${toPersianDigits(Math.abs(daysDiff))} روز تأخیر`,
+            actionRoute: '/finance?tab=CHEQUES',
           });
         } else if (daysDiff === 0) {
           results.push({
@@ -396,6 +414,7 @@ export function buildLiveReminders(params: {
             patientMobile: pInfo.mobile,
             refId: cheque.id,
             badgeText: 'سررسید امروز',
+            actionRoute: '/finance?tab=CHEQUES',
           });
         } else if (daysDiff <= leadDays) {
           results.push({
@@ -412,6 +431,7 @@ export function buildLiveReminders(params: {
             patientMobile: pInfo.mobile,
             refId: cheque.id,
             badgeText: `${toPersianDigits(daysDiff)} روز مانده`,
+            actionRoute: '/finance?tab=CHEQUES',
           });
         }
       }
@@ -435,6 +455,7 @@ export function buildLiveReminders(params: {
           patientMobile: pInfo.mobile,
           refId: cheque.id,
           badgeText: 'قابل استرداد',
+          actionRoute: '/finance?tab=CHEQUES',
         });
       } else if (cheque.reminderEnabled && daysDiff <= leadDays) {
         results.push({
@@ -451,6 +472,7 @@ export function buildLiveReminders(params: {
           patientMobile: pInfo.mobile,
           refId: cheque.id,
           badgeText: daysDiff <= 0 ? 'نیاز به بررسی' : `${toPersianDigits(daysDiff)} روز تا بررسی`,
+          actionRoute: '/finance?tab=CHEQUES',
         });
       }
     }
@@ -485,6 +507,7 @@ export function buildLiveReminders(params: {
           refId: plan.id,
           secondaryRefId: item.id,
           badgeText: `${toPersianDigits(Math.abs(daysDiff))} روز تأخیر`,
+          actionRoute: '/finance?tab=INSTALLMENTS',
         });
       } else if (daysDiff === 0) {
         results.push({
@@ -502,6 +525,7 @@ export function buildLiveReminders(params: {
           refId: plan.id,
           secondaryRefId: item.id,
           badgeText: 'سررسید امروز',
+          actionRoute: '/finance?tab=INSTALLMENTS',
         });
       } else if (daysDiff <= leadDays) {
         results.push({
@@ -519,17 +543,24 @@ export function buildLiveReminders(params: {
           refId: plan.id,
           secondaryRefId: item.id,
           badgeText: `${toPersianDigits(daysDiff)} روز مانده`,
+          actionRoute: '/finance?tab=INSTALLMENTS',
         });
       }
     });
   });
 
-  // 3. Today's Appointments
+  // 3. Today's & Upcoming Window Appointments
+  const extraApptDays = apptHoursLead >= 24 ? Math.ceil(apptHoursLead / 24) : 0;
   appointments.forEach((appt) => {
     if (appt.status === 'CANCELLED' || appt.status === 'COMPLETED' || appt.status === 'NO_SHOW') return;
     const apptDate = safeValidDate(appt.date);
     if (!apptDate) return;
-    if (isSameDay(apptDate, today)) {
+    const daysDiff = differenceInCalendarDays(startOfDay(apptDate), today);
+    const hoursUntil = (apptDate.getTime() - nowDate.getTime()) / (60 * 60 * 1000);
+    const isTodayAppt = isSameDay(apptDate, today);
+    const isUpcomingLeadWindow = daysDiff > 0 && daysDiff <= extraApptDays;
+
+    if (isTodayAppt || isUpcomingLeadWindow) {
       const pInfo = appt.patientId
         ? getPatientInfo(appt.patientId)
         : {
@@ -538,19 +569,25 @@ export function buildLiveReminders(params: {
               : 'بیمار موقت',
             mobile: appt.tempPatient?.mobile,
           };
+      const isImminent = hoursUntil >= 0 && hoursUntil <= apptHoursLead;
       results.push({
         id: `rem-appt-${appt.id}`,
         kind: 'APPOINTMENT',
-        severity: 'INFO',
-        title: `نوبت امروز ساعت ${toPersianDigits(format(apptDate, 'HH:mm'))} • ${pInfo.name}`,
-        subtitle: appt.type,
+        severity: isImminent ? 'WARNING' : 'INFO',
+        title: isTodayAppt
+          ? `نوبت امروز ساعت ${toPersianDigits(format(apptDate, 'HH:mm'))} • ${pInfo.name}`
+          : `نوبت پیش‌رو (${toPersianDigits(daysDiff)} روز دیگر) • ${pInfo.name}`,
+        subtitle: `${appt.type}${isTodayAppt ? '' : ` • ساعت ${toPersianDigits(format(apptDate, 'HH:mm'))}`}`,
         dueDate: appt.date,
-        daysDiff: 0,
+        daysDiff,
         patientId: appt.patientId,
         patientName: pInfo.name,
         patientMobile: pInfo.mobile,
         refId: appt.id,
-        badgeText: toPersianDigits(format(apptDate, 'HH:mm')),
+        badgeText: isImminent
+          ? `تا ${toPersianDigits(Math.max(1, Math.ceil(hoursUntil)))}س آینده`
+          : toPersianDigits(format(apptDate, 'HH:mm')),
+        actionRoute: '/appointments',
       });
     }
   });
@@ -577,8 +614,9 @@ export function buildLiveReminders(params: {
         patientMobile: order.labPhone || pInfo.mobile,
         refId: order.id,
         badgeText: daysDiff < 0 ? `${toPersianDigits(Math.abs(daysDiff))} روز تأخیر` : 'تأخیر ثبت‌شده',
+        actionRoute: '/lab',
       });
-    } else if (daysDiff <= 2) {
+    } else if (daysDiff <= labLeadDays) {
       results.push({
         id: `rem-lab-soon-${order.id}`,
         kind: 'LAB',
@@ -593,6 +631,7 @@ export function buildLiveReminders(params: {
         patientMobile: order.labPhone || pInfo.mobile,
         refId: order.id,
         badgeText: daysDiff === 0 ? 'تحویل امروز' : `${toPersianDigits(daysDiff)} روز مانده`,
+        actionRoute: '/lab',
       });
     }
   });
@@ -603,7 +642,7 @@ export function buildLiveReminders(params: {
     const nextRaw = safeValidDate(imp.nextStageDate);
     if (!nextRaw) return;
     const daysDiff = differenceInCalendarDays(startOfDay(nextRaw), today);
-    if (daysDiff <= 7) {
+    if (daysDiff <= implantLeadDays) {
       const pInfo = getPatientInfo(imp.patientId);
       results.push({
         id: `rem-imp-${imp.id}`,
@@ -623,29 +662,31 @@ export function buildLiveReminders(params: {
             : daysDiff === 0
               ? 'موعد امروز'
               : `${toPersianDigits(daysDiff)} روز مانده`,
+        actionRoute: '/implants',
       });
     }
   });
 
   // 6. Inventory Low Stock / Near Expiry
   inventoryItems.forEach((item) => {
-    if (item.stock <= item.minStock) {
+    if (invLowStockEnabled && item.stock <= item.minStock) {
       results.push({
         id: `rem-inv-stock-${item.id}`,
         kind: 'INVENTORY',
         severity: item.stock === 0 ? 'URGENT' : 'WARNING',
         title: `کمبود موجودی انبار • ${item.name}`,
         subtitle: `موجودی فعلی: ${toPersianDigits(item.stock)} ${item.unit} (حداقل مجاز: ${toPersianDigits(item.minStock)})`,
-        dueDate: item.lastUpdated || new Date().toISOString(),
+        dueDate: item.lastUpdated || nowDate.toISOString(),
         daysDiff: 0,
         refId: item.id,
         badgeText: item.stock === 0 ? 'اتمام موجودی' : 'کسری انبار',
+        actionRoute: '/inventory',
       });
     }
     const expRaw = safeValidDate(item.expiryDate);
     if (expRaw) {
       const daysDiff = differenceInCalendarDays(startOfDay(expRaw), today);
-      if (daysDiff <= 30) {
+      if (daysDiff <= invExpLeadDays) {
         results.push({
           id: `rem-inv-exp-${item.id}`,
           kind: 'INVENTORY',
@@ -656,6 +697,7 @@ export function buildLiveReminders(params: {
           daysDiff,
           refId: item.id,
           badgeText: daysDiff <= 0 ? 'منقضی شده' : `${toPersianDigits(daysDiff)} روز تا انقضا`,
+          actionRoute: '/inventory',
         });
       }
     }
@@ -667,7 +709,7 @@ export function buildLiveReminders(params: {
     const dueRaw = safeValidDate(pf.dueDate);
     if (!dueRaw) return;
     const daysDiff = differenceInCalendarDays(startOfDay(dueRaw), today);
-    if (daysDiff <= 5) {
+    if (daysDiff <= pfLeadDays) {
       results.push({
         id: `rem-pf-${pf.id}`,
         kind: 'PERSONAL_FINANCE',
@@ -679,11 +721,62 @@ export function buildLiveReminders(params: {
         amount: pf.monthlyInstallment || pf.remainingAmount,
         refId: pf.id,
         badgeText: daysDiff <= 0 ? 'سررسید رسیده' : `${toPersianDigits(daysDiff)} روز مانده`,
+        actionRoute: '/personal-finance',
       });
     }
   });
 
-  // 8. Custom Reminders
+  // 8. 6-Month Periodic Checkup Recall
+  if (recallThresholdDays > 0 && (treatmentRecords.length > 0 || appointments.length > 0)) {
+    patients.forEach((p) => {
+      const hasFutureAppt = appointments.some((a) => {
+        if (a.patientId !== p.id) return false;
+        if (a.status === 'CANCELLED' || a.status === 'NO_SHOW' || a.status === 'COMPLETED') return false;
+        const d = safeValidDate(a.date);
+        return d ? startOfDay(d).getTime() >= today.getTime() : false;
+      });
+      if (hasFutureAppt) return;
+
+      let latestVisit: Date | null = null;
+      treatmentRecords.forEach((tr) => {
+        if (tr.patientId !== p.id) return;
+        const d = safeValidDate(tr.date);
+        if (d && (!latestVisit || d.getTime() > latestVisit.getTime())) {
+          latestVisit = d;
+        }
+      });
+      appointments.forEach((a) => {
+        if (a.patientId !== p.id || a.status !== 'COMPLETED') return;
+        const d = safeValidDate(a.date);
+        if (d && (!latestVisit || d.getTime() > latestVisit.getTime())) {
+          latestVisit = d;
+        }
+      });
+
+      if (!latestVisit) return;
+      const daysSince = differenceInCalendarDays(today, startOfDay(latestVisit));
+      if (daysSince >= recallThresholdDays) {
+        const monthsSince = Math.max(1, Math.floor(daysSince / 30));
+        results.push({
+          id: `rem-recall-${p.id}`,
+          kind: 'RECALL',
+          severity: 'INFO',
+          title: `یادآوری چکاپ ${toPersianDigits(monthsSince)} ماهه • ${p.firstName} ${p.lastName}`,
+          subtitle: `آخرین مراجعه: ${formatJalaliShort((latestVisit as Date).toISOString())} • دعوت به معاینه و جرم‌گیری`,
+          dueDate: (latestVisit as Date).toISOString(),
+          daysDiff: -daysSince,
+          patientId: p.id,
+          patientName: `${p.firstName} ${p.lastName}`,
+          patientMobile: p.mobile,
+          refId: p.id,
+          badgeText: `${toPersianDigits(monthsSince)} ماه از ویزیت`,
+          actionRoute: `/patients/${p.id}`,
+        });
+      }
+    });
+  }
+
+  // 9. Custom Reminders
   customReminders.forEach((rem) => {
     if (rem.isDone) return;
     const dueRaw = safeValidDate(rem.dueDate);
@@ -711,8 +804,18 @@ export function buildLiveReminders(params: {
             : daysDiff === 0
               ? 'امروز'
               : `${toPersianDigits(daysDiff)} روز مانده`,
+        actionRoute: rem.patientId ? `/patients/${rem.patientId}` : '/reminders',
       });
     }
+  });
+
+  // Filter out actively snoozed reminders
+  const activeResults = results.filter((item) => {
+    const snoozeIso = snoozedMap[item.id];
+    if (!snoozeIso) return true;
+    const snoozeUntil = safeValidDate(snoozeIso);
+    if (!snoozeUntil) return true;
+    return snoozeUntil.getTime() <= nowDate.getTime();
   });
 
   const rank: Record<LiveReminderItem['severity'], number> = {
@@ -722,7 +825,7 @@ export function buildLiveReminders(params: {
     INFO: 3,
   };
 
-  return results.sort((a, b) => {
+  return activeResults.sort((a, b) => {
     if (rank[a.severity] !== rank[b.severity]) return rank[a.severity] - rank[b.severity];
     return a.daysDiff - b.daysDiff;
   });

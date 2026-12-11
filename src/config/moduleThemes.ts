@@ -10,6 +10,7 @@ export interface ModuleTheme {
   iconBg: string;
   iconText: string;
   topAccentBar: string;
+  pageGradient: string;
 }
 
 /**
@@ -29,6 +30,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-teal-600/12 dark:bg-teal-400/15',
     iconText: 'text-teal-700 dark:text-teal-300',
     topAccentBar: 'from-teal-500 via-teal-400 to-emerald-400',
+    pageGradient: 'from-white via-teal-50/45 to-emerald-50/35 dark:from-gray-950 dark:via-teal-950/25 dark:to-slate-950',
   },
   appointments: {
     id: 'appointments',
@@ -42,6 +44,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-sky-600/12 dark:bg-sky-400/15',
     iconText: 'text-sky-700 dark:text-sky-300',
     topAccentBar: 'from-sky-500 via-sky-400 to-cyan-400',
+    pageGradient: 'from-white via-sky-50/50 to-cyan-50/35 dark:from-gray-950 dark:via-sky-950/25 dark:to-slate-950',
   },
   patients: {
     id: 'patients',
@@ -55,6 +58,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-indigo-600/12 dark:bg-indigo-400/15',
     iconText: 'text-indigo-700 dark:text-indigo-300',
     topAccentBar: 'from-indigo-500 via-indigo-400 to-blue-400',
+    pageGradient: 'from-white via-indigo-50/50 to-blue-50/35 dark:from-gray-950 dark:via-indigo-950/25 dark:to-slate-950',
   },
   treatments: {
     id: 'treatments',
@@ -68,6 +72,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-violet-600/12 dark:bg-violet-400/15',
     iconText: 'text-violet-700 dark:text-violet-300',
     topAccentBar: 'from-violet-500 via-purple-400 to-indigo-400',
+    pageGradient: 'from-white via-violet-50/50 to-purple-50/35 dark:from-gray-950 dark:via-violet-950/25 dark:to-slate-950',
   },
   finance: {
     id: 'finance',
@@ -81,6 +86,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-amber-600/12 dark:bg-amber-400/15',
     iconText: 'text-amber-700 dark:text-amber-300',
     topAccentBar: 'from-amber-500 via-amber-400 to-yellow-400',
+    pageGradient: 'from-white via-amber-50/50 to-orange-50/35 dark:from-gray-950 dark:via-amber-950/20 dark:to-slate-950',
   },
   imaging: {
     id: 'imaging',
@@ -94,6 +100,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-slate-700/12 dark:bg-slate-300/15',
     iconText: 'text-slate-700 dark:text-slate-200',
     topAccentBar: 'from-slate-600 via-slate-500 to-slate-400',
+    pageGradient: 'from-white via-slate-100/60 to-sky-50/30 dark:from-gray-950 dark:via-slate-900/35 dark:to-slate-950',
   },
   insurances: {
     id: 'insurances',
@@ -107,6 +114,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-lime-600/12 dark:bg-lime-400/15',
     iconText: 'text-lime-700 dark:text-lime-300',
     topAccentBar: 'from-lime-500 via-lime-400 to-green-400',
+    pageGradient: 'from-white via-lime-50/50 to-emerald-50/30 dark:from-gray-950 dark:via-lime-950/20 dark:to-slate-950',
   },
   hr: {
     id: 'hr',
@@ -120,6 +128,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-orange-600/12 dark:bg-orange-400/15',
     iconText: 'text-orange-700 dark:text-orange-300',
     topAccentBar: 'from-orange-500 via-orange-400 to-amber-400',
+    pageGradient: 'from-white via-orange-50/50 to-amber-50/35 dark:from-gray-950 dark:via-orange-950/20 dark:to-slate-950',
   },
   reports: {
     id: 'reports',
@@ -133,6 +142,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-rose-600/12 dark:bg-rose-400/15',
     iconText: 'text-rose-700 dark:text-rose-300',
     topAccentBar: 'from-rose-500 via-rose-400 to-pink-400',
+    pageGradient: 'from-white via-rose-50/50 to-pink-50/35 dark:from-gray-950 dark:via-rose-950/25 dark:to-slate-950',
   },
   marketing: {
     id: 'marketing',
@@ -146,6 +156,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-pink-600/12 dark:bg-pink-400/15',
     iconText: 'text-pink-700 dark:text-pink-300',
     topAccentBar: 'from-pink-500 via-pink-400 to-rose-400',
+    pageGradient: 'from-white via-pink-50/50 to-fuchsia-50/35 dark:from-gray-950 dark:via-pink-950/25 dark:to-slate-950',
   },
   implants: {
     id: 'implants',
@@ -159,6 +170,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-cyan-600/12 dark:bg-cyan-400/15',
     iconText: 'text-cyan-700 dark:text-cyan-300',
     topAccentBar: 'from-cyan-500 via-cyan-400 to-sky-400',
+    pageGradient: 'from-white via-cyan-50/50 to-teal-50/35 dark:from-gray-950 dark:via-cyan-950/25 dark:to-slate-950',
   },
   lab: {
     id: 'lab',
@@ -172,6 +184,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-fuchsia-600/12 dark:bg-fuchsia-400/15',
     iconText: 'text-fuchsia-700 dark:text-fuchsia-300',
     topAccentBar: 'from-fuchsia-500 via-fuchsia-400 to-purple-400',
+    pageGradient: 'from-white via-fuchsia-50/50 to-purple-50/35 dark:from-gray-950 dark:via-fuchsia-950/25 dark:to-slate-950',
   },
   personalFinance: {
     id: 'personalFinance',
@@ -185,6 +198,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-emerald-600/12 dark:bg-emerald-400/15',
     iconText: 'text-emerald-700 dark:text-emerald-300',
     topAccentBar: 'from-emerald-500 via-emerald-400 to-teal-400',
+    pageGradient: 'from-white via-emerald-50/50 to-green-50/35 dark:from-gray-950 dark:via-emerald-950/25 dark:to-slate-950',
   },
   crm: {
     id: 'crm',
@@ -198,6 +212,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-blue-600/12 dark:bg-blue-400/15',
     iconText: 'text-blue-700 dark:text-blue-300',
     topAccentBar: 'from-blue-500 via-blue-400 to-sky-400',
+    pageGradient: 'from-white via-blue-50/50 to-indigo-50/35 dark:from-gray-950 dark:via-blue-950/25 dark:to-slate-950',
   },
   inventory: {
     id: 'inventory',
@@ -211,6 +226,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-yellow-600/12 dark:bg-yellow-400/15',
     iconText: 'text-yellow-700 dark:text-yellow-300',
     topAccentBar: 'from-yellow-500 via-amber-400 to-orange-400',
+    pageGradient: 'from-white via-yellow-50/50 to-amber-50/35 dark:from-gray-950 dark:via-yellow-950/20 dark:to-slate-950',
   },
   onlineBooking: {
     id: 'onlineBooking',
@@ -224,6 +240,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-purple-600/12 dark:bg-purple-400/15',
     iconText: 'text-purple-700 dark:text-purple-300',
     topAccentBar: 'from-purple-500 via-purple-400 to-fuchsia-400',
+    pageGradient: 'from-white via-purple-50/50 to-violet-50/35 dark:from-gray-950 dark:via-purple-950/25 dark:to-slate-950',
   },
   aiAssistant: {
     id: 'aiAssistant',
@@ -237,6 +254,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-indigo-500/15 dark:bg-indigo-400/20',
     iconText: 'text-indigo-600 dark:text-indigo-300',
     topAccentBar: 'from-indigo-500 via-violet-500 to-sky-400',
+    pageGradient: 'from-white via-indigo-50/55 to-sky-50/40 dark:from-gray-950 dark:via-indigo-950/30 dark:to-slate-950',
   },
   settings: {
     id: 'settings',
@@ -250,6 +268,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-slate-500/15 dark:bg-slate-400/15',
     iconText: 'text-slate-600 dark:text-slate-300',
     topAccentBar: 'from-slate-500 via-slate-400 to-zinc-400',
+    pageGradient: 'from-white via-slate-100/60 to-zinc-50/40 dark:from-gray-950 dark:via-slate-900/40 dark:to-slate-950',
   },
   reminders: {
     id: 'reminders',
@@ -263,6 +282,7 @@ export const MODULE_THEMES: Record<string, ModuleTheme> = {
     iconBg: 'bg-red-600/12 dark:bg-red-400/15',
     iconText: 'text-red-700 dark:text-red-300',
     topAccentBar: 'from-red-600 via-rose-500 to-amber-500',
+    pageGradient: 'from-white via-red-50/50 to-amber-50/35 dark:from-gray-950 dark:via-red-950/25 dark:to-slate-950',
   },
 };
 

@@ -60,10 +60,13 @@ export function SessionModal({ appointment, onClose }: SessionModalProps) {
   if (!patient) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div
+      data-overlay-mode="fullscreen-mobile"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+    >
       <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={onClose} />
       
-      <div className="bg-white dark:bg-slate-800 w-full sm:max-w-lg rounded-none sm:rounded-3xl shadow-2xl relative z-10 animate-in slide-in-from-bottom-full sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-300 h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[90vh] flex flex-col" dir="rtl">
+      <div className="bg-white dark:bg-slate-800 w-full sm:max-w-lg rounded-none sm:rounded-3xl shadow-2xl relative z-10 animate-in slide-in-from-bottom-full sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-300 h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[90vh] pt-safe sm:pt-0 pb-safe sm:pb-0 flex flex-col" dir="rtl">
         
         {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-slate-100 dark:border-slate-700/50 shrink-0">

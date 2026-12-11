@@ -299,6 +299,18 @@ export interface ReminderSettings {
   guaranteeReviewDaysBefore: number;
   appointmentHoursBefore: number;
   browserNotificationsEnabled: boolean;
+  labDaysBefore?: number;
+  implantDaysBefore?: number;
+  inventoryExpiryDaysBefore?: number;
+  inventoryLowStockEnabled?: boolean;
+  personalFinanceDaysBefore?: number;
+  recallDays?: number;
+  soundAndVibrateEnabled?: boolean;
+  quietHoursEnabled?: boolean;
+  quietStartHour?: number;
+  quietEndHour?: number;
+  digestEnabled?: boolean;
+  snoozedUntilMap?: Record<string, string>;
 }
 
 export interface CustomReminder {

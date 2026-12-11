@@ -548,66 +548,69 @@ export function InstallmentsManager({ searchQuery = '' }: InstallmentsManagerPro
       {/* Pay Installment Modal */}
       {payingTarget && (
         <div
+          data-overlay-mode="fullscreen-mobile"
           className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setPayingTarget(null)}
         >
           <div
-            className="bg-white dark:bg-slate-900 w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-4"
+            className="bg-white dark:bg-slate-900 w-full sm:max-w-sm rounded-none sm:rounded-3xl shadow-2xl h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] pt-safe sm:pt-0 flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
               <h3 className="font-bold text-sm text-slate-900 dark:text-white">
                 ثبت پرداخت قسط شماره {toPersianDigits(payingTarget.index)}
               </h3>
-              <button onClick={() => setPayingTarget(null)} className="p-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500">
+              <button onClick={() => setPayingTarget(null)} className="p-2 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="bg-slate-50 dark:bg-slate-800 rounded-xl p-3 flex items-center justify-between">
-              <span className="text-xs text-slate-500">{payingTarget.patientName}</span>
-              <span className="text-sm font-black text-teal-700 dark:text-teal-400 tabular-nums" dir="ltr">
-                {toPersianDigits(payingTarget.amount.toLocaleString())} تومان
-              </span>
-            </div>
-
-            <div>
-              <p className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">روش پرداخت</p>
-              <div className="grid grid-cols-2 gap-2">
-                {[
-                  { id: 'CARD', label: 'کارت‌خوان', icon: CreditCard },
-                  { id: 'TRANSFER', label: 'کارت‌به‌کارت', icon: Wallet },
-                  { id: 'CASH', label: 'نقدی', icon: Banknote },
-                  { id: 'CHEQUE', label: 'چک', icon: FileCheck2 },
-                ].map((m) => {
-                  const Icon = m.icon;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setPayMethod(m.id as any)}
-                      className={cn(
-                        'flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold border transition-colors',
-                        payMethod === m.id
-                          ? 'bg-teal-50 dark:bg-teal-900/30 border-teal-500 text-teal-700 dark:text-teal-300'
-                          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                      )}
-                    >
-                      <Icon className="w-4 h-4" />
-                      {m.label}
-                    </button>
-                  );
-                })}
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 pb-safe space-y-4">
+              <div className="bg-slate-50 dark:bg-slate-800 rounded-xl p-3 flex items-center justify-between">
+                <span className="text-xs text-slate-500">{payingTarget.patientName}</span>
+                <span className="text-sm font-black text-teal-700 dark:text-teal-400 tabular-nums" dir="ltr">
+                  {toPersianDigits(payingTarget.amount.toLocaleString())} تومان
+                </span>
               </div>
-            </div>
 
-            <button
-              disabled={isPaying}
-              onClick={handleConfirmPayItem}
-              className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-bold text-xs transition-colors"
-            >
-              {isPaying ? 'در حال ثبت...' : 'تأیید و ثبت در صندوق مطب'}
-            </button>
+              <div>
+                <p className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">روش پرداخت</p>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: 'CARD', label: 'کارت‌خوان', icon: CreditCard },
+                    { id: 'TRANSFER', label: 'کارت‌به‌کارت', icon: Wallet },
+                    { id: 'CASH', label: 'نقدی', icon: Banknote },
+                    { id: 'CHEQUE', label: 'چک', icon: FileCheck2 },
+                  ].map((m) => {
+                    const Icon = m.icon;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setPayMethod(m.id as any)}
+                        className={cn(
+                          'flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold border transition-colors',
+                          payMethod === m.id
+                            ? 'bg-teal-50 dark:bg-teal-900/30 border-teal-500 text-teal-700 dark:text-teal-300'
+                            : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        )}
+                      >
+                        <Icon className="w-4 h-4" />
+                        {m.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                disabled={isPaying}
+                onClick={handleConfirmPayItem}
+                className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-bold text-xs transition-colors"
+              >
+                {isPaying ? 'در حال ثبت...' : 'تأیید و ثبت در صندوق مطب'}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -615,11 +618,12 @@ export function InstallmentsManager({ searchQuery = '' }: InstallmentsManagerPro
       {/* Create Installment Plan Modal */}
       {isCreateOpen && (
         <div
+          data-overlay-mode="fullscreen-mobile"
           className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setIsCreateOpen(false)}
         >
           <div
-            className="bg-white dark:bg-slate-900 w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden"
+            className="bg-white dark:bg-slate-900 w-full sm:max-w-lg rounded-none sm:rounded-3xl shadow-2xl h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] pt-safe sm:pt-0 flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
@@ -632,7 +636,7 @@ export function InstallmentsManager({ searchQuery = '' }: InstallmentsManagerPro
               </button>
             </div>
 
-            <form onSubmit={handleCreateSubmit} className="p-5 overflow-y-auto space-y-4">
+            <form onSubmit={handleCreateSubmit} className="flex-1 min-h-0 p-5 pb-safe overflow-y-auto space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <PatientSelectorField

@@ -54,7 +54,7 @@ export default function Reminders() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(toEnglishDigits(e.target.value))}
               placeholder="جست‌وجوی بیمار، چک، لابراتوار یا ایمپلنت..."
-              className="w-full h-9 pr-8 pl-7 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-teal-500"
+              className="w-full h-9 pr-8 pl-7 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-red-500"
             />
             {searchQuery && (
               <button

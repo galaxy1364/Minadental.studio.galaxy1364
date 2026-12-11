@@ -465,6 +465,7 @@ export default function Appointments() {
                 createPortal(
                   <div
                     data-testid="appointments-calendar-portal"
+                    data-overlay-mode="fullscreen-mobile"
                     dir="rtl"
                     role="dialog"
                     aria-modal="true"
@@ -473,7 +474,7 @@ export default function Appointments() {
                     onClick={() => setIsCalendarExpanded(false)}
                   >
                     <div
-                      className="bg-white dark:bg-gray-900 w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl shadow-2xl ring-1 ring-gray-900/10 dark:ring-gray-100/10 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-3 animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
+                      className="bg-white dark:bg-gray-900 w-full sm:max-w-sm rounded-none sm:rounded-3xl shadow-2xl ring-1 ring-gray-900/10 dark:ring-gray-100/10 h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92dvh] pt-safe sm:pt-0 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] flex flex-col gap-3 overflow-y-auto animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <div className="flex items-center justify-between gap-2 pb-2 border-b border-gray-100 dark:border-gray-800">
