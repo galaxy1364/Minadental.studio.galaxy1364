@@ -119,6 +119,8 @@ export interface ToothState {
     buccal: boolean;
     lingual: boolean;
   };
+  conditions?: string[];
+  notes?: string;
 }
 
 export interface ImplantLifecycle {
