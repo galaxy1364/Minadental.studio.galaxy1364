@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, HashRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AppProvider, useAppStore } from './store';
 import { BottomDock } from './components/layout/BottomDock';
 import { TopBar } from './components/layout/TopBar';
@@ -169,49 +169,109 @@ function AppLayout({ children }: { children: React.ReactNode }) {
   );
 }
 
-export default function App() {
-  return (
-    <AppProvider>
-      <Router>
-        <Routes>
-          {/* Public Routes */}
-          <Route path="/book" element={<PublicBookingFlow />} />
-
-          {/* Protected Routes */}
-          <Route path="/*" element={
-            <AuthGuard>
-              <AppLayout>
-                <Routes>
-                  <Route path="/" element={<Dashboard />} />
-                  <Route path="/patients" element={<Patients />} />
-                  <Route path="/patients/:id" element={<PatientDetailPage />} />
-                  <Route path="/appointments" element={<Appointments />} />
-                  <Route path="/finance" element={<Finance />} />
-                  <Route path="/lab" element={<Lab />} />
-                  <Route path="/implants" element={<Implants />} />
-                  <Route path="/treatments" element={<Treatments />} />
-                  <Route path="/design" element={<DesignSystem />} />
-                  <Route path="/settings" element={<SettingsPage />} />
-                  <Route path="/personal-finance" element={<PersonalFinance />} />
-                  <Route path="/crm" element={<CRM />} />
-                  <Route path="/marketing" element={<CRM />} />
-                  <Route path="/inventory" element={<Inventory />} />
-                  <Route path="/online-booking" element={<OnlineBooking />} />
-                  <Route path="/ai-assistant" element={<AIAssistant />} />
-                  <Route path="/imaging" element={<Imaging />} />
-                  <Route path="/insurances" element={<Insurances />} />
-                  <Route path="/hr" element={<HR />} />
-                  <Route path="/reports" element={<Reports />} />
-                  <Route path="/reminders" element={<Reminders />} />
-                  <Route path="*" element={<Navigate to="/" replace />} />
-                </Routes>
-              </AppLayout>
-            </AuthGuard>
-          } />
-        </Routes>
-      </Router>
-    </AppProvider>
-  );
+interface AppErrorBoundaryProps {
+  children: React.ReactNode;
 }
 
+interface AppErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
 
+class AppErrorBoundary extends React.Component<AppErrorBoundaryProps, AppErrorBoundaryState> {
+  declare props: Readonly<AppErrorBoundaryProps>;
+  state: AppErrorBoundaryState = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: Error): AppErrorBoundaryState {
+    return { hasError: true, message: error?.message || 'خطای غیرمنتظره در بارگذاری برنامه' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          dir="rtl"
+          className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-6"
+        >
+          <div className="max-w-md w-full bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-xl border border-slate-200 dark:border-slate-800 text-center space-y-4">
+            <h1 className="text-lg font-black text-slate-900 dark:text-white">
+              خطا در بارگذاری مینادنتال
+            </h1>
+            <p className="text-xs text-slate-600 dark:text-slate-400 break-words">
+              {this.state.message}
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="w-full py-2.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-sm"
+            >
+              بارگذاری مجدد برنامه
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function AppRouter({ children }: { children: React.ReactNode }) {
+  const useHash =
+    import.meta.env.VITE_USE_HASH_ROUTER === 'true' ||
+    (typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io'));
+
+  if (useHash) {
+    return <HashRouter>{children}</HashRouter>;
+  }
+
+  const rawBase = import.meta.env.BASE_URL || '/';
+  const basename = rawBase.length > 1 ? rawBase.replace(/\/$/, '') : undefined;
+  return <BrowserRouter basename={basename}>{children}</BrowserRouter>;
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <AppProvider>
+        <AppRouter>
+          <Routes>
+            {/* Public Routes */}
+            <Route path="/book" element={<PublicBookingFlow />} />
+
+            {/* Protected Routes */}
+            <Route path="/*" element={
+              <AuthGuard>
+                <AppLayout>
+                  <Routes>
+                    <Route path="/" element={<Dashboard />} />
+                    <Route path="/patients" element={<Patients />} />
+                    <Route path="/patients/:id" element={<PatientDetailPage />} />
+                    <Route path="/appointments" element={<Appointments />} />
+                    <Route path="/finance" element={<Finance />} />
+                    <Route path="/lab" element={<Lab />} />
+                    <Route path="/implants" element={<Implants />} />
+                    <Route path="/treatments" element={<Treatments />} />
+                    <Route path="/design" element={<DesignSystem />} />
+                    <Route path="/settings" element={<SettingsPage />} />
+                    <Route path="/personal-finance" element={<PersonalFinance />} />
+                    <Route path="/crm" element={<CRM />} />
+                    <Route path="/marketing" element={<CRM />} />
+                    <Route path="/inventory" element={<Inventory />} />
+                    <Route path="/online-booking" element={<OnlineBooking />} />
+                    <Route path="/ai-assistant" element={<AIAssistant />} />
+                    <Route path="/imaging" element={<Imaging />} />
+                    <Route path="/insurances" element={<Insurances />} />
+                    <Route path="/hr" element={<HR />} />
+                    <Route path="/reports" element={<Reports />} />
+                    <Route path="/reminders" element={<Reminders />} />
+                    <Route path="*" element={<Navigate to="/" replace />} />
+                  </Routes>
+                </AppLayout>
+              </AuthGuard>
+            } />
+          </Routes>
+        </AppRouter>
+      </AppProvider>
+    </AppErrorBoundary>
+  );
+}

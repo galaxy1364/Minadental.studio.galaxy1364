@@ -5,9 +5,14 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const rawBase = process.env.VITE_BASE_PATH || '/';
+  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  const withBase = (assetPath: string) => `${base}${assetPath.replace(/^\//, '')}`;
+
   return {
+    base,
     plugins: [
-      react(), 
+      react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
@@ -23,7 +28,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         manifest: {
-          id: '/',
+          id: base,
           name: 'مینادنتال — سامانه مدیریت کلینیک دندانپزشکی',
           short_name: 'مینادنتال',
           description: 'سامانه هوشمند مدیریت کلینیک دندانپزشکی، چارت پالمر، مالی و نوبت‌دهی',
@@ -32,26 +37,26 @@ export default defineConfig(() => {
           display: 'standalone',
           display_override: ['standalone', 'minimal-ui'],
           orientation: 'portrait',
-          start_url: '/?source=pwa',
-          scope: '/',
+          start_url: withBase('/?source=pwa'),
+          scope: base,
           dir: 'rtl',
           lang: 'fa',
           categories: ['medical', 'business', 'productivity'],
           icons: [
             {
-              src: '/icon-192.png',
+              src: withBase('/icon-192.png'),
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/icon-512.png',
+              src: withBase('/icon-512.png'),
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: withBase('/pwa-maskable-512x512.png'),
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -62,29 +67,29 @@ export default defineConfig(() => {
               name: 'ثبت نوبت جدید',
               short_name: 'نوبت جدید',
               description: 'ثبت فوری نوبت در تقویم ایرانی کلینیک',
-              url: '/appointments',
-              icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }],
+              url: withBase('/appointments'),
+              icons: [{ src: withBase('/icon-192.png'), sizes: '192x192', type: 'image/png' }],
             },
             {
               name: 'تشکیل پرونده بیمار',
               short_name: 'بیمار جدید',
               description: 'ثبت سریع پرونده بیمار جدید',
-              url: '/patients?new=1',
-              icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }],
+              url: withBase('/patients?new=1'),
+              icons: [{ src: withBase('/icon-192.png'), sizes: '192x192', type: 'image/png' }],
             },
             {
               name: 'چارت پالمر و درمان',
               short_name: 'ثبت درمان',
               description: 'ورود مستقیم به چارت دندان و ثبت درمان',
-              url: '/treatments',
-              icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }],
+              url: withBase('/treatments'),
+              icons: [{ src: withBase('/icon-192.png'), sizes: '192x192', type: 'image/png' }],
             },
             {
               name: 'صندوق و بستن روزانه',
               short_name: 'صندوق مالی',
               description: 'مشاهده صندوق و گزارش Z-Report روزانه',
-              url: '/finance?tab=Z_REPORT',
-              icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }],
+              url: withBase('/finance?tab=Z_REPORT'),
+              icons: [{ src: withBase('/icon-192.png'), sizes: '192x192', type: 'image/png' }],
             },
           ],
         },
