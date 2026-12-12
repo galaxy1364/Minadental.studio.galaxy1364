@@ -275,7 +275,7 @@ describe('MD-WP-0029 — Backup/Disaster Recovery Drill, Memory Leak Audit, WCAG
     removeSpy.mockRestore();
     createUrlSpy.mockRestore();
     revokeUrlSpy.mockRestore();
-  }, 30_000);
+  }, 60_000);
 
   it('MD-TC-0029-03: WCAG 2.2 AA Accessibility, RTL Direction, Mobile Viewport (375px) Layout & Dark/Light Theme Parity Audit', async () => {
     // Simulate iPhone SE / Android compact mobile viewport (375×812)

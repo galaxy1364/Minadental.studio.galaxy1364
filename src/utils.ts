@@ -20,7 +20,8 @@ const PERSIAN_ARABIC_DIGIT_RE = /[۰-۹٠-٩]/g;
 const HAS_PERSIAN_ARABIC_DIGIT_RE = /[۰-۹٠-٩]/;
 const ARABIC_NORMALIZE_TEST_RE = /[\u064A\u0649\u0643\u0629\u064B-\u065F\u0670\u200C]/;
 const ARABIC_YEH_RE = /[\u064A\u0649]/g;
-const DIACRITICS_ZWNJ_RE = /[\u064B-\u065F\u0670\u200C]/g;
+const DIACRITICS_RE = /[\u064B-\u065F\u0670]/g;
+const ZWNJ_RE = /\u200C/g;
 const MULTI_SPACE_RE = /\s+/g;
 
 // Convert Persian/Arabic digits to English digits
@@ -133,7 +134,8 @@ export function normalizePersianSearch(input: string): string {
       .replace(ARABIC_YEH_RE, 'ی')
       .replace(/\u0643/g, 'ک')
       .replace(/\u0629/g, 'ه')
-      .replace(DIACRITICS_ZWNJ_RE, '');
+      .replace(DIACRITICS_RE, '')
+      .replace(ZWNJ_RE, ' ');
   }
   s = s.trim();
   if (s.includes('  ') || s.includes('\t') || s.includes('\n')) {
@@ -147,6 +149,8 @@ export function searchPatients(patients: any[], query: string) {
 
   const trimmed = normalizePersianSearch(query);
   if (!trimmed) return patients;
+  const compactQuery = trimmed.replace(/\s+/g, '');
+  const useCompactMatch = compactQuery.length >= 2;
   const normalizedPhoneQuery = normalizePhone(trimmed);
   const digitsQuery = trimmed.replace(/\D/g, '');
   const hasDigits = digitsQuery.length > 0;
@@ -187,9 +191,17 @@ export function searchPatients(patients: any[], query: string) {
 
     const first = patient.firstName || '';
     const last = patient.lastName || '';
-    if ((first || last) && normalizePersianSearch(`${first} ${last}`).includes(trimmed)) return true;
+    if (first || last) {
+      const fullNorm = normalizePersianSearch(`${first} ${last}`);
+      if (fullNorm.includes(trimmed)) return true;
+      if (useCompactMatch && fullNorm.replace(/\s+/g, '').includes(compactQuery)) return true;
+    }
 
-    if (patient.fatherName && normalizePersianSearch(patient.fatherName).includes(trimmed)) return true;
+    if (patient.fatherName) {
+      const fatherNorm = normalizePersianSearch(patient.fatherName);
+      if (fatherNorm.includes(trimmed)) return true;
+      if (useCompactMatch && fatherNorm.replace(/\s+/g, '').includes(compactQuery)) return true;
+    }
     if (
       Array.isArray(patient.patientTags) &&
       patient.patientTags.length > 0 &&

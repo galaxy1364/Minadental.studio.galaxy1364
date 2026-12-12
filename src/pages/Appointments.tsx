@@ -146,6 +146,9 @@ export default function Appointments() {
     });
   }, [appointments, selectedDate, doctorFilter]);
 
+  const patientsById = useMemo(() => new Map(patients.map((p) => [p.id, p])), [patients]);
+  const doctorsById = useMemo(() => new Map(doctors.map((d) => [d.id, d])), [doctors]);
+
   const todayAppointments = useMemo(() => {
     let filtered = [...selectedDayAllAppointments];
 
@@ -161,8 +164,8 @@ export default function Appointments() {
       const normalizedQuery = normalizePersianSearch(searchQuery);
       const digitQuery = toEnglishDigits(searchQuery).replace(/\D/g, '');
       filtered = filtered.filter((a) => {
-        const patient = patients.find((p) => p.id === a.patientId);
-        const doctor = doctors.find((d) => d.id === a.doctorId);
+        const patient = a.patientId ? patientsById.get(a.patientId) : undefined;
+        const doctor = a.doctorId ? doctorsById.get(a.doctorId) : undefined;
         const fullName = patient
           ? normalizePersianSearch(`${patient.firstName} ${patient.lastName}`)
           : a.tempPatient
@@ -187,7 +190,7 @@ export default function Appointments() {
     }
 
     return filtered.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-  }, [selectedDayAllAppointments, activeFilter, searchQuery, patients, doctors]);
+  }, [selectedDayAllAppointments, activeFilter, searchQuery, patientsById, doctorsById]);
 
   // Smart Next-Available Slot Finder (Section 80 MD-SCHEDULING-001)
   const smartNextSlots = useMemo(() => {
