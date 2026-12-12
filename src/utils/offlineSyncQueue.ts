@@ -11,6 +11,7 @@ export interface OfflineMutation {
   op: 'UPSERT' | 'DELETE';
   payload?: any;
   enqueuedAt: string;
+  seq?: number;
   attempts: number;
 }
 
@@ -68,6 +69,8 @@ export function clearOfflineQueue(): void {
  * - Multiple UPSERTs for the same (collection, id) collapse into the latest snapshot.
  * - A DELETE supersedes any queued UPSERT for the same (collection, id).
  */
+let offlineSeqCounter = 0;
+
 export function enqueueOfflineMutation(input: {
   collection: string;
   id: string;
@@ -76,6 +79,7 @@ export function enqueueOfflineMutation(input: {
 }): OfflineMutation[] {
   const key = `${input.collection}:${input.id}`;
   const queue = safeReadQueue().filter((item) => item.key !== key);
+  offlineSeqCounter += 1;
   queue.push({
     key,
     collection: input.collection,
@@ -83,6 +87,7 @@ export function enqueueOfflineMutation(input: {
     op: input.op,
     payload: input.op === 'UPSERT' ? input.payload : undefined,
     enqueuedAt: new Date().toISOString(),
+    seq: offlineSeqCounter,
     attempts: 0,
   });
   const bounded = queue.length > MAX_OFFLINE_QUEUE_ITEMS ? queue.slice(-MAX_OFFLINE_QUEUE_ITEMS) : queue;
@@ -90,8 +95,12 @@ export function enqueueOfflineMutation(input: {
   return bounded;
 }
 
+let activeFlushPromise: Promise<OfflineFlushResult> | null = null;
+
 /**
- * Replays queued offline mutations in FIFO order.
+ * Replays queued offline mutations in FIFO order with concurrency protection:
+ * - Concurrent calls share the active flush instead of double-replaying mutations.
+ * - Any new mutations enqueued while a flush is in-flight are preserved (never clobbered).
  * Executor returns:
  *  - 'OK': synced successfully, remove from queue
  *  - 'RETRY': transient failure / offline, keep in queue (up to MAX_RETRY_ATTEMPTS)
@@ -100,51 +109,107 @@ export function enqueueOfflineMutation(input: {
 export async function flushOfflineQueue(
   executor: (item: OfflineMutation) => Promise<'OK' | 'RETRY' | 'DROP'>
 ): Promise<OfflineFlushResult> {
-  const queue = safeReadQueue();
-  if (queue.length === 0) {
-    return { flushed: 0, failed: 0, dropped: 0, remaining: 0 };
+  if (activeFlushPromise) {
+    return activeFlushPromise;
   }
 
-  let flushed = 0;
-  let failed = 0;
-  let dropped = 0;
-  const nextQueue: OfflineMutation[] = [];
+  const runFlush = async (): Promise<OfflineFlushResult> => {
+    const snapshot = safeReadQueue();
+    if (snapshot.length === 0) {
+      return { flushed: 0, failed: 0, dropped: 0, remaining: 0 };
+    }
 
-  for (let i = 0; i < queue.length; i++) {
-    const item = queue[i];
-    try {
-      const outcome = await executor(item);
-      if (outcome === 'OK') {
-        flushed += 1;
-      } else if (outcome === 'DROP') {
-        dropped += 1;
-      } else {
+    const snapshotByKey = new Map<string, OfflineMutation>();
+    for (const item of snapshot) {
+      snapshotByKey.set(item.key, item);
+    }
+
+    let flushed = 0;
+    let failed = 0;
+    let dropped = 0;
+    const retryMap = new Map<string, OfflineMutation>();
+
+    for (let i = 0; i < snapshot.length; i++) {
+      const item = snapshot[i];
+      try {
+        const outcome = await executor(item);
+        if (outcome === 'OK') {
+          flushed += 1;
+        } else if (outcome === 'DROP') {
+          dropped += 1;
+        } else {
+          failed += 1;
+          const nextAttempts = (item.attempts || 0) + 1;
+          if (nextAttempts < MAX_RETRY_ATTEMPTS) {
+            retryMap.set(item.key, { ...item, attempts: nextAttempts });
+          } else {
+            dropped += 1;
+          }
+        }
+      } catch {
         failed += 1;
         const nextAttempts = (item.attempts || 0) + 1;
         if (nextAttempts < MAX_RETRY_ATTEMPTS) {
-          nextQueue.push({ ...item, attempts: nextAttempts });
+          retryMap.set(item.key, { ...item, attempts: nextAttempts });
         } else {
           dropped += 1;
         }
       }
-    } catch {
-      failed += 1;
-      const nextAttempts = (item.attempts || 0) + 1;
-      if (nextAttempts < MAX_RETRY_ATTEMPTS) {
-        nextQueue.push({ ...item, attempts: nextAttempts });
+    }
+
+    // Re-read live storage so mutations enqueued DURING async execution are never lost!
+    const liveAfterFlush = safeReadQueue();
+    const mergedQueue: OfflineMutation[] = [];
+    const mergedKeys = new Set<string>();
+
+    const isNewerLiveItem = (liveItem: OfflineMutation, snapItem?: OfflineMutation) => {
+      if (!snapItem) return true;
+      if (liveItem.seq !== undefined && snapItem.seq !== undefined) {
+        return liveItem.seq !== snapItem.seq;
+      }
+      return liveItem.enqueuedAt !== snapItem.enqueuedAt;
+    };
+
+    // First keep any retried items (unless superseded by a newer live edit for the same key)
+    for (const [key, retriedItem] of retryMap.entries()) {
+      const liveItem = liveAfterFlush.find((x) => x.key === key);
+      const snapItem = snapshotByKey.get(key);
+      if (liveItem && isNewerLiveItem(liveItem, snapItem)) {
+        mergedQueue.push(liveItem);
       } else {
-        dropped += 1;
+        mergedQueue.push(retriedItem);
+      }
+      mergedKeys.add(key);
+    }
+
+    // Append any brand-new or updated live mutations added while flush was in-flight
+    for (const liveItem of liveAfterFlush) {
+      if (mergedKeys.has(liveItem.key)) continue;
+      const snapItem = snapshotByKey.get(liveItem.key);
+      if (isNewerLiveItem(liveItem, snapItem)) {
+        mergedQueue.push(liveItem);
+        mergedKeys.add(liveItem.key);
       }
     }
-  }
 
-  safeWriteQueue(nextQueue);
-  return {
-    flushed,
-    failed,
-    dropped,
-    remaining: nextQueue.length,
+    const bounded =
+      mergedQueue.length > MAX_OFFLINE_QUEUE_ITEMS
+        ? mergedQueue.slice(-MAX_OFFLINE_QUEUE_ITEMS)
+        : mergedQueue;
+    safeWriteQueue(bounded);
+
+    return {
+      flushed,
+      failed,
+      dropped,
+      remaining: bounded.length,
+    };
   };
+
+  activeFlushPromise = runFlush().finally(() => {
+    activeFlushPromise = null;
+  });
+  return activeFlushPromise;
 }
 
 export interface PatientConflictResolution {

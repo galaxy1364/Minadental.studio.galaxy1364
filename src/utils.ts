@@ -149,12 +149,14 @@ export function searchPatients(patients: any[], query: string) {
 
   const trimmed = normalizePersianSearch(query);
   if (!trimmed) return patients;
-  const compactQuery = trimmed.replace(/\s+/g, '');
-  const useCompactMatch = compactQuery.length >= 2;
+  const hasSpacesInQuery = trimmed.includes(' ');
+  const compactQuery = hasSpacesInQuery ? trimmed.replaceAll(' ', '') : trimmed;
   const normalizedPhoneQuery = normalizePhone(trimmed);
   const digitsQuery = trimmed.replace(/\D/g, '');
   const hasDigits = digitsQuery.length > 0;
   const has3PlusDigits = digitsQuery.length >= 3;
+  const isPureNumericQuery = hasDigits && digitsQuery.length === compactQuery.length;
+  const useCompactMatch = !isPureNumericQuery && compactQuery.length >= 2;
 
   return patients.filter((patient) => {
     if (hasDigits) {
@@ -189,18 +191,24 @@ export function searchPatients(patients: any[], query: string) {
     if (patient.fileNumber && normalizePersianSearch(patient.fileNumber).includes(trimmed)) return true;
     if (patient.id && patient.id === trimmed) return true;
 
+    if (isPureNumericQuery) return false;
+
     const first = patient.firstName || '';
     const last = patient.lastName || '';
     if (first || last) {
       const fullNorm = normalizePersianSearch(`${first} ${last}`);
       if (fullNorm.includes(trimmed)) return true;
-      if (useCompactMatch && fullNorm.replace(/\s+/g, '').includes(compactQuery)) return true;
+      if (useCompactMatch && fullNorm.includes(' ') && fullNorm.replaceAll(' ', '').includes(compactQuery)) {
+        return true;
+      }
     }
 
     if (patient.fatherName) {
       const fatherNorm = normalizePersianSearch(patient.fatherName);
       if (fatherNorm.includes(trimmed)) return true;
-      if (useCompactMatch && fatherNorm.replace(/\s+/g, '').includes(compactQuery)) return true;
+      if (useCompactMatch && fatherNorm.includes(' ') && fatherNorm.replaceAll(' ', '').includes(compactQuery)) {
+        return true;
+      }
     }
     if (
       Array.isArray(patient.patientTags) &&

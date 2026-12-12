@@ -114,6 +114,11 @@ describe('MD-WP-0024 — Complete Real-World UI E2E Matrix: Public Booking (/boo
     // Step 4 success screen renders with APT- tracking code and appointment allocated to YELLOW!
     await waitFor(() => {
       expect(screen.getByText('نوبت شما ثبت شد!')).toBeTruthy();
+      expect(
+        latestStore.appointments.find(
+          (a) => a.tempPatient?.mobile === '09126667788' && a.doctorId === docB.id
+        )
+      ).toBeTruthy();
     });
     const booked = latestStore.appointments.find(
       (a) => a.tempPatient?.mobile === '09126667788' && a.doctorId === docB.id
@@ -140,6 +145,11 @@ describe('MD-WP-0024 — Complete Real-World UI E2E Matrix: Public Booking (/boo
 
     await waitFor(() => {
       expect(screen.getByText('نوبت شما ثبت شد!')).toBeTruthy();
+      expect(
+        latestStore.appointments.find(
+          (a) => a.patientId === existingPatient.id && a.type === 'ویزیت آنلاین / مشاوره'
+        )
+      ).toBeTruthy();
     });
     const linkedOnline = latestStore.appointments.find(
       (a) => a.patientId === existingPatient.id && a.type === 'ویزیت آنلاین / مشاوره'

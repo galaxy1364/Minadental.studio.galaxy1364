@@ -18,8 +18,10 @@ export function runEnterpriseDefensiveGate(rootDir = process.cwd()) {
     'src/components/DentalChart.tsx',
     'src/utils/iranianCalendar.ts',
     'src/utils/financeEngine.ts',
+    'src/utils/offlineSyncQueue.ts',
     'server.ts',
     'AGENTS.md',
+    'scripts/multi-agent-swarm-gate.mjs',
     'docs/MINADENT_DELIVERY_PROTOCOL.md',
     'docs/design/CALM_DESIGN_CONTRACTS.md',
   ];

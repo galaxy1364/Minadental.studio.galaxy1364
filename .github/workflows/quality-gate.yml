@@ -40,3 +40,6 @@ jobs:
 
       - name: Verify Research-First & Clinical Human Factors Gate (MD-RESEARCH-GATE-001)
         run: npm run research:check
+
+      - name: Verify Enterprise Defensive & Multi-Agent Swarm Gate (MD-SWARM-GATE-001)
+        run: npm run enterprise:check && npm run agents:qa

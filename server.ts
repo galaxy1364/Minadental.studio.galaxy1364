@@ -65,6 +65,23 @@ export interface ServerDeps {
   upsertPatient?: typeof upsertPatient;
   deletePatientById?: typeof deletePatientById;
   upsertAppointment?: typeof upsertAppointment;
+  upsertTreatmentRecord?: typeof upsertTreatmentRecord;
+  upsertDoctorPayout?: typeof upsertDoctorPayout;
+  upsertInstallmentPlan?: typeof upsertInstallmentPlan;
+  upsertCheque?: typeof upsertCheque;
+  upsertFinanceTransaction?: typeof upsertFinanceTransaction;
+  upsertLabOrder?: typeof upsertLabOrder;
+  upsertImplantCase?: typeof upsertImplantCase;
+  upsertInventoryItem?: typeof upsertInventoryItem;
+  deleteInventoryItemById?: typeof deleteInventoryItemById;
+  upsertCustomReminder?: typeof upsertCustomReminder;
+  deleteCustomReminderById?: typeof deleteCustomReminderById;
+  upsertServiceTariff?: typeof upsertServiceTariff;
+  deleteServiceTariffById?: typeof deleteServiceTariffById;
+  upsertStaffMember?: typeof upsertStaffMember;
+  deleteStaffMemberById?: typeof deleteStaffMemberById;
+  upsertPersonalFinanceItem?: typeof upsertPersonalFinanceItem;
+  deletePersonalFinanceItemById?: typeof deletePersonalFinanceItemById;
   upsertPatientImage?: typeof upsertPatientImage;
   deletePatientImageById?: typeof deletePatientImageById;
   generateClinicAiResponse?: typeof generateClinicAiResponse;
@@ -119,6 +136,24 @@ export function createApp(deps: ServerDeps = {}) {
   const dbUpsertPatient = deps.upsertPatient ?? upsertPatient;
   const dbDeletePatientById = deps.deletePatientById ?? deletePatientById;
   const dbUpsertAppointment = deps.upsertAppointment ?? upsertAppointment;
+  const dbUpsertTreatmentRecord = deps.upsertTreatmentRecord ?? upsertTreatmentRecord;
+  const dbUpsertDoctorPayout = deps.upsertDoctorPayout ?? upsertDoctorPayout;
+  const dbUpsertInstallmentPlan = deps.upsertInstallmentPlan ?? upsertInstallmentPlan;
+  const dbUpsertCheque = deps.upsertCheque ?? upsertCheque;
+  const dbUpsertFinanceTransaction = deps.upsertFinanceTransaction ?? upsertFinanceTransaction;
+  const dbUpsertLabOrder = deps.upsertLabOrder ?? upsertLabOrder;
+  const dbUpsertImplantCase = deps.upsertImplantCase ?? upsertImplantCase;
+  const dbUpsertInventoryItem = deps.upsertInventoryItem ?? upsertInventoryItem;
+  const dbDeleteInventoryItemById = deps.deleteInventoryItemById ?? deleteInventoryItemById;
+  const dbUpsertCustomReminder = deps.upsertCustomReminder ?? upsertCustomReminder;
+  const dbDeleteCustomReminderById = deps.deleteCustomReminderById ?? deleteCustomReminderById;
+  const dbUpsertServiceTariff = deps.upsertServiceTariff ?? upsertServiceTariff;
+  const dbDeleteServiceTariffById = deps.deleteServiceTariffById ?? deleteServiceTariffById;
+  const dbUpsertStaffMember = deps.upsertStaffMember ?? upsertStaffMember;
+  const dbDeleteStaffMemberById = deps.deleteStaffMemberById ?? deleteStaffMemberById;
+  const dbUpsertPersonalFinanceItem = deps.upsertPersonalFinanceItem ?? upsertPersonalFinanceItem;
+  const dbDeletePersonalFinanceItemById =
+    deps.deletePersonalFinanceItemById ?? deletePersonalFinanceItemById;
   const dbUpsertPatientImage = deps.upsertPatientImage ?? upsertPatientImage;
   const dbDeletePatientImageById = deps.deletePatientImageById ?? deletePatientImageById;
   const aiResponder = deps.generateClinicAiResponse ?? generateClinicAiResponse;
@@ -225,6 +260,19 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       const user = await syncAuthenticatedUser(req);
       const { snapshot, staffMatch } = await resolveStaffMatch(user);
+      if (user.role !== 'ADMIN' && staffMatch && staffMatch.active === false) {
+        auditTrail.record({
+          actorUid: req.user?.uid || 'unknown',
+          action: 'RBAC_DENIED',
+          resourceType: 'bootstrap',
+          resourceId: String(user.email || user.id),
+          outcome: 'DENIED',
+        });
+        res.status(403).json({
+          error: 'حساب کاربری شما توسط مدیر کلینیک غیرفعال شده است.',
+        });
+        return;
+      }
       const canSeeFinance = hasClinicPermission(user.role, staffMatch, 'VIEW_FINANCE');
       const filteredSnapshot = canSeeFinance
         ? snapshot
@@ -235,6 +283,9 @@ export function createApp(deps: ServerDeps = {}) {
             installmentPlans: [],
             doctorPayouts: [],
             personalFinance: [],
+            customReminders: (snapshot.customReminders || []).filter(
+              (r: any) => !['CHEQUE', 'INSTALLMENT', 'DEBT'].includes(String(r?.category || ''))
+            ),
           };
       res.json({ user, ...filteredSnapshot });
     } catch (error) {
@@ -602,18 +653,23 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   // Treatment Records
-  app.put('/api/clinic/treatments/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.put('/api/clinic/treatments/:id', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!enforceRateLimit(req, res, mutationLimiter, 'treatments')) return;
       if (!(await ensurePermission(req, res, 'RECORD_TREATMENTS'))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
+      const feeVal = isNonNegativeNumber(b.fee) ? Math.round(b.fee) : -1;
+      const discountVal = b.discount === undefined ? 0 : isNonNegativeNumber(b.discount) ? Math.round(b.discount) : -1;
       if (
-        !isNonEmptyString(id, 128) ||
-        !isNonEmptyString(b.patientId, 128) ||
-        !isNonEmptyString(b.doctorId, 128) ||
+        !isSafeResourceId(id) ||
+        !isSafeResourceId(b.patientId) ||
+        !isSafeResourceId(b.doctorId) ||
         !isNonEmptyString(b.title, 160) ||
         !isNonEmptyString(b.date, 64) ||
-        !isNonNegativeNumber(b.fee) ||
+        feeVal < 0 ||
+        discountVal < 0 ||
+        discountVal > feeVal ||
         !isNonNegativeNumber(b.labCost) ||
         !isNonNegativeNumber(b.calculatedDoctorShare)
       ) {
@@ -621,7 +677,7 @@ export function createApp(deps: ServerDeps = {}) {
         return;
       }
 
-      const saved = await upsertTreatmentRecord({
+      const saved = await dbUpsertTreatmentRecord({
         id,
         patientId: b.patientId,
         doctorId: b.doctorId,
@@ -629,15 +685,22 @@ export function createApp(deps: ServerDeps = {}) {
         title: b.title,
         category: typeof b.category === 'string' ? b.category : 'GENERAL',
         date: b.date,
-        fee: Math.round(b.fee),
+        fee: feeVal,
         labCost: Math.round(b.labCost),
-        discount: isNonNegativeNumber(b.discount) ? Math.round(b.discount) : 0,
+        discount: discountVal,
         overrideShareModel: typeof b.overrideShareModel === 'string' ? b.overrideShareModel : null,
         fixedDoctorFee: isNonNegativeNumber(b.fixedDoctorFee) ? Math.round(b.fixedDoctorFee) : null,
         calculatedDoctorShare: Math.round(b.calculatedDoctorShare),
         notes: typeof b.notes === 'string' ? b.notes : null,
         trackingCode: isNonEmptyString(b.trackingCode, 32) ? b.trackingCode.trim() : null,
         idempotencyKey: isNonEmptyString(b.idempotencyKey, 128) ? b.idempotencyKey.trim() : null,
+      });
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'TREATMENT_UPSERT',
+        resourceType: 'treatment',
+        resourceId: id,
+        outcome: 'SUCCESS',
       });
       res.json({ treatmentRecord: saved });
     } catch (error) {
@@ -646,15 +709,17 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   // Doctor Payouts
-  app.put('/api/clinic/payouts/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.put('/api/clinic/payouts/:id', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!enforceRateLimit(req, res, mutationLimiter, 'payouts')) return;
       if (!(await ensurePermission(req, res, 'VIEW_FINANCE'))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
       if (
-        !isNonEmptyString(id, 128) ||
-        !isNonEmptyString(b.doctorId, 128) ||
+        !isSafeResourceId(id) ||
+        !isSafeResourceId(b.doctorId) ||
         !isNonNegativeNumber(b.amount) ||
+        b.amount <= 0 ||
         !isNonEmptyString(b.date, 64) ||
         !['TRANSFER', 'CASH', 'CHEQUE'].includes(b.method)
       ) {
@@ -662,7 +727,7 @@ export function createApp(deps: ServerDeps = {}) {
         return;
       }
 
-      const saved = await upsertDoctorPayout({
+      const saved = await dbUpsertDoctorPayout({
         id,
         doctorId: b.doctorId,
         amount: Math.round(b.amount),
@@ -672,6 +737,13 @@ export function createApp(deps: ServerDeps = {}) {
         trackingCode: isNonEmptyString(b.trackingCode, 32) ? b.trackingCode.trim() : null,
         idempotencyKey: isNonEmptyString(b.idempotencyKey, 128) ? b.idempotencyKey.trim() : null,
       });
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'FINANCE_UPSERT',
+        resourceType: 'payout',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ payout: saved });
     } catch (error) {
       handleRouteError(res, 'upsertDoctorPayout', error);
@@ -679,14 +751,15 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   // Installment Plans
-  app.put('/api/clinic/installments/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.put('/api/clinic/installments/:id', authGate, async (req: AuthRequest, res) => {
     try {
-      await syncAuthenticatedUser(req);
+      if (!enforceRateLimit(req, res, mutationLimiter, 'installments')) return;
+      if (!(await ensurePermission(req, res, 'VIEW_FINANCE'))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
       if (
-        !isNonEmptyString(id, 128) ||
-        !isNonEmptyString(b.patientId, 128) ||
+        !isSafeResourceId(id) ||
+        !isSafeResourceId(b.patientId) ||
         !isNonEmptyString(b.title, 160) ||
         !isNonNegativeNumber(b.totalAmount) ||
         !isNonNegativeNumber(b.downPayment) ||
@@ -698,7 +771,7 @@ export function createApp(deps: ServerDeps = {}) {
         return;
       }
 
-      const saved = await upsertInstallmentPlan({
+      const saved = await dbUpsertInstallmentPlan({
         id,
         patientId: b.patientId,
         title: b.title,
@@ -716,6 +789,13 @@ export function createApp(deps: ServerDeps = {}) {
         trackingCode: isNonEmptyString(b.trackingCode, 32) ? b.trackingCode.trim() : null,
         idempotencyKey: isNonEmptyString(b.idempotencyKey, 128) ? b.idempotencyKey.trim() : null,
       });
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'FINANCE_UPSERT',
+        resourceType: 'installment',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ installmentPlan: saved });
     } catch (error) {
       handleRouteError(res, 'upsertInstallmentPlan', error);
@@ -723,19 +803,27 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   // Cheques
-  app.put('/api/clinic/cheques/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.put('/api/clinic/cheques/:id', authGate, async (req: AuthRequest, res) => {
     try {
-      await syncAuthenticatedUser(req);
+      if (!enforceRateLimit(req, res, mutationLimiter, 'cheques')) return;
+      if (!(await ensurePermission(req, res, 'VIEW_FINANCE'))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
+      const sayadiClean = typeof b.sayadiNumber === 'string'
+        ? b.sayadiNumber
+            .replace(/[۰-۹]/g, (d: string) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+            .replace(/[٠-٩]/g, (d: string) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+            .replace(/[\s\-_]/g, '')
+        : '';
       if (
-        !isNonEmptyString(id, 128) ||
-        !isNonEmptyString(b.patientId, 128) ||
+        !isSafeResourceId(id) ||
+        !isSafeResourceId(b.patientId) ||
         !['CLEARING', 'GUARANTEE'].includes(b.chequeKind) ||
-        !isNonEmptyString(b.sayadiNumber, 40) ||
+        !/^\d{16}$/.test(sayadiClean) ||
         !isNonEmptyString(b.bankName, 80) ||
         !isNonEmptyString(b.issuerName, 120) ||
         !isNonNegativeNumber(b.amount) ||
+        b.amount <= 0 ||
         !isNonEmptyString(b.dueDate, 64) ||
         !['PENDING', 'CLEARED', 'BOUNCED', 'HELD', 'RETURNED', 'EXECUTED'].includes(b.status)
       ) {
@@ -743,11 +831,11 @@ export function createApp(deps: ServerDeps = {}) {
         return;
       }
 
-      const saved = await upsertCheque({
+      const saved = await dbUpsertCheque({
         id,
         patientId: b.patientId,
         chequeKind: b.chequeKind,
-        sayadiNumber: b.sayadiNumber,
+        sayadiNumber: sayadiClean,
         serialNumber: typeof b.serialNumber === 'string' ? b.serialNumber : null,
         bankName: b.bankName,
         issuerName: b.issuerName,
@@ -765,6 +853,13 @@ export function createApp(deps: ServerDeps = {}) {
         trackingCode: isNonEmptyString(b.trackingCode, 32) ? b.trackingCode.trim() : null,
         idempotencyKey: isNonEmptyString(b.idempotencyKey, 128) ? b.idempotencyKey.trim() : null,
       });
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'FINANCE_UPSERT',
+        resourceType: 'cheque',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ cheque: saved });
     } catch (error) {
       handleRouteError(res, 'upsertCheque', error);
@@ -772,14 +867,15 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   // Finance Transactions
-  app.put('/api/clinic/transactions/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.put('/api/clinic/transactions/:id', authGate, async (req: AuthRequest, res) => {
     try {
-      await syncAuthenticatedUser(req);
+      if (!enforceRateLimit(req, res, mutationLimiter, 'transactions')) return;
+      if (!(await ensurePermission(req, res, 'VIEW_FINANCE'))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
       if (
-        !isNonEmptyString(id, 128) ||
-        !isNonEmptyString(b.patientId, 128) ||
+        !isSafeResourceId(id) ||
+        !isSafeResourceId(b.patientId) ||
         !isNonNegativeNumber(b.amount) ||
         !['PAYMENT', 'DEBT', 'INSTALLMENT', 'CHEQUE'].includes(b.type) ||
         !['CASH', 'CARD', 'TRANSFER', 'INSURANCE', 'CHEQUE'].includes(b.method) ||
@@ -790,7 +886,7 @@ export function createApp(deps: ServerDeps = {}) {
         return;
       }
 
-      const saved = await upsertFinanceTransaction({
+      const saved = await dbUpsertFinanceTransaction({
         id,
         patientId: b.patientId,
         treatmentId: typeof b.treatmentId === 'string' ? b.treatmentId : null,
@@ -806,6 +902,13 @@ export function createApp(deps: ServerDeps = {}) {
         trackingCode: isNonEmptyString(b.trackingCode, 32) ? b.trackingCode.trim() : null,
         idempotencyKey: isNonEmptyString(b.idempotencyKey, 128) ? b.idempotencyKey.trim() : null,
       });
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'FINANCE_UPSERT',
+        resourceType: 'transaction',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ transaction: saved });
     } catch (error) {
       handleRouteError(res, 'upsertFinanceTransaction', error);
@@ -813,13 +916,14 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   // Custom Reminders
-  app.put('/api/clinic/reminders/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.put('/api/clinic/reminders/:id', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!enforceRateLimit(req, res, mutationLimiter, 'reminders')) return;
       await syncAuthenticatedUser(req);
       const id = String(req.params.id);
       const b = req.body ?? {};
       if (
-        !isNonEmptyString(id, 128) ||
+        !isSafeResourceId(id) ||
         !isNonEmptyString(b.title, 160) ||
         !isNonEmptyString(b.dueDate, 64) ||
         !['CHEQUE', 'INSTALLMENT', 'DEBT', 'APPOINTMENT', 'FOLLOW_UP', 'OTHER'].includes(b.category) ||
@@ -829,7 +933,7 @@ export function createApp(deps: ServerDeps = {}) {
         return;
       }
 
-      const saved = await upsertCustomReminder({
+      const saved = await dbUpsertCustomReminder({
         id,
         title: b.title,
         description: typeof b.description === 'string' ? b.description : null,
@@ -846,15 +950,16 @@ export function createApp(deps: ServerDeps = {}) {
     }
   });
 
-  app.delete('/api/clinic/reminders/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.delete('/api/clinic/reminders/:id', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!enforceRateLimit(req, res, mutationLimiter, 'reminders')) return;
       await syncAuthenticatedUser(req);
       const id = String(req.params.id);
-      if (!isNonEmptyString(id, 128)) {
+      if (!isSafeResourceId(id)) {
         res.status(400).json({ error: 'Invalid reminder id' });
         return;
       }
-      await deleteCustomReminderById(id);
+      await dbDeleteCustomReminderById(id);
       res.json({ deleted: true, id });
     } catch (error) {
       handleRouteError(res, 'deleteCustomReminder', error);
@@ -862,14 +967,15 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   // Lab Orders
-  app.put('/api/clinic/labs/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.put('/api/clinic/labs/:id', authGate, async (req: AuthRequest, res) => {
     try {
-      await syncAuthenticatedUser(req);
+      if (!enforceRateLimit(req, res, mutationLimiter, 'labs')) return;
+      if (!(await ensurePermission(req, res, 'MANAGE_APPOINTMENTS'))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
       if (
-        !isNonEmptyString(id, 128) ||
-        !isNonEmptyString(b.patientId, 128) ||
+        !isSafeResourceId(id) ||
+        !isSafeResourceId(b.patientId) ||
         !isNonEmptyString(b.labName, 140) ||
         !['FIXED', 'REMOVABLE'].includes(b.type) ||
         !isNonEmptyString(b.sentDate, 64) ||
@@ -878,7 +984,7 @@ export function createApp(deps: ServerDeps = {}) {
         res.status(400).json({ error: 'Invalid lab order payload' });
         return;
       }
-      const saved = await upsertLabOrder({
+      const saved = await dbUpsertLabOrder({
         id,
         patientId: b.patientId,
         doctorId: typeof b.doctorId === 'string' && b.doctorId ? b.doctorId : null,
@@ -895,6 +1001,13 @@ export function createApp(deps: ServerDeps = {}) {
         trackingCode: isNonEmptyString(b.trackingCode, 32) ? b.trackingCode.trim() : null,
         idempotencyKey: isNonEmptyString(b.idempotencyKey, 128) ? b.idempotencyKey.trim() : null,
       });
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'LAB_UPSERT',
+        resourceType: 'lab',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ labOrder: saved });
     } catch (error) {
       handleRouteError(res, 'upsertLabOrder', error);
@@ -902,14 +1015,15 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   // Implant Cases
-  app.put('/api/clinic/implants/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.put('/api/clinic/implants/:id', authGate, async (req: AuthRequest, res) => {
     try {
-      await syncAuthenticatedUser(req);
+      if (!enforceRateLimit(req, res, mutationLimiter, 'implants')) return;
+      if (!(await ensurePermission(req, res, 'RECORD_TREATMENTS'))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
       if (
-        !isNonEmptyString(id, 128) ||
-        !isNonEmptyString(b.patientId, 128) ||
+        !isSafeResourceId(id) ||
+        !isSafeResourceId(b.patientId) ||
         !isNonEmptyString(b.toothNumber, 20) ||
         !isNonEmptyString(b.brand, 100) ||
         !['SURGERY', 'HEALING', 'IMPRESSION', 'ABUTMENT', 'CROWN', 'COMPLETED'].includes(b.stage)
@@ -917,7 +1031,7 @@ export function createApp(deps: ServerDeps = {}) {
         res.status(400).json({ error: 'Invalid implant case payload' });
         return;
       }
-      const saved = await upsertImplantCase({
+      const saved = await dbUpsertImplantCase({
         id,
         patientId: b.patientId,
         doctorId: typeof b.doctorId === 'string' && b.doctorId ? b.doctorId : null,
@@ -932,6 +1046,13 @@ export function createApp(deps: ServerDeps = {}) {
         trackingCode: isNonEmptyString(b.trackingCode, 32) ? b.trackingCode.trim() : null,
         idempotencyKey: isNonEmptyString(b.idempotencyKey, 128) ? b.idempotencyKey.trim() : null,
       });
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'IMPLANT_UPSERT',
+        resourceType: 'implant',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ implantCase: saved });
     } catch (error) {
       handleRouteError(res, 'upsertImplantCase', error);
@@ -939,13 +1060,14 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   // Inventory Items
-  app.put('/api/clinic/inventory/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.put('/api/clinic/inventory/:id', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!enforceRateLimit(req, res, mutationLimiter, 'inventory')) return;
       await syncAuthenticatedUser(req);
       const id = String(req.params.id);
       const b = req.body ?? {};
       if (
-        !isNonEmptyString(id, 128) ||
+        !isSafeResourceId(id) ||
         !isNonEmptyString(b.name, 160) ||
         !isNonEmptyString(b.category, 80) ||
         !isNonNegativeNumber(b.stock) ||
@@ -954,7 +1076,7 @@ export function createApp(deps: ServerDeps = {}) {
         res.status(400).json({ error: 'Invalid inventory item payload' });
         return;
       }
-      const saved = await upsertInventoryItem({
+      const saved = await dbUpsertInventoryItem({
         id,
         name: b.name,
         category: b.category,
@@ -967,16 +1089,29 @@ export function createApp(deps: ServerDeps = {}) {
         supplier: typeof b.supplier === 'string' ? b.supplier : null,
         lastUpdated: isNonEmptyString(b.lastUpdated, 64) ? b.lastUpdated : new Date().toISOString(),
       });
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'INVENTORY_UPSERT',
+        resourceType: 'inventory',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ inventoryItem: saved });
     } catch (error) {
       handleRouteError(res, 'upsertInventoryItem', error);
     }
   });
 
-  app.delete('/api/clinic/inventory/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.delete('/api/clinic/inventory/:id', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!enforceRateLimit(req, res, mutationLimiter, 'inventory')) return;
       await syncAuthenticatedUser(req);
-      await deleteInventoryItemById(String(req.params.id));
+      const id = String(req.params.id);
+      if (!isSafeResourceId(id)) {
+        res.status(400).json({ error: 'Invalid inventory item id' });
+        return;
+      }
+      await dbDeleteInventoryItemById(id);
       res.json({ deleted: true });
     } catch (error) {
       handleRouteError(res, 'deleteInventoryItem', error);
@@ -984,13 +1119,14 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   // Service Tariffs
-  app.put('/api/clinic/services/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.put('/api/clinic/services/:id', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!enforceRateLimit(req, res, mutationLimiter, 'services')) return;
       if (!(await ensurePermission(req, res, 'EDIT_PRICES'))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
       if (
-        !isNonEmptyString(id, 128) ||
+        !isSafeResourceId(id) ||
         !isNonEmptyString(b.title, 160) ||
         !isNonEmptyString(b.category, 40) ||
         !isNonNegativeNumber(b.defaultFee)
@@ -998,7 +1134,7 @@ export function createApp(deps: ServerDeps = {}) {
         res.status(400).json({ error: 'Invalid service tariff payload' });
         return;
       }
-      const saved = await upsertServiceTariff({
+      const saved = await dbUpsertServiceTariff({
         id,
         title: b.title,
         category: b.category,
@@ -1007,16 +1143,29 @@ export function createApp(deps: ServerDeps = {}) {
         durationMinutes: isNonNegativeNumber(b.durationMinutes) ? Math.round(b.durationMinutes) : 30,
         active: b.active !== false,
       });
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'SERVICE_UPSERT',
+        resourceType: 'service',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ service: saved });
     } catch (error) {
       handleRouteError(res, 'upsertServiceTariff', error);
     }
   });
 
-  app.delete('/api/clinic/services/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.delete('/api/clinic/services/:id', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!enforceRateLimit(req, res, mutationLimiter, 'services')) return;
       if (!(await ensurePermission(req, res, 'EDIT_PRICES'))) return;
-      await deleteServiceTariffById(String(req.params.id));
+      const id = String(req.params.id);
+      if (!isSafeResourceId(id)) {
+        res.status(400).json({ error: 'Invalid service id' });
+        return;
+      }
+      await dbDeleteServiceTariffById(id);
       res.json({ deleted: true });
     } catch (error) {
       handleRouteError(res, 'deleteServiceTariff', error);
@@ -1024,13 +1173,14 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   // Staff Members (RBAC)
-  app.put('/api/clinic/staff/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.put('/api/clinic/staff/:id', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!enforceRateLimit(req, res, mutationLimiter, 'staff')) return;
       if (!(await ensurePermission(req, res, 'MANAGE_STAFF'))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
       if (
-        !isNonEmptyString(id, 128) ||
+        !isSafeResourceId(id) ||
         !isNonEmptyString(b.name, 120) ||
         !isNonEmptyString(b.role, 40) ||
         !isNonEmptyString(b.email, 160) ||
@@ -1039,7 +1189,7 @@ export function createApp(deps: ServerDeps = {}) {
         res.status(400).json({ error: 'Invalid staff payload' });
         return;
       }
-      const saved = await upsertStaffMember({
+      const saved = await dbUpsertStaffMember({
         id,
         name: b.name,
         role: b.role,
@@ -1050,30 +1200,44 @@ export function createApp(deps: ServerDeps = {}) {
         canViewFinance: Boolean(b.canViewFinance),
         canManageStaff: Boolean(b.canManageStaff),
       });
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'STAFF_UPSERT',
+        resourceType: 'staff',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ staff: saved });
     } catch (error) {
       handleRouteError(res, 'upsertStaffMember', error);
     }
   });
 
-  app.delete('/api/clinic/staff/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.delete('/api/clinic/staff/:id', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!enforceRateLimit(req, res, mutationLimiter, 'staff')) return;
       if (!(await ensurePermission(req, res, 'MANAGE_STAFF'))) return;
-      await deleteStaffMemberById(String(req.params.id));
+      const id = String(req.params.id);
+      if (!isSafeResourceId(id)) {
+        res.status(400).json({ error: 'Invalid staff id' });
+        return;
+      }
+      await dbDeleteStaffMemberById(id);
       res.json({ deleted: true });
     } catch (error) {
       handleRouteError(res, 'deleteStaffMember', error);
     }
   });
 
-  // Personal Finance
-  app.put('/api/clinic/personal-finance/:id', requireAuth, async (req: AuthRequest, res) => {
+  // Personal Finance (Strict VIEW_FINANCE RBAC)
+  app.put('/api/clinic/personal-finance/:id', authGate, async (req: AuthRequest, res) => {
     try {
-      await syncAuthenticatedUser(req);
+      if (!enforceRateLimit(req, res, mutationLimiter, 'personal-finance')) return;
+      if (!(await ensurePermission(req, res, 'VIEW_FINANCE'))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
       if (
-        !isNonEmptyString(id, 128) ||
+        !isSafeResourceId(id) ||
         !['LOAN', 'RENT', 'DEBT', 'RECEIVABLE'].includes(b.kind) ||
         !isNonEmptyString(b.title, 160) ||
         !isNonEmptyString(b.counterparty, 120) ||
@@ -1084,7 +1248,7 @@ export function createApp(deps: ServerDeps = {}) {
         res.status(400).json({ error: 'Invalid personal finance payload' });
         return;
       }
-      const saved = await upsertPersonalFinanceItem({
+      const saved = await dbUpsertPersonalFinanceItem({
         id,
         kind: b.kind,
         title: b.title,
@@ -1098,16 +1262,29 @@ export function createApp(deps: ServerDeps = {}) {
         status: ['ACTIVE', 'PAID', 'OVERDUE'].includes(b.status) ? b.status : 'ACTIVE',
         notes: typeof b.notes === 'string' ? b.notes : null,
       });
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'FINANCE_UPSERT',
+        resourceType: 'personal-finance',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ personalFinance: saved });
     } catch (error) {
       handleRouteError(res, 'upsertPersonalFinance', error);
     }
   });
 
-  app.delete('/api/clinic/personal-finance/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.delete('/api/clinic/personal-finance/:id', authGate, async (req: AuthRequest, res) => {
     try {
-      await syncAuthenticatedUser(req);
-      await deletePersonalFinanceItemById(String(req.params.id));
+      if (!enforceRateLimit(req, res, mutationLimiter, 'personal-finance')) return;
+      if (!(await ensurePermission(req, res, 'VIEW_FINANCE'))) return;
+      const id = String(req.params.id);
+      if (!isSafeResourceId(id)) {
+        res.status(400).json({ error: 'Invalid personal finance id' });
+        return;
+      }
+      await dbDeletePersonalFinanceItemById(id);
       res.json({ deleted: true });
     } catch (error) {
       handleRouteError(res, 'deletePersonalFinance', error);

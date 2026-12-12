@@ -813,12 +813,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => unsubscribe();
   }, []);
 
-  // Automatically replay queued offline mutations when connectivity returns
+  // Automatically replay queued offline mutations when connectivity returns or after sign-in
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const handleOnlineReplay = () => {
+    const handleOnlineReplay = async () => {
       if (!auth.currentUser) return;
-      void flushOfflineQueue(async (item) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const result = await flushOfflineQueue(async (item) => {
         const endpoint = CLOUD_SQL_ENDPOINT_MAP[item.collection];
         if (!endpoint) return 'DROP';
         try {
@@ -833,35 +834,60 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return 'RETRY';
         }
       });
+      if (result.flushed > 0) {
+        setState((prev) => ({ ...prev, lastCloudSyncAt: new Date().toISOString() }));
+      }
     };
     window.addEventListener('online', handleOnlineReplay);
+    void handleOnlineReplay();
     return () => window.removeEventListener('online', handleOnlineReplay);
-  }, []);
+  }, [state.isAuthenticated]);
 
-  // Derived RBAC flags
+  // Derived RBAC flags with strict identity precedence (id -> email -> mobile -> role fallback)
   const activeRole = state.currentUser?.role || 'MANAGER';
-  const matchedStaffRecord = state.staffMembers.find(
-    (s) =>
-      (state.currentUser?.email && s.email.toLowerCase() === state.currentUser.email.toLowerCase()) ||
-      s.role === activeRole
-  );
-  const canEditPrices = activeRole === 'MANAGER' || Boolean(matchedStaffRecord?.canEditPrices);
+  const currentEmailLower = state.currentUser?.email?.toLowerCase();
+  const currentMobileNorm = state.currentUser?.mobile ? normalizeMobile(state.currentUser.mobile) : '';
+  const matchedStaffRecord =
+    (state.currentUser?.id && state.staffMembers.find((s) => s.id === state.currentUser!.id)) ||
+    (currentEmailLower &&
+      state.staffMembers.find((s) => s.email.toLowerCase() === currentEmailLower)) ||
+    (currentMobileNorm &&
+      state.staffMembers.find((s) => normalizeMobile(s.mobile) === currentMobileNorm)) ||
+    state.staffMembers.find((s) => s.role === activeRole);
+  const isInactiveStaff = Boolean(matchedStaffRecord && matchedStaffRecord.active === false && activeRole !== 'MANAGER');
+  const canEditPrices =
+    !isInactiveStaff && (activeRole === 'MANAGER' || Boolean(matchedStaffRecord?.canEditPrices));
   const canViewFinance =
-    activeRole === 'MANAGER' ||
-    activeRole === 'ACCOUNTANT' ||
-    Boolean(matchedStaffRecord?.canViewFinance);
-  const canManageStaff = activeRole === 'MANAGER' || Boolean(matchedStaffRecord?.canManageStaff);
-  const canRecordTreatments = activeRole === 'MANAGER' || activeRole === 'DOCTOR';
+    !isInactiveStaff &&
+    (activeRole === 'MANAGER' ||
+      activeRole === 'ACCOUNTANT' ||
+      Boolean(matchedStaffRecord?.canViewFinance));
+  const canManageStaff =
+    !isInactiveStaff && (activeRole === 'MANAGER' || Boolean(matchedStaffRecord?.canManageStaff));
+  const canRecordTreatments =
+    !isInactiveStaff && (activeRole === 'MANAGER' || activeRole === 'DOCTOR');
   const canManageAppointments =
-    activeRole === 'MANAGER' || activeRole === 'DOCTOR' || activeRole === 'SECRETARY';
+    !isInactiveStaff &&
+    (activeRole === 'MANAGER' || activeRole === 'DOCTOR' || activeRole === 'SECRETARY');
 
   const setTheme = (theme: 'light' | 'dark') => {
     setState((prev) => ({ ...prev, theme }));
   };
 
-  const login = async (phone: string, _code: string) => {
-    const cleanPhone = phone.trim();
-    const staffMatch = state.staffMembers.find((s) => s.mobile === cleanPhone && s.active);
+  const login = async (phoneOrEmail: string, _code: string) => {
+    const raw = phoneOrEmail.trim();
+    const cleanPhone = normalizeMobile(raw) || raw;
+    const lowerEmail = raw.toLowerCase();
+    const liveStaff = latestStateRef.current.staffMembers;
+    const anyStaffMatch = liveStaff.find(
+      (s) =>
+        (cleanPhone && normalizeMobile(s.mobile) === cleanPhone) ||
+        (lowerEmail.includes('@') && s.email.toLowerCase() === lowerEmail)
+    );
+    if (anyStaffMatch && !anyStaffMatch.active) {
+      throw new Error('حساب کاربری این پرسنل توسط مدیر کلینیک غیرفعال شده است.');
+    }
+    const staffMatch = anyStaffMatch && anyStaffMatch.active ? anyStaffMatch : undefined;
     setState((prev) => ({
       ...prev,
       isAuthenticated: true,
@@ -1514,12 +1540,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (idemKey) {
       const cached =
         idempotencyCacheRef.current.labs.get(idemKey) ||
-        state.labOrders.find((l) => l.idempotencyKey === idemKey);
+        latestStateRef.current.labOrders.find((l) => l.idempotencyKey === idemKey);
       if (cached) return cached;
     }
     const trackingCode = order.trackingCode || generateTrackingCode('LAB');
+    const safeCost = Math.max(0, Math.round(Number(order.cost) || 0));
     const newOrder: LabOrder = {
       ...order,
+      cost: safeCost,
       id: uuidv4(),
       trackingCode,
       ...(idemKey ? { idempotencyKey: idemKey } : {}),
@@ -1527,6 +1555,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (idemKey) {
       idempotencyCacheRef.current.labs.set(idemKey, newOrder);
     }
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      labOrders: [newOrder, ...latestStateRef.current.labOrders.filter((l) => l.id !== newOrder.id)],
+    };
     await syncDocEverywhere('labOrders', newOrder.id, newOrder);
     setState((prev) => ({
       ...prev,
@@ -1538,12 +1570,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateLabOrderStatus = (id: string, status: LabOrder['status']) => {
-    const target = state.labOrders.find((o) => o.id === id);
+    const target = latestStateRef.current.labOrders.find((o) => o.id === id);
     if (!target) return;
     const merged: LabOrder = {
       ...target,
       status,
       ...(status === 'RECEIVED' ? { receivedDate: new Date().toISOString() } : {}),
+    };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      labOrders: latestStateRef.current.labOrders.map((order) => (order.id === id ? merged : order)),
     };
     setState((prev) => ({
       ...prev,
@@ -1675,7 +1711,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (idemKey) {
       const cached =
         idempotencyCacheRef.current.implants.get(idemKey) ||
-        state.implantCases.find((i) => i.idempotencyKey === idemKey);
+        latestStateRef.current.implantCases.find((i) => i.idempotencyKey === idemKey);
       if (cached) return cached;
     }
     const trackingCode = implant.trackingCode || generateTrackingCode('IMP');
@@ -1689,6 +1725,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (idemKey) {
       idempotencyCacheRef.current.implants.set(idemKey, newImplant);
     }
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      implantCases: [
+        newImplant,
+        ...latestStateRef.current.implantCases.filter((i) => i.id !== newImplant.id),
+      ],
+    };
     await syncDocEverywhere('implantCases', newImplant.id, newImplant);
 
     let updatedPatientForSync: Patient | null = null;
@@ -1719,12 +1762,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateImplantStage = (id: string, stage: ImplantLifecycle['stage'], nextStageDate?: string) => {
-    const target = state.implantCases.find((i) => i.id === id);
+    const target = latestStateRef.current.implantCases.find((i) => i.id === id);
     if (!target) return;
     const merged: ImplantLifecycle = {
       ...target,
       stage,
       ...(nextStageDate !== undefined ? { nextStageDate } : {}),
+    };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      implantCases: latestStateRef.current.implantCases.map((i) => (i.id === id ? merged : i)),
     };
     let updatedPatientForSync: Patient | null = null;
     setState((prev) => {
@@ -1752,9 +1799,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateImplantCase = (id: string, updates: Partial<ImplantLifecycle>) => {
-    const target = state.implantCases.find((i) => i.id === id);
+    const target = latestStateRef.current.implantCases.find((i) => i.id === id);
     if (!target) return;
     const merged = { ...target, ...updates };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      implantCases: latestStateRef.current.implantCases.map((i) => (i.id === id ? merged : i)),
+    };
     setState((prev) => ({
       ...prev,
       implantCases: prev.implantCases.map((i) => (i.id === id ? merged : i)),
@@ -1768,11 +1819,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (idemKey) {
       const cached =
         idempotencyCacheRef.current.transactions.get(idemKey) ||
-        state.financeTransactions.find((t) => t.idempotencyKey === idemKey);
+        latestStateRef.current.financeTransactions.find((t) => t.idempotencyKey === idemKey);
       if (cached) return cached;
     }
+    const safeAmount = Math.max(0, Math.round(Number(transaction.amount) || 0));
     const newTransaction: FinanceTransaction = {
       ...transaction,
+      amount: safeAmount,
       id: uuidv4(),
       date: transaction.date || new Date().toISOString(),
       status: transaction.status || 'COMPLETED',
@@ -1784,6 +1837,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (idemKey) {
       idempotencyCacheRef.current.transactions.set(idemKey, newTransaction);
     }
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      financeTransactions: [
+        newTransaction,
+        ...(latestStateRef.current.financeTransactions || []).filter(
+          (t) => t.id !== newTransaction.id
+        ),
+      ],
+    };
     await syncDocEverywhere('financeTransactions', newTransaction.id, newTransaction);
     setState((prev) => ({
       ...prev,
@@ -1800,13 +1862,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (idemKey) {
       const cached =
         idempotencyCacheRef.current.cheques.get(idemKey) ||
-        state.cheques.find((c) => c.idempotencyKey === idemKey);
+        latestStateRef.current.cheques.find((c) => c.idempotencyKey === idemKey);
       if (cached) return cached;
     }
 
     const trackingCode = chequeData.trackingCode || generateTrackingCode('CHQ');
+    const normalizedSayadi = String(chequeData.sayadiNumber || '')
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/[\s\-_]/g, '');
+    const safeAmount = Math.max(0, Math.round(Number(chequeData.amount) || 0));
     const newCheque: ChequeRecord = {
       ...chequeData,
+      sayadiNumber: normalizedSayadi || chequeData.sayadiNumber,
+      amount: safeAmount,
       id: uuidv4(),
       trackingCode,
       ...(idemKey ? { idempotencyKey: idemKey } : {}),
@@ -1815,6 +1884,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (idemKey) {
       idempotencyCacheRef.current.cheques.set(idemKey, newCheque);
     }
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      cheques: [newCheque, ...latestStateRef.current.cheques.filter((c) => c.id !== newCheque.id)],
+    };
 
     await syncDocEverywhere('cheques', newCheque.id, newCheque);
     setState((prev) => ({
@@ -1848,7 +1921,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateChequeStatus = async (id: string, status: ChequeStatus) => {
-    const target = state.cheques.find((c) => c.id === id);
+    const liveSnap = latestStateRef.current;
+    const target = liveSnap.cheques.find((c) => c.id === id);
     if (!target) return;
 
     const clearActionKey = `chq-clear:${id}`;
@@ -1858,7 +1932,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       target.status !== 'CLEARED' &&
       !idempotencyCacheRef.current.inFlightActions.has(clearActionKey) &&
       !idempotencyCacheRef.current.transactions.has(clearActionKey) &&
-      !state.financeTransactions.some((t) => t.idempotencyKey === clearActionKey);
+      !liveSnap.financeTransactions.some((t) => t.idempotencyKey === clearActionKey);
 
     if (shouldPostClearingPayment) {
       idempotencyCacheRef.current.inFlightActions.add(clearActionKey);
@@ -1899,9 +1973,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateChequeReminder = (id: string, reminderDaysBefore: number, reminderEnabled: boolean) => {
-    const target = state.cheques.find((c) => c.id === id);
+    const target = latestStateRef.current.cheques.find((c) => c.id === id);
     if (!target) return;
-    const updated = { ...target, reminderDaysBefore, reminderEnabled };
+    const updated = { ...target, reminderDaysBefore: Math.max(0, Math.round(Number(reminderDaysBefore) || 0)), reminderEnabled };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      cheques: latestStateRef.current.cheques.map((c) => (c.id === id ? updated : c)),
+    };
     setState((prev) => ({
       ...prev,
       cheques: prev.cheques.map((c) => (c.id === id ? updated : c)),
@@ -1915,7 +1993,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (idemKey) {
       const cached =
         idempotencyCacheRef.current.installments.get(idemKey) ||
-        state.installmentPlans.find((p) => p.idempotencyKey === idemKey);
+        latestStateRef.current.installmentPlans.find((p) => p.idempotencyKey === idemKey);
       if (cached) return cached;
       const inFlight = idempotencyCacheRef.current.inFlightInstallments.get(idemKey);
       if (inFlight) return inFlight;
@@ -1924,19 +2002,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const createPromise = (async () => {
       const planId = uuidv4();
       const trackingCode = generateTrackingCode('INS');
-      const remainingPrincipal = Math.max(0, input.totalAmount - input.downPayment);
-      const count = Math.max(1, input.installmentCount);
+      const safeTotal = Math.max(0, Math.round(Number(input.totalAmount) || 0));
+      const safeDownPayment = Math.min(safeTotal, Math.max(0, Math.round(Number(input.downPayment) || 0)));
+      const remainingPrincipal = Math.max(0, safeTotal - safeDownPayment);
+      const count = Math.max(1, Math.min(120, Math.round(Number(input.installmentCount) || 1)));
+      const safeIntervalDays = Math.max(1, Math.min(365, Math.round(Number(input.intervalDays) || 30)));
       const baseAmount = Math.floor(remainingPrincipal / count);
       const remainder = remainingPrincipal - baseAmount * count;
 
-      const startDateObj = new Date(input.startDate);
+      const parsedStart = new Date(input.startDate);
+      const startDateObj = Number.isNaN(parsedStart.getTime()) ? new Date() : parsedStart;
+      const safeReminderDays = Math.max(0, Math.round(Number(input.reminderDaysBefore) || 0));
       const items: InstallmentItem[] = Array.from({ length: count }).map((_, idx) => ({
         id: uuidv4(),
         index: idx + 1,
         amount: idx === count - 1 ? baseAmount + remainder : baseAmount,
-        dueDate: addDays(startDateObj, idx * input.intervalDays).toISOString(),
+        dueDate: addDays(startDateObj, idx * safeIntervalDays).toISOString(),
         status: 'PENDING',
-        reminderDaysBefore: input.reminderDaysBefore,
+        reminderDaysBefore: safeReminderDays,
       }));
 
       let guaranteeChequeId: string | undefined;
@@ -1953,7 +2036,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           dueDate: input.guaranteeCheque.dueDate || items[items.length - 1].dueDate,
           status: 'HELD',
           linkedInstallmentPlanId: planId,
-          reminderDaysBefore: state.reminderSettings.guaranteeReviewDaysBefore,
+          reminderDaysBefore: latestStateRef.current.reminderSettings.guaranteeReviewDaysBefore,
           reminderEnabled: true,
           notes: input.guaranteeCheque.notes || `چک ضمانت طرح اقساط: ${input.title}`,
           idempotencyKey: `${idemKey || planId}:guarantee`,
@@ -1965,13 +2048,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         id: planId,
         patientId: input.patientId,
         title: input.title,
-        totalAmount: input.totalAmount,
-        downPayment: input.downPayment,
+        totalAmount: safeTotal,
+        downPayment: safeDownPayment,
         remainingPrincipal,
         installmentCount: count,
-        intervalDays: input.intervalDays,
-        startDate: input.startDate,
-        reminderDaysBefore: input.reminderDaysBefore,
+        intervalDays: safeIntervalDays,
+        startDate: startDateObj.toISOString(),
+        reminderDaysBefore: safeReminderDays,
         guaranteeChequeId,
         items,
         status: remainingPrincipal === 0 ? 'COMPLETED' : 'ACTIVE',
@@ -1984,6 +2067,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (idemKey) {
         idempotencyCacheRef.current.installments.set(idemKey, newPlan);
       }
+      latestStateRef.current = {
+        ...latestStateRef.current,
+        installmentPlans: [
+          newPlan,
+          ...latestStateRef.current.installmentPlans.filter((p) => p.id !== newPlan.id),
+        ],
+      };
 
       await syncDocEverywhere('installmentPlans', newPlan.id, newPlan);
       setState((prev) => ({
@@ -1993,12 +2083,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           : [newPlan, ...prev.installmentPlans],
       }));
 
-      if (input.downPayment > 0) {
+      if (safeDownPayment > 0) {
         await addFinanceTransaction({
           patientId: input.patientId,
           installmentPlanId: planId,
           description: `پیش‌پرداخت طرح اقساط: ${input.title}`,
-          amount: input.downPayment,
+          amount: safeDownPayment,
           type: 'PAYMENT',
           method: input.downPaymentMethod || 'CARD',
           date: new Date().toISOString(),
@@ -2025,7 +2115,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     itemId: string,
     method: 'CASH' | 'CARD' | 'TRANSFER' | 'CHEQUE'
   ) => {
-    const plan = state.installmentPlans.find((p) => p.id === planId);
+    const liveSnap = latestStateRef.current;
+    const plan = liveSnap.installmentPlans.find((p) => p.id === planId);
     if (!plan) return;
     const item = plan.items.find((i) => i.id === itemId);
     if (!item || item.status === 'PAID') return;
@@ -2034,7 +2125,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (
       idempotencyCacheRef.current.inFlightActions.has(payActionKey) ||
       idempotencyCacheRef.current.transactions.has(payActionKey) ||
-      state.financeTransactions.some((t) => t.idempotencyKey === payActionKey)
+      liveSnap.financeTransactions.some((t) => t.idempotencyKey === payActionKey)
     ) {
       return;
     }
@@ -2176,7 +2267,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!canRecordTreatments) {
       throw new Error('ثبت درمان بالینی فقط برای پزشک یا مدیر مجاز است.');
     }
-    const doctor = state.doctors.find((d) => d.id === recordData.doctorId);
+    const liveSnap = latestStateRef.current;
+    const patient = getLatestPatient(recordData.patientId);
+    if (!patient) {
+      throw new Error('بیمار معتبر برای ثبت درمان یافت نشد.');
+    }
+    const doctor = liveSnap.doctors.find((d) => d.id === recordData.doctorId);
     if (!doctor) {
       throw new Error('پزشک معالج معتبر انتخاب نشده است.');
     }
@@ -2185,19 +2281,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (idemKey) {
       const cached =
         idempotencyCacheRef.current.treatments.get(idemKey) ||
-        state.treatmentRecords.find((t) => t.idempotencyKey === idemKey);
+        liveSnap.treatmentRecords.find((t) => t.idempotencyKey === idemKey);
       if (cached) return cached;
     }
 
+    const safeFee = Math.max(0, Math.round(Number.isFinite(recordData.fee) ? recordData.fee : 0));
+    const safeLabCost = Math.max(0, Math.round(Number.isFinite(recordData.labCost) ? recordData.labCost : 0));
+    const rawDiscount = Number.isFinite(recordData.discount) ? Number(recordData.discount) : 0;
+    const safeDiscount = Math.max(0, Math.min(safeFee, Math.round(rawDiscount)));
+
     const monthlyProductionBefore = getMonthlyDoctorProductionBefore(
-      state.treatmentRecords,
+      liveSnap.treatmentRecords,
       doctor.id,
       recordData.date
     );
 
     const calculatedDoctorShare = calculateDoctorShare(
-      recordData.fee,
-      recordData.labCost,
+      safeFee,
+      safeLabCost,
       doctor,
       recordData.overrideShareModel,
       recordData.fixedDoctorFee,
@@ -2210,6 +2311,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const trackingCode = recordData.trackingCode || generateTrackingCode('TRT');
     const newRecord: TreatmentRecord = {
       ...recordData,
+      fee: safeFee,
+      labCost: safeLabCost,
+      discount: safeDiscount,
       id: uuidv4(),
       trackingCode,
       ...(idemKey ? { idempotencyKey: idemKey } : {}),
@@ -2220,6 +2324,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (idemKey) {
       idempotencyCacheRef.current.treatments.set(idemKey, newRecord);
     }
+    // Synchronously reflect newRecord in latestStateRef so back-to-back tiered treatments in same tick see accurate production!
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      treatmentRecords: [newRecord, ...latestStateRef.current.treatmentRecords],
+    };
 
     await syncDocEverywhere('treatmentRecords', newRecord.id, newRecord);
     let updatedPatientForSync: Patient | null = null;
@@ -2276,16 +2385,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const addDoctorPayout = async (payoutData: Omit<DoctorPayout, 'id' | 'createdAt'>) => {
+    if (!canViewFinance) {
+      throw new Error('ثبت تسویه حساب پزشک فقط برای کاربران دارای مجوز مالی امکان‌پذیر است.');
+    }
+    const safeAmount = Math.round(Number.isFinite(payoutData.amount) ? payoutData.amount : 0);
+    if (safeAmount <= 0) {
+      throw new Error('مبلغ تسویه پزشک باید بزرگ‌تر از صفر باشد.');
+    }
+    const liveSnap = latestStateRef.current;
     const idemKey = payoutData.idempotencyKey?.trim();
     if (idemKey) {
       const cached =
         idempotencyCacheRef.current.payouts.get(idemKey) ||
-        state.doctorPayouts.find((p) => p.idempotencyKey === idemKey);
+        liveSnap.doctorPayouts.find((p) => p.idempotencyKey === idemKey);
       if (cached) return cached;
     }
     const trackingCode = payoutData.trackingCode || generateTrackingCode('DPO');
     const newPayout: DoctorPayout = {
       ...payoutData,
+      amount: safeAmount,
       id: uuidv4(),
       trackingCode,
       ...(idemKey ? { idempotencyKey: idemKey } : {}),
@@ -2374,14 +2492,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= SERVICES / TARIFFS =================
   const addServiceTariff = async (service: Omit<ServiceTariff, 'id'>) => {
-    const created: ServiceTariff = { ...service, id: `srv-${uuidv4().slice(0, 8)}` };
+    if (!canEditPrices) {
+      throw new Error('ثبت و ویرایش تعرفه خدمات فقط برای مدیر یا کاربر دارای مجوز تعرفه امکان‌پذیر است.');
+    }
+    const created: ServiceTariff = {
+      ...service,
+      defaultFee: Math.max(0, Math.round(Number(service.defaultFee) || 0)),
+      defaultLabCost: Math.max(0, Math.round(Number(service.defaultLabCost) || 0)),
+      id: `srv-${uuidv4().slice(0, 8)}`,
+    };
     await syncDocEverywhere('services', created.id, created);
     setState((prev) => ({ ...prev, services: [...prev.services, created] }));
     return created;
   };
 
   const updateServiceTariff = (id: string, updates: Partial<ServiceTariff>) => {
-    const target = state.services.find((s) => s.id === id);
+    if (!canEditPrices) return;
+    const target = latestStateRef.current.services.find((s) => s.id === id);
     if (!target) return;
     const merged = { ...target, ...updates };
     setState((prev) => ({ ...prev, services: prev.services.map((s) => (s.id === id ? merged : s)) }));
@@ -2389,6 +2516,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteServiceTariff = (id: string) => {
+    if (!canEditPrices) return;
     setState((prev) => ({ ...prev, services: prev.services.filter((s) => s.id !== id) }));
     deleteDocEverywhere('services', id);
   };
@@ -2397,6 +2525,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const addInventoryItem = async (item: Omit<InventoryItem, 'id' | 'lastUpdated'>) => {
     const created: InventoryItem = {
       ...item,
+      stock: Math.max(0, Math.round(Number(item.stock) || 0)),
+      minStock: Math.max(0, Math.round(Number(item.minStock) || 0)),
+      unitPrice: Math.max(0, Math.round(Number(item.unitPrice) || 0)),
       id: `inv-${uuidv4().slice(0, 8)}`,
       lastUpdated: new Date().toISOString(),
     };
@@ -2406,7 +2537,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const adjustInventoryStock = (id: string, delta: number) => {
-    const target = state.inventoryItems.find((i) => i.id === id);
+    const target = latestStateRef.current.inventoryItems.find((i) => i.id === id);
     if (!target) return;
     const merged: InventoryItem = {
       ...target,
@@ -2427,6 +2558,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= STAFF / RBAC =================
   const addStaffMember = async (member: Omit<StaffMember, 'id' | 'createdAt'>) => {
+    if (!canManageStaff) {
+      throw new Error('افزودن پرسنل و تعیین سطح دسترسی فقط برای مدیر کلینیک مجاز است.');
+    }
     const created: StaffMember = {
       ...member,
       id: `stf-${uuidv4().slice(0, 8)}`,
@@ -2438,7 +2572,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateStaffMember = (id: string, updates: Partial<StaffMember>) => {
-    const target = state.staffMembers.find((s) => s.id === id);
+    if (!canManageStaff) return;
+    const target = latestStateRef.current.staffMembers.find((s) => s.id === id);
     if (!target) return;
     const merged = { ...target, ...updates };
     setState((prev) => ({
@@ -2449,14 +2584,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteStaffMember = (id: string) => {
+    if (!canManageStaff) return;
     setState((prev) => ({ ...prev, staffMembers: prev.staffMembers.filter((s) => s.id !== id) }));
     deleteDocEverywhere('staffMembers', id);
   };
 
   // ================= PERSONAL FINANCE =================
   const addPersonalFinanceItem = async (item: Omit<PersonalFinanceItem, 'id' | 'createdAt'>) => {
+    if (!canViewFinance) {
+      throw new Error('دسترسی غیرمجاز: ثبت امور مالی شخصی تنها برای مدیر مجاز است.');
+    }
     const created: PersonalFinanceItem = {
       ...item,
+      totalAmount: Math.max(0, Math.round(Number(item.totalAmount) || 0)),
+      remainingAmount: Math.max(0, Math.round(Number(item.remainingAmount) || 0)),
       id: `pf-${uuidv4().slice(0, 8)}`,
       createdAt: new Date().toISOString(),
     };
@@ -2466,9 +2607,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const payPersonalFinanceInstallment = (id: string, amount?: number) => {
-    const target = state.personalFinance.find((i) => i.id === id);
+    if (!canViewFinance) return;
+    const target = latestStateRef.current.personalFinance.find((i) => i.id === id);
     if (!target) return;
-    const payAmt = amount ?? target.monthlyInstallment ?? target.remainingAmount;
+    const payAmt = Math.max(0, amount ?? target.monthlyInstallment ?? target.remainingAmount);
     const nextRemaining = Math.max(0, target.remainingAmount - payAmt);
     const merged: PersonalFinanceItem = {
       ...target,
@@ -2484,6 +2626,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deletePersonalFinanceItem = (id: string) => {
+    if (!canViewFinance) return;
     setState((prev) => ({ ...prev, personalFinance: prev.personalFinance.filter((i) => i.id !== id) }));
     deleteDocEverywhere('personalFinance', id);
   };
@@ -2612,10 +2755,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: 'ساختار رکوردهای بیمار در فایل پشتیبان ناقص یا نامعتبر است.' };
       }
 
-      // Reset live caches so post-restore mutations never read stale pre-restore records
+      // Reset ALL live caches so post-restore mutations never read stale pre-restore records
       idempotencyCacheRef.current.deletedPatientIds.clear();
       idempotencyCacheRef.current.patients.clear();
       idempotencyCacheRef.current.appointments.clear();
+      idempotencyCacheRef.current.treatments.clear();
+      idempotencyCacheRef.current.payouts.clear();
+      idempotencyCacheRef.current.cheques.clear();
+      idempotencyCacheRef.current.installments.clear();
+      idempotencyCacheRef.current.transactions.clear();
+      idempotencyCacheRef.current.labs.clear();
+      idempotencyCacheRef.current.implants.clear();
       (data.patients as Patient[]).forEach((p) => {
         idempotencyCacheRef.current.patients.set(p.id, p);
       });

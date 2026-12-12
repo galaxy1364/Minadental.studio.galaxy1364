@@ -45,9 +45,21 @@ export default function Treatments() {
   const [searchParams] = useSearchParams();
   const initialPatientParam = searchParams.get('patientId');
 
+  const patientsById = React.useMemo(() => {
+    const map = new Map<string, (typeof patients)[number]>();
+    for (let i = 0; i < patients.length; i++) {
+      map.set(patients[i].id, patients[i]);
+    }
+    return map;
+  }, [patients]);
+
   const [search, setSearch] = useState('');
-  const [step, setStep] = useState<WizardStep>(() => (initialPatientParam ? 'CHART' : 'PATIENT'));
-  const [selectedPatientId, setSelectedPatientId] = useState<string | null>(() => initialPatientParam || null);
+  const [step, setStep] = useState<WizardStep>(() =>
+    initialPatientParam && patients.some((p) => p.id === initialPatientParam) ? 'CHART' : 'PATIENT'
+  );
+  const [selectedPatientId, setSelectedPatientId] = useState<string | null>(() =>
+    initialPatientParam && patients.some((p) => p.id === initialPatientParam) ? initialPatientParam : null
+  );
   const [selectedTooth, setSelectedTooth] = useState<{quadrant: string, number: string | number} | null>(null);
   const [treatmentTab, setTreatmentTab] = useState<'GENERAL' | 'IMPLANT' | 'ENDO' | 'RESTORATION' | 'PROSTHESIS' | 'SURGERY'>('GENERAL');
   const [isChairsideFastMode, setIsChairsideFastMode] = useState(false);
@@ -74,11 +86,14 @@ export default function Treatments() {
 
   useEffect(() => {
     const pid = searchParams.get('patientId');
-    if (pid && patients.some((p) => p.id === pid) && selectedPatientId !== pid) {
+    if (pid && patientsById.has(pid) && selectedPatientId !== pid) {
       setSelectedPatientId(pid);
       setStep('CHART');
+    } else if (selectedPatientId && !patientsById.has(selectedPatientId)) {
+      setSelectedPatientId(null);
+      setStep('PATIENT');
     }
-  }, [searchParams, patients, selectedPatientId]);
+  }, [searchParams, patientsById, selectedPatientId]);
 
   const [treatmentForm, setTreatmentForm] = useState({
     title: '',
@@ -121,7 +136,7 @@ export default function Treatments() {
     ? searchPatients(patients, search).slice(0, 15)
     : [];
 
-  const selectedPatient = patients.find(p => p.id === selectedPatientId);
+  const selectedPatient = selectedPatientId ? patientsById.get(selectedPatientId) : undefined;
   const selectedPatientMedicalFlags = getPatientMedicalFlags(selectedPatient);
   const selectedPatientAge = React.useMemo(
     () => calculateJalaliAge(selectedPatient?.birthDate),
@@ -460,7 +475,7 @@ export default function Treatments() {
           {todayChairsideQueue.length > 0 && (
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
               {todayChairsideQueue.map((appt) => {
-                const pt = appt.patientId ? patients.find((x) => x.id === appt.patientId) : undefined;
+                const pt = appt.patientId ? patientsById.get(appt.patientId) : undefined;
                 if (!pt) return null;
                 const isActivePt = selectedPatientId === pt.id;
                 return (
@@ -642,7 +657,7 @@ export default function Treatments() {
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {todayChairsideQueue.map((appt) => {
-                      const pt = appt.patientId ? patients.find((x) => x.id === appt.patientId) : undefined;
+                      const pt = appt.patientId ? patientsById.get(appt.patientId) : undefined;
                       if (!pt) return null;
                       return (
                         <button

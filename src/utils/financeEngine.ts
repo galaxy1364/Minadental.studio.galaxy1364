@@ -202,23 +202,27 @@ export function getPatientFinancialSummary(
   const patientCheques = cheques.filter((c) => c.patientId === patientId);
   const patientPlans = installmentPlans.filter((p) => p.patientId === patientId);
 
-  const treatmentsSum = patientTreatments.reduce((sum, t) => sum + Math.max(0, t.fee - (t.discount || 0)), 0);
+  const treatmentsSum = patientTreatments.reduce((sum, t) => {
+    const safeFee = Math.max(0, Number(t.fee) || 0);
+    const safeDiscount = Math.max(0, Math.min(safeFee, Number(t.discount) || 0));
+    return sum + Math.max(0, safeFee - safeDiscount);
+  }, 0);
   const standaloneDebts = patientTx
     .filter((t) => t.type === 'DEBT' && !t.treatmentId)
-    .reduce((sum, t) => sum + t.amount, 0);
+    .reduce((sum, t) => sum + Math.max(0, Number(t.amount) || 0), 0);
   const totalBilled = treatmentsSum + standaloneDebts;
 
   const totalPaid = patientTx
     .filter((t) => t.type === 'PAYMENT' && t.status === 'COMPLETED')
-    .reduce((sum, t) => sum + t.amount, 0);
+    .reduce((sum, t) => sum + Math.max(0, Number(t.amount) || 0), 0);
 
   const pendingClearingCheques = patientCheques
     .filter((c) => c.chequeKind === 'CLEARING' && c.status === 'PENDING')
-    .reduce((sum, c) => sum + c.amount, 0);
+    .reduce((sum, c) => sum + Math.max(0, Number(c.amount) || 0), 0);
 
   const heldGuaranteeCheques = patientCheques
     .filter((c) => c.chequeKind === 'GUARANTEE' && c.status === 'HELD')
-    .reduce((sum, c) => sum + c.amount, 0);
+    .reduce((sum, c) => sum + Math.max(0, Number(c.amount) || 0), 0);
 
   const activeInstallmentsRemaining = patientPlans
     .filter((p) => p.status === 'ACTIVE')
@@ -227,7 +231,7 @@ export function getPatientFinancialSummary(
         sum +
         plan.items
           .filter((item) => item.status !== 'PAID')
-          .reduce((acc, item) => acc + item.amount, 0),
+          .reduce((acc, item) => acc + Math.max(0, Number(item.amount) || 0), 0),
       0
     );
 
@@ -342,8 +346,13 @@ export function buildLiveReminders(params: {
   const recallThresholdDays = Math.max(0, Number(settings.recallDays ?? 180));
   const snoozedMap = settings.snoozedUntilMap || {};
 
+  const patientsById = new Map<string, Patient>();
+  for (let i = 0; i < patients.length; i++) {
+    patientsById.set(patients[i].id, patients[i]);
+  }
+
   const getPatientInfo = (patientId?: string) => {
-    const p = patientId ? patients.find((x) => x.id === patientId) : undefined;
+    const p = patientId ? patientsById.get(patientId) : undefined;
     return {
       name: p ? `${p.firstName} ${p.lastName}` : 'بیمار ثبت‌نشده',
       mobile: p?.mobile,
@@ -726,34 +735,44 @@ export function buildLiveReminders(params: {
     }
   });
 
-  // 8. 6-Month Periodic Checkup Recall
+  // 8. 6-Month Periodic Checkup Recall — O(P + A + T) pre-indexed linear scan (scales to 10,000+ patients!)
   if (recallThresholdDays > 0 && (treatmentRecords.length > 0 || appointments.length > 0)) {
-    patients.forEach((p) => {
-      const hasFutureAppt = appointments.some((a) => {
-        if (a.patientId !== p.id) return false;
-        if (a.status === 'CANCELLED' || a.status === 'NO_SHOW' || a.status === 'COMPLETED') return false;
-        const d = safeValidDate(a.date);
-        return d ? startOfDay(d).getTime() >= today.getTime() : false;
-      });
-      if (hasFutureAppt) return;
+    const todayMs = today.getTime();
+    const hasFutureApptByPatient = new Set<string>();
+    const latestVisitByPatient = new Map<string, Date>();
 
-      let latestVisit: Date | null = null;
-      treatmentRecords.forEach((tr) => {
-        if (tr.patientId !== p.id) return;
-        const d = safeValidDate(tr.date);
-        if (d && (!latestVisit || d.getTime() > latestVisit.getTime())) {
-          latestVisit = d;
+    for (let i = 0; i < appointments.length; i++) {
+      const a = appointments[i];
+      if (!a.patientId) continue;
+      if (a.status === 'CANCELLED' || a.status === 'NO_SHOW') continue;
+      const d = safeValidDate(a.date);
+      if (!d) continue;
+      if (a.status === 'COMPLETED') {
+        const prev = latestVisitByPatient.get(a.patientId);
+        if (!prev || d.getTime() > prev.getTime()) {
+          latestVisitByPatient.set(a.patientId, d);
         }
-      });
-      appointments.forEach((a) => {
-        if (a.patientId !== p.id || a.status !== 'COMPLETED') return;
-        const d = safeValidDate(a.date);
-        if (d && (!latestVisit || d.getTime() > latestVisit.getTime())) {
-          latestVisit = d;
-        }
-      });
+      } else if (startOfDay(d).getTime() >= todayMs) {
+        hasFutureApptByPatient.add(a.patientId);
+      }
+    }
 
-      if (!latestVisit) return;
+    for (let i = 0; i < treatmentRecords.length; i++) {
+      const tr = treatmentRecords[i];
+      if (!tr.patientId) continue;
+      const d = safeValidDate(tr.date);
+      if (!d) continue;
+      const prev = latestVisitByPatient.get(tr.patientId);
+      if (!prev || d.getTime() > prev.getTime()) {
+        latestVisitByPatient.set(tr.patientId, d);
+      }
+    }
+
+    for (let i = 0; i < patients.length; i++) {
+      const p = patients[i];
+      if (hasFutureApptByPatient.has(p.id)) continue;
+      const latestVisit = latestVisitByPatient.get(p.id);
+      if (!latestVisit) continue;
       const daysSince = differenceInCalendarDays(today, startOfDay(latestVisit));
       if (daysSince >= recallThresholdDays) {
         const monthsSince = Math.max(1, Math.floor(daysSince / 30));
@@ -762,8 +781,8 @@ export function buildLiveReminders(params: {
           kind: 'RECALL',
           severity: 'INFO',
           title: `یادآوری چکاپ ${toPersianDigits(monthsSince)} ماهه • ${p.firstName} ${p.lastName}`,
-          subtitle: `آخرین مراجعه: ${formatJalaliShort((latestVisit as Date).toISOString())} • دعوت به معاینه و جرم‌گیری`,
-          dueDate: (latestVisit as Date).toISOString(),
+          subtitle: `آخرین مراجعه: ${formatJalaliShort(latestVisit.toISOString())} • دعوت به معاینه و جرم‌گیری`,
+          dueDate: latestVisit.toISOString(),
           daysDiff: -daysSince,
           patientId: p.id,
           patientName: `${p.firstName} ${p.lastName}`,
@@ -773,7 +792,7 @@ export function buildLiveReminders(params: {
           actionRoute: `/patients/${p.id}`,
         });
       }
-    });
+    }
   }
 
   // 9. Custom Reminders
