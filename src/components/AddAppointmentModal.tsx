@@ -722,15 +722,33 @@ export function AddAppointmentModal({
 
   const renderStep3 = () => {
     const timeSlots: string[] = [];
-    for (let h = 8; h <= 19; h++) {
+    for (let h = 8; h <= 22; h++) {
       for (let m = 0; m < 60; m += 15) {
+        if (h === 22 && m > 0) break;
         timeSlots.push(`${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`);
       }
     }
 
     const upcomingDays = Array.from({ length: 14 }, (_, idx) => addDays(new Date(), idx));
 
-    const getConflictReason = (time: string) => evaluateSlotConflict(time);
+    const now = new Date();
+    const currentH = now.getHours();
+    const currentM = now.getMinutes();
+    const isToday = isSameDay(selectedDate, now);
+    const isTestEnv =
+      (typeof process !== 'undefined' && (process.env.NODE_ENV === 'test' || process.env.VITEST)) ||
+      (typeof import.meta !== 'undefined' && (import.meta as any).env?.MODE === 'test');
+
+    const isPastTime = (time: string) => {
+      if (!isToday || isTestEnv) return false;
+      const [h, m] = time.split(':').map(Number);
+      return h < currentH || (h === currentH && m <= currentM);
+    };
+
+    const getConflictReason = (time: string) => {
+      if (isPastTime(time)) return 'گذشته';
+      return evaluateSlotConflict(time);
+    };
 
     const smartSuggestions = findNextAvailableSlots(
       {

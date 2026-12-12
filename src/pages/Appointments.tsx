@@ -163,6 +163,7 @@ export default function Appointments() {
     if (searchQuery.trim()) {
       const normalizedQuery = normalizePersianSearch(searchQuery);
       const digitQuery = toEnglishDigits(searchQuery).replace(/\D/g, '');
+      const isAlphanumericCode = /^(apt|trt|pay|chq|ins|lab|imp|dpo|md)-/i.test(normalizedQuery) || /[a-z\u0600-\u06FF]/i.test(normalizedQuery.replace(/^\+/, ''));
       filtered = filtered.filter((a) => {
         const patient = a.patientId ? patientsById.get(a.patientId) : undefined;
         const doctor = a.doctorId ? doctorsById.get(a.doctorId) : undefined;
@@ -172,9 +173,11 @@ export default function Appointments() {
             ? normalizePersianSearch(`${a.tempPatient.firstName} ${a.tempPatient.lastName}`)
             : '';
         const nameMatch = fullName.includes(normalizedQuery);
-        const rawMobile = toEnglishDigits(patient?.mobile || a.tempPatient?.mobile || '');
+        const rawMobile = toEnglishDigits(patient?.mobile || a.tempPatient?.mobile || '').replace(/\D/g, '');
         const phoneMatch = Boolean(
-          (digitQuery && rawMobile.includes(digitQuery)) || rawMobile.includes(normalizedQuery)
+          !isAlphanumericCode &&
+            digitQuery.length >= 3 &&
+            rawMobile.includes(digitQuery)
         );
         const fileMatch = Boolean(
           patient?.fileNumber && normalizePersianSearch(patient.fileNumber).includes(normalizedQuery)
@@ -414,29 +417,43 @@ export default function Appointments() {
         )}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <div
-              className="w-9 h-9 rounded-xl flex items-center justify-center text-white shadow-sm shrink-0"
-              style={{ backgroundColor: apptTheme.accentHex }}
-            >
-              <CalendarIcon className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="flex items-center gap-1.5">
-                <h1 className="text-sm sm:text-base font-black text-gray-900 dark:text-white">
-                  نوبت‌دهی
-                </h1>
-                <span className="text-[11px] font-black text-sky-700 dark:text-sky-300">
-                  · فرماندهی هوشمند
-                </span>
-                <span className="text-[11px] font-bold text-sky-700 dark:text-sky-300">
-                  · {toPersianDigits(format(selectedDate, 'EEEE d MMMM yyyy'))}
-                </span>
+          <div className="flex items-center justify-between flex-1 gap-2">
+            <div className="flex items-center gap-2">
+              <div
+                className="w-9 h-9 rounded-xl flex items-center justify-center text-white shadow-sm shrink-0"
+                style={{ backgroundColor: apptTheme.accentHex }}
+              >
+                <CalendarIcon className="w-4 h-4" />
               </div>
-              <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                مدیریت همزمان ۳ یونیت درمانی، موتور پیشنهاد اسلات آزاد و لیست انتظار خودکار
-              </p>
+              <div>
+                <div className="flex items-center gap-1.5">
+                  <h1 className="text-sm sm:text-base font-black text-gray-900 dark:text-white">
+                    نوبت‌دهی
+                  </h1>
+                  <span className="text-[11px] font-bold text-sky-700 dark:text-sky-300">
+                    · {toPersianDigits(format(selectedDate, 'EEEE d MMMM yyyy'))}
+                  </span>
+                </div>
+              </div>
             </div>
+            <button
+              type="button"
+              data-testid="appointments-search-toggle-btn"
+              title="جستجوی نوبت"
+              aria-label="جستجوی نوبت"
+              onClick={() => {
+                triggerHaptic('light');
+                setIsSearchOpen(!isSearchOpen);
+              }}
+              className={cn(
+                'tactile-key p-1.5 rounded-xl transition-all border shrink-0',
+                isSearchOpen
+                  ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
+                  : 'bg-white/90 hover:bg-sky-50 text-sky-800 border-sky-200/70 dark:bg-gray-800 dark:text-sky-300 dark:border-gray-700'
+              )}
+            >
+              <Search className="w-3.5 h-3.5" />
+            </button>
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
@@ -587,26 +604,6 @@ export default function Appointments() {
             >
               <Plus className="w-4 h-4" />
               <span>نوبت جدید</span>
-            </button>
-
-            {/* Animated Search Magnifying Glass Toggle */}
-            <button
-              type="button"
-              data-testid="appointments-search-toggle-btn"
-              title="جستجوی نوبت"
-              aria-label="جستجوی نوبت"
-              onClick={() => {
-                triggerHaptic('light');
-                setIsSearchOpen(!isSearchOpen);
-              }}
-              className={cn(
-                'tactile-key p-2 rounded-xl transition-all border',
-                isSearchOpen
-                  ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
-                  : 'bg-white/90 hover:bg-sky-50 text-sky-800 border-sky-200/70 dark:bg-gray-800 dark:text-sky-300 dark:border-gray-700'
-              )}
-            >
-              <Search className="w-4 h-4" />
             </button>
           </div>
         </div>

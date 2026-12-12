@@ -52,6 +52,9 @@ const isNonEmptyString = (val: unknown, maxLen = 200): val is string =>
 const isNonNegativeNumber = (val: unknown): val is number =>
   typeof val === 'number' && Number.isFinite(val) && val >= 0;
 
+const isValidIsoDate = (val: unknown): val is string =>
+  isNonEmptyString(val, 64) && !Number.isNaN(new Date(val).getTime());
+
 function handleRouteError(res: Response, context: string, error: unknown) {
   const safeMsg = redactClinicalPii(error instanceof Error ? error.message : 'Internal server error');
   console.error(`API error [${context}]:`, safeMsg);
@@ -62,6 +65,7 @@ export interface ServerDeps {
   authMiddleware?: (req: AuthRequest, res: Response, next: NextFunction) => unknown;
   getOrCreateUser?: typeof getOrCreateUser;
   getClinicSnapshot?: typeof getClinicSnapshot;
+  upsertDoctor?: typeof upsertDoctor;
   upsertPatient?: typeof upsertPatient;
   deletePatientById?: typeof deletePatientById;
   upsertAppointment?: typeof upsertAppointment;
@@ -136,6 +140,7 @@ export function createApp(deps: ServerDeps = {}) {
   const authGate = deps.authMiddleware ?? requireAuth;
   const dbGetOrCreateUser = deps.getOrCreateUser ?? getOrCreateUser;
   const dbGetClinicSnapshot = deps.getClinicSnapshot ?? getClinicSnapshot;
+  const dbUpsertDoctor = deps.upsertDoctor ?? upsertDoctor;
   const dbUpsertPatient = deps.upsertPatient ?? upsertPatient;
   const dbDeletePatientById = deps.deletePatientById ?? deletePatientById;
   const dbUpsertAppointment = deps.upsertAppointment ?? upsertAppointment;
@@ -543,10 +548,10 @@ export function createApp(deps: ServerDeps = {}) {
         return;
       }
 
-      const saved = await upsertDoctor({
+      const saved = await dbUpsertDoctor({
         id,
-        name: b.name,
-        specialty: b.specialty,
+        name: b.name.trim(),
+        specialty: b.specialty.trim(),
         isManager: Boolean(b.isManager),
         shareModel: b.shareModel,
         sharePercent: Math.round(b.sharePercent),
@@ -554,6 +559,13 @@ export function createApp(deps: ServerDeps = {}) {
         defaultFixedFee: isNonNegativeNumber(b.defaultFixedFee) ? Math.round(b.defaultFixedFee) : 0,
         mobile: typeof b.mobile === 'string' ? b.mobile : null,
         email: typeof b.email === 'string' ? b.email : null,
+      });
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'DOCTOR_UPSERT',
+        resourceType: 'doctor',
+        resourceId: id,
+        outcome: 'SUCCESS',
       });
       res.json({ doctor: saved });
     } catch (error) {
@@ -685,7 +697,7 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'treatments')) return;
       if (!(await ensurePermission(req, res, 'RECORD_TREATMENTS'))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       const b = req.body ?? {};
       const feeVal = isNonNegativeNumber(b.fee) ? Math.round(b.fee) : -1;
       const discountVal = b.discount === undefined ? 0 : isNonNegativeNumber(b.discount) ? Math.round(b.discount) : -1;
@@ -694,7 +706,7 @@ export function createApp(deps: ServerDeps = {}) {
         !isSafeResourceId(b.patientId) ||
         !isSafeResourceId(b.doctorId) ||
         !isNonEmptyString(b.title, 160) ||
-        !isNonEmptyString(b.date, 64) ||
+        !isValidIsoDate(b.date) ||
         feeVal < 0 ||
         discountVal < 0 ||
         discountVal > feeVal ||
@@ -741,14 +753,14 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'payouts')) return;
       if (!(await ensurePermission(req, res, 'VIEW_FINANCE'))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       const b = req.body ?? {};
       if (
         !isSafeResourceId(id) ||
         !isSafeResourceId(b.doctorId) ||
         !isNonNegativeNumber(b.amount) ||
         b.amount <= 0 ||
-        !isNonEmptyString(b.date, 64) ||
+        !isValidIsoDate(b.date) ||
         !['TRANSFER', 'CASH', 'CHEQUE'].includes(b.method)
       ) {
         res.status(400).json({ error: 'Invalid payout payload' });
@@ -783,7 +795,7 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'installments')) return;
       if (!(await ensurePermission(req, res, 'VIEW_FINANCE'))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       const b = req.body ?? {};
       if (
         !isSafeResourceId(id) ||
@@ -793,7 +805,9 @@ export function createApp(deps: ServerDeps = {}) {
         !isNonNegativeNumber(b.downPayment) ||
         !isNonNegativeNumber(b.remainingPrincipal) ||
         !Array.isArray(b.items) ||
-        !['ACTIVE', 'COMPLETED', 'DEFAULTED'].includes(b.status)
+        b.items.length > 120 ||
+        !['ACTIVE', 'COMPLETED', 'DEFAULTED'].includes(b.status) ||
+        (b.startDate !== undefined && !isValidIsoDate(b.startDate))
       ) {
         res.status(400).json({ error: 'Invalid installment plan payload' });
         return;
@@ -835,7 +849,7 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'cheques')) return;
       if (!(await ensurePermission(req, res, 'VIEW_FINANCE'))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       const b = req.body ?? {};
       const sayadiClean = typeof b.sayadiNumber === 'string'
         ? b.sayadiNumber
@@ -852,7 +866,8 @@ export function createApp(deps: ServerDeps = {}) {
         !isNonEmptyString(b.issuerName, 120) ||
         !isNonNegativeNumber(b.amount) ||
         b.amount <= 0 ||
-        !isNonEmptyString(b.dueDate, 64) ||
+        !isValidIsoDate(b.dueDate) ||
+        (b.issueDate !== undefined && !isValidIsoDate(b.issueDate)) ||
         !['PENDING', 'CLEARED', 'BOUNCED', 'HELD', 'RETURNED', 'EXECUTED'].includes(b.status)
       ) {
         res.status(400).json({ error: 'Invalid cheque payload' });
@@ -899,7 +914,7 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'transactions')) return;
       if (!(await ensurePermission(req, res, 'VIEW_FINANCE'))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       const b = req.body ?? {};
       if (
         !isSafeResourceId(id) ||
@@ -908,7 +923,7 @@ export function createApp(deps: ServerDeps = {}) {
         !['PAYMENT', 'DEBT', 'INSTALLMENT', 'CHEQUE'].includes(b.type) ||
         !['CASH', 'CARD', 'TRANSFER', 'INSURANCE', 'CHEQUE'].includes(b.method) ||
         !['COMPLETED', 'PENDING', 'OVERDUE'].includes(b.status) ||
-        !isNonEmptyString(b.date, 64)
+        !isValidIsoDate(b.date)
       ) {
         res.status(400).json({ error: 'Invalid finance transaction payload' });
         return;
@@ -948,12 +963,12 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'reminders')) return;
       if (!(await ensureActiveUser(req, res))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       const b = req.body ?? {};
       if (
         !isSafeResourceId(id) ||
         !isNonEmptyString(b.title, 160) ||
-        !isNonEmptyString(b.dueDate, 64) ||
+        !isValidIsoDate(b.dueDate) ||
         !['CHEQUE', 'INSTALLMENT', 'DEBT', 'APPOINTMENT', 'FOLLOW_UP', 'OTHER'].includes(b.category) ||
         !['HIGH', 'MEDIUM', 'LOW'].includes(b.priority)
       ) {
@@ -988,12 +1003,28 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'reminders')) return;
       if (!(await ensureActiveUser(req, res))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       if (!isSafeResourceId(id)) {
         res.status(400).json({ error: 'Invalid reminder id' });
         return;
       }
+      const snapshot = await dbGetClinicSnapshot();
+      const existingReminder = (snapshot.customReminders || []).find((r: any) => r.id === id);
+      if (
+        existingReminder &&
+        ['CHEQUE', 'INSTALLMENT', 'DEBT'].includes(String(existingReminder.category || '')) &&
+        !(await ensurePermission(req, res, 'VIEW_FINANCE'))
+      ) {
+        return;
+      }
       await dbDeleteCustomReminderById(id);
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'REMINDER_DELETE',
+        resourceType: 'reminder',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ deleted: true, id });
     } catch (error) {
       handleRouteError(res, 'deleteCustomReminder', error);
@@ -1005,15 +1036,15 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'labs')) return;
       if (!(await ensurePermission(req, res, 'MANAGE_APPOINTMENTS'))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       const b = req.body ?? {};
       if (
         !isSafeResourceId(id) ||
         !isSafeResourceId(b.patientId) ||
         !isNonEmptyString(b.labName, 140) ||
         !['FIXED', 'REMOVABLE'].includes(b.type) ||
-        !isNonEmptyString(b.sentDate, 64) ||
-        !isNonEmptyString(b.expectedDate, 64)
+        !isValidIsoDate(b.sentDate) ||
+        !isValidIsoDate(b.expectedDate)
       ) {
         res.status(400).json({ error: 'Invalid lab order payload' });
         return;
@@ -1053,14 +1084,16 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'implants')) return;
       if (!(await ensurePermission(req, res, 'RECORD_TREATMENTS'))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       const b = req.body ?? {};
       if (
         !isSafeResourceId(id) ||
         !isSafeResourceId(b.patientId) ||
         !isNonEmptyString(b.toothNumber, 20) ||
         !isNonEmptyString(b.brand, 100) ||
-        !['SURGERY', 'HEALING', 'IMPRESSION', 'ABUTMENT', 'CROWN', 'COMPLETED'].includes(b.stage)
+        !['SURGERY', 'HEALING', 'IMPRESSION', 'ABUTMENT', 'CROWN', 'COMPLETED'].includes(b.stage) ||
+        (typeof b.surgeryDate === 'string' && b.surgeryDate.trim() !== '' && !isValidIsoDate(b.surgeryDate)) ||
+        (typeof b.nextStageDate === 'string' && b.nextStageDate.trim() !== '' && !isValidIsoDate(b.nextStageDate))
       ) {
         res.status(400).json({ error: 'Invalid implant case payload' });
         return;
@@ -1140,12 +1173,19 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'inventory')) return;
       if (!(await ensureActiveUser(req, res))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       if (!isSafeResourceId(id)) {
         res.status(400).json({ error: 'Invalid inventory item id' });
         return;
       }
       await dbDeleteInventoryItemById(id);
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'INVENTORY_DELETE',
+        resourceType: 'inventory',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ deleted: true });
     } catch (error) {
       handleRouteError(res, 'deleteInventoryItem', error);
@@ -1194,12 +1234,19 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'services')) return;
       if (!(await ensurePermission(req, res, 'EDIT_PRICES'))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       if (!isSafeResourceId(id)) {
         res.status(400).json({ error: 'Invalid service id' });
         return;
       }
       await dbDeleteServiceTariffById(id);
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'SERVICE_DELETE',
+        resourceType: 'service',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ deleted: true });
     } catch (error) {
       handleRouteError(res, 'deleteServiceTariff', error);
@@ -1211,12 +1258,12 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'staff')) return;
       if (!(await ensurePermission(req, res, 'MANAGE_STAFF'))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       const b = req.body ?? {};
       if (
         !isSafeResourceId(id) ||
         !isNonEmptyString(b.name, 120) ||
-        !isNonEmptyString(b.role, 40) ||
+        !['MANAGER', 'DOCTOR', 'SECRETARY', 'ASSISTANT', 'ACCOUNTANT', 'LAB', 'INVENTORY'].includes(b.role) ||
         !isNonEmptyString(b.email, 160) ||
         !isNonEmptyString(b.mobile, 30)
       ) {
@@ -1225,10 +1272,10 @@ export function createApp(deps: ServerDeps = {}) {
       }
       const saved = await dbUpsertStaffMember({
         id,
-        name: b.name,
+        name: b.name.trim(),
         role: b.role,
-        email: b.email,
-        mobile: b.mobile,
+        email: b.email.trim(),
+        mobile: b.mobile.trim(),
         active: b.active !== false,
         canEditPrices: Boolean(b.canEditPrices),
         canViewFinance: Boolean(b.canViewFinance),
@@ -1251,12 +1298,19 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'staff')) return;
       if (!(await ensurePermission(req, res, 'MANAGE_STAFF'))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       if (!isSafeResourceId(id)) {
         res.status(400).json({ error: 'Invalid staff id' });
         return;
       }
       await dbDeleteStaffMemberById(id);
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'STAFF_DELETE',
+        resourceType: 'staff',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ deleted: true });
     } catch (error) {
       handleRouteError(res, 'deleteStaffMember', error);
@@ -1268,7 +1322,7 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'personal-finance')) return;
       if (!(await ensurePermission(req, res, 'VIEW_FINANCE'))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       const b = req.body ?? {};
       if (
         !isSafeResourceId(id) ||
@@ -1277,7 +1331,7 @@ export function createApp(deps: ServerDeps = {}) {
         !isNonEmptyString(b.counterparty, 120) ||
         !isNonNegativeNumber(b.totalAmount) ||
         !isNonNegativeNumber(b.remainingAmount) ||
-        !isNonEmptyString(b.dueDate, 64)
+        !isValidIsoDate(b.dueDate)
       ) {
         res.status(400).json({ error: 'Invalid personal finance payload' });
         return;
@@ -1313,12 +1367,19 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'personal-finance')) return;
       if (!(await ensurePermission(req, res, 'VIEW_FINANCE'))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       if (!isSafeResourceId(id)) {
         res.status(400).json({ error: 'Invalid personal finance id' });
         return;
       }
       await dbDeletePersonalFinanceItemById(id);
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'FINANCE_DELETE',
+        resourceType: 'personal-finance',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ deleted: true });
     } catch (error) {
       handleRouteError(res, 'deletePersonalFinance', error);
@@ -1330,14 +1391,15 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'campaigns')) return;
       if (!(await ensurePermission(req, res, 'MANAGE_APPOINTMENTS'))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       const b = req.body ?? {};
       if (
         !isSafeResourceId(id, 128) ||
         !isNonEmptyString(b.title, 160) ||
         !isNonEmptyString(b.audience, 60) ||
         !['SMS', 'WHATSAPP'].includes(b.channel) ||
-        !isNonEmptyString(b.messageTemplate, 2000)
+        !isNonEmptyString(b.messageTemplate, 2000) ||
+        (typeof b.sentAt === 'string' && b.sentAt.trim() !== '' && !isValidIsoDate(b.sentAt))
       ) {
         res.status(400).json({ error: 'Invalid campaign payload' });
         return;
@@ -1439,7 +1501,7 @@ export function createApp(deps: ServerDeps = {}) {
         !isSafeResourceId(b.patientId, 128) ||
         !isNonEmptyString(b.title, 160) ||
         !['OPG', 'PA', 'CBCT', 'INTRAORAL', 'DOCUMENT'].includes(b.modality) ||
-        !isNonEmptyString(b.date, 64) ||
+        !isValidIsoDate(b.date) ||
         !isSafePatientImageDataUrl(b.dataUrl)
       ) {
         res.status(400).json({ error: 'Invalid patient image payload' });

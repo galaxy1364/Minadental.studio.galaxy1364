@@ -20,6 +20,7 @@ export const AGENT_GROUPS = [
       'src/__tests__/mdWp0033.multiUserRbacOfflineCloudThousandsFuzzAgents360.test.tsx',
       'src/__tests__/mdWp0036.googleDriveImmutableRealtimeBackupRbacAudit360.test.tsx',
       'src/__tests__/mdWp0037.totalClinicRbacSyncBatchShareChaosUnboundedLock360.test.tsx',
+      'src/__tests__/mdWp0038.millionFuzzFullModulesRbacServerCloudLocal360.test.tsx',
     ],
   },
   {

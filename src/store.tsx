@@ -1082,6 +1082,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       consents?: Patient['consents'];
     }
   ) => {
+    if (resolvePermissionsFromState(latestStateRef.current).isInactiveStaff) {
+      throw new Error('حساب کاربری غیرفعال امکان ثبت بیمار ندارد.');
+    }
     const cleanFirst = (patientData.firstName || '').trim();
     const cleanLast = (patientData.lastName || '').trim();
     const rawMobile = (patientData.mobile || '').trim();
@@ -1134,6 +1137,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updatePatient = (id: string, updates: Partial<Patient>) => {
+    if (resolvePermissionsFromState(latestStateRef.current).isInactiveStaff) return;
     const target = getLatestPatient(id);
     if (!target) return;
     const sanitizedUpdates: Partial<Patient> = { ...updates };
@@ -1393,23 +1397,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
     for (const cached of idempotencyCacheRef.current.appointments.values()) {
       if (cached.id === id) return cached;
     }
-    return state.appointments.find((a) => a.id === id);
+    return latestStateRef.current.appointments.find((a) => a.id === id);
   };
 
   const buildLiveAppointmentsPool = () => {
     const poolMap = new Map<string, Appointment>();
-    // Base on React state, then overlay live in-flight/synchronous cache so back-to-back mutations in the same tick are immediately visible
-    state.appointments.forEach((a) => poolMap.set(a.id, a));
+    // Base on latestStateRef, then overlay live in-flight/synchronous cache so back-to-back mutations in the same tick are immediately visible
+    latestStateRef.current.appointments.forEach((a) => poolMap.set(a.id, a));
     idempotencyCacheRef.current.appointments.forEach((a) => poolMap.set(a.id, a));
     return Array.from(poolMap.values());
   };
 
   const addAppointment = async (apptData: Omit<Appointment, 'id' | 'createdAt'>) => {
+    if (resolvePermissionsFromState(latestStateRef.current).isInactiveStaff) {
+      throw new Error('حساب کاربری غیرفعال امکان ثبت نوبت ندارد.');
+    }
     const idemKey = apptData.idempotencyKey?.trim();
     if (idemKey) {
       const cached =
         idempotencyCacheRef.current.appointments.get(idemKey) ||
-        state.appointments.find((a) => a.idempotencyKey === idemKey);
+        latestStateRef.current.appointments.find((a) => a.idempotencyKey === idemKey);
       if (cached) return cached;
     }
 
@@ -1656,6 +1663,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= LAB =================
   const addLabOrder = async (order: Omit<LabOrder, 'id'>) => {
+    if (resolvePermissionsFromState(latestStateRef.current).isInactiveStaff) {
+      throw new Error('حساب کاربری غیرفعال امکان ثبت سفارش لابراتوار ندارد.');
+    }
     const idemKey = order.idempotencyKey?.trim();
     if (idemKey) {
       const cached =
@@ -1690,6 +1700,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateLabOrderStatus = (id: string, status: LabOrder['status']) => {
+    if (resolvePermissionsFromState(latestStateRef.current).isInactiveStaff) return;
     const target = latestStateRef.current.labOrders.find((o) => o.id === id);
     if (!target) return;
     const merged: LabOrder = {
@@ -1845,6 +1856,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= IMPLANTS =================
   const addImplantCase = async (implant: Omit<ImplantLifecycle, 'id'>) => {
+    if (resolvePermissionsFromState(latestStateRef.current).isInactiveStaff) {
+      throw new Error('حساب کاربری غیرفعال امکان ثبت پرونده ایمپلنت ندارد.');
+    }
     const idemKey = implant.idempotencyKey?.trim();
     if (idemKey) {
       const cached =
@@ -1915,6 +1929,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateImplantStage = (id: string, stage: ImplantLifecycle['stage'], nextStageDate?: string) => {
+    if (resolvePermissionsFromState(latestStateRef.current).isInactiveStaff) return;
     const target = latestStateRef.current.implantCases.find((i) => i.id === id);
     if (!target) return;
     const merged: ImplantLifecycle = {
@@ -2324,40 +2339,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     try {
       const paidDate = new Date().toISOString();
-      let latestUpdatedPlan: InstallmentPlan | null = null;
-      setState((prev) => ({
-        ...prev,
-        installmentPlans: prev.installmentPlans.map((p) => {
-          if (p.id !== planId) return p;
-          const nextItems: InstallmentItem[] = p.items.map((i) =>
-            i.id === itemId ? { ...i, status: 'PAID', paidDate, paidMethod: method } : i
-          );
-          const allPaid = nextItems.every((i) => i.status === 'PAID');
-          latestUpdatedPlan = {
-            ...p,
-            items: nextItems,
-            status: allPaid ? 'COMPLETED' : 'ACTIVE',
-          };
-          return latestUpdatedPlan;
-        }),
-      }));
+      const nextItems: InstallmentItem[] = plan.items.map((i) =>
+        i.id === itemId ? { ...i, status: 'PAID', paidDate, paidMethod: method } : i
+      );
+      const planToSync: InstallmentPlan = {
+        ...plan,
+        items: nextItems,
+        status: nextItems.every((i) => i.status === 'PAID') ? 'COMPLETED' : 'ACTIVE',
+      };
 
-      const planToSync: InstallmentPlan =
-        latestUpdatedPlan || {
-          ...plan,
-          items: plan.items.map((i) =>
-            i.id === itemId ? { ...i, status: 'PAID', paidDate, paidMethod: method } : i
-          ),
-          status: plan.items.every((i) => i.id === itemId || i.status === 'PAID')
-            ? 'COMPLETED'
-            : 'ACTIVE',
-        };
       latestStateRef.current = {
         ...latestStateRef.current,
         installmentPlans: latestStateRef.current.installmentPlans.map((p) =>
           p.id === planId ? planToSync : p
         ),
       };
+      setState((prev) => ({
+        ...prev,
+        installmentPlans: prev.installmentPlans.map((p) => (p.id === planId ? planToSync : p)),
+      }));
       await syncDocEverywhere('installmentPlans', planId, planToSync);
 
       await addFinanceTransaction({
@@ -2691,6 +2691,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= REMINDERS =================
   const updateReminderSettings = (updates: Partial<ReminderSettings>) => {
+    if (resolvePermissionsFromState(latestStateRef.current).isInactiveStaff) return;
     latestStateRef.current = {
       ...latestStateRef.current,
       reminderSettings: { ...latestStateRef.current.reminderSettings, ...updates },
@@ -2702,6 +2703,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const snoozeReminder = (reminderId: string, hours = 24) => {
+    if (resolvePermissionsFromState(latestStateRef.current).isInactiveStaff) return;
     const untilIso = new Date(Date.now() + Math.max(1, hours) * 60 * 60 * 1000).toISOString();
     const nowTs = Date.now();
     setState((prev) => {
@@ -2746,6 +2748,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const addCustomReminder = async (remData: Omit<CustomReminder, 'id' | 'createdAt' | 'isDone'>) => {
+    const perms = resolvePermissionsFromState(latestStateRef.current);
+    if (perms.isInactiveStaff) {
+      throw new Error('حساب کاربری غیرفعال امکان ثبت یادآور ندارد.');
+    }
+    if (
+      (remData.category === 'CHEQUE' || remData.category === 'INSTALLMENT' || remData.category === 'DEBT') &&
+      !perms.canViewFinance
+    ) {
+      throw new Error('ثبت یادآور مالی تنها برای کاربران دارای مجوز مالی امکان‌پذیر است.');
+    }
     const newRem: CustomReminder = {
       ...remData,
       id: uuidv4(),
@@ -2767,8 +2779,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const toggleCustomReminderDone = (id: string) => {
+    const perms = resolvePermissionsFromState(latestStateRef.current);
+    if (perms.isInactiveStaff) return;
     const target = latestStateRef.current.customReminders.find((r) => r.id === id);
     if (!target) return;
+    if (
+      (target.category === 'CHEQUE' || target.category === 'INSTALLMENT' || target.category === 'DEBT') &&
+      !perms.canViewFinance
+    ) {
+      return;
+    }
     const merged = { ...target, isDone: !target.isDone };
     latestStateRef.current = {
       ...latestStateRef.current,
@@ -2782,6 +2802,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteCustomReminder = (id: string) => {
+    const perms = resolvePermissionsFromState(latestStateRef.current);
+    if (perms.isInactiveStaff) return;
+    const target = latestStateRef.current.customReminders.find((r) => r.id === id);
+    if (
+      target &&
+      (target.category === 'CHEQUE' || target.category === 'INSTALLMENT' || target.category === 'DEBT') &&
+      !perms.canViewFinance
+    ) {
+      return;
+    }
     latestStateRef.current = {
       ...latestStateRef.current,
       customReminders: latestStateRef.current.customReminders.filter((r) => r.id !== id),
@@ -2838,6 +2868,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= INVENTORY =================
   const addInventoryItem = async (item: Omit<InventoryItem, 'id' | 'lastUpdated'>) => {
+    if (resolvePermissionsFromState(latestStateRef.current).isInactiveStaff) {
+      throw new Error('حساب کاربری غیرفعال امکان ثبت کالای انبار ندارد.');
+    }
     const created: InventoryItem = {
       ...item,
       stock: safeMoneyInt(item.stock),
@@ -2861,6 +2894,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const adjustInventoryStock = (id: string, delta: number) => {
+    if (resolvePermissionsFromState(latestStateRef.current).isInactiveStaff) return;
     const target = latestStateRef.current.inventoryItems.find((i) => i.id === id);
     if (!target) return;
     const merged: InventoryItem = {
@@ -2880,6 +2914,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteInventoryItem = (id: string) => {
+    if (resolvePermissionsFromState(latestStateRef.current).isInactiveStaff) return;
     latestStateRef.current = {
       ...latestStateRef.current,
       inventoryItems: latestStateRef.current.inventoryItems.filter((i) => i.id !== id),
@@ -2999,6 +3034,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= MARKETING / CAMPAIGNS =================
   const addCampaign = async (campaign: Omit<MarketingCampaign, 'id' | 'createdAt'>) => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageAppointments) {
+      throw new Error('ثبت کمپین پیام‌رسانی تنها برای کاربران مجاز پذیرش یا مدیر امکان‌پذیر است.');
+    }
     const created: MarketingCampaign = {
       ...campaign,
       id: `cmp-${uuidv4().slice(0, 8)}`,
@@ -3017,6 +3055,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const markCampaignSent = (id: string) => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageAppointments) return;
     const target = latestStateRef.current.campaigns.find((c) => c.id === id);
     if (!target) return;
     const merged: MarketingCampaign = {
@@ -3034,6 +3073,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= INSURANCES =================
   const addInsuranceProvider = async (ins: Omit<InsuranceProvider, 'id'>) => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canEditPrices) {
+      throw new Error('ثبت و ویرایش شرکت بیمه تنها برای مدیر یا کاربر دارای مجوز تعرفه امکان‌پذیر است.');
+    }
     const created: InsuranceProvider = { ...ins, id: `ins-${uuidv4().slice(0, 8)}` };
     latestStateRef.current = {
       ...latestStateRef.current,
@@ -3050,6 +3092,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateInsuranceProvider = (id: string, updates: Partial<InsuranceProvider>) => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canEditPrices) return;
     const target = latestStateRef.current.insurances.find((i) => i.id === id);
     if (!target) return;
     const merged = { ...target, ...updates };
@@ -3062,6 +3105,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteInsuranceProvider = (id: string) => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canEditPrices) return;
     latestStateRef.current = {
       ...latestStateRef.current,
       insurances: latestStateRef.current.insurances.filter((i) => i.id !== id),
@@ -3072,6 +3116,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= PATIENT IMAGES =================
   const addPatientImage = async (img: Omit<PatientImage, 'id'>) => {
+    if (resolvePermissionsFromState(latestStateRef.current).isInactiveStaff) {
+      throw new Error('حساب کاربری غیرفعال امکان ثبت تصویر پزشکی ندارد.');
+    }
     const created: PatientImage = { ...img, id: `img-${uuidv4().slice(0, 8)}` };
     latestStateRef.current = {
       ...latestStateRef.current,
@@ -3088,6 +3135,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deletePatientImage = (id: string) => {
+    if (resolvePermissionsFromState(latestStateRef.current).isInactiveStaff) return;
     latestStateRef.current = {
       ...latestStateRef.current,
       patientImages: latestStateRef.current.patientImages.filter((i) => i.id !== id),
@@ -3146,9 +3194,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!data || !Array.isArray(data.patients)) {
         return { ok: false, error: 'فرمت فایل پشتیبان معتبر نیست.' };
       }
-      if (typeof parsed?.checksum === 'string' && parsed.checksum.startsWith('MDCHK-')) {
+      const requiresChecksum =
+        parsed?.checksum !== undefined ||
+        (parsed?.app === 'MinaDental' && Number(parsed?.version) >= 3);
+      if (requiresChecksum) {
         const expected = computeBackupChecksum(data);
-        if (parsed.checksum !== expected) {
+        if (
+          typeof parsed?.checksum !== 'string' ||
+          !parsed.checksum.startsWith('MDCHK-') ||
+          parsed.checksum !== expected
+        ) {
           return { ok: false, error: 'فایل پشتیبان دستکاری یا خراب شده است (عدم تطابق امضای یکپارچگی).' };
         }
       }
@@ -3227,29 +3282,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const syncAllToCloudSql = async (): Promise<{ ok: boolean; syncedCount: number; error?: string }> => {
+    if (resolvePermissionsFromState(latestStateRef.current).isInactiveStaff) {
+      return { ok: false, syncedCount: 0, error: 'حساب کاربری غیرفعال مجاز به همگام‌سازی نیست.' };
+    }
     if (!auth.currentUser) {
       return { ok: false, syncedCount: 0, error: 'برای همگام‌سازی ابری ابتدا با حساب گوگل وارد شوید.' };
     }
+    const snap = latestStateRef.current;
     let syncedCount = 0;
     const batches: [string, any[]][] = [
-      ['doctors', state.doctors],
-      ['patients', state.patients],
-      ['appointments', state.appointments],
-      ['treatmentRecords', state.treatmentRecords],
-      ['doctorPayouts', state.doctorPayouts],
-      ['installmentPlans', state.installmentPlans],
-      ['cheques', state.cheques],
-      ['financeTransactions', state.financeTransactions],
-      ['reminders', state.customReminders],
-      ['labOrders', state.labOrders],
-      ['implantCases', state.implantCases],
-      ['inventoryItems', state.inventoryItems],
-      ['services', state.services],
-      ['staffMembers', state.staffMembers],
-      ['personalFinance', state.personalFinance],
-      ['campaigns', state.campaigns],
-      ['insurances', state.insurances],
-      ['patientImages', state.patientImages],
+      ['doctors', snap.doctors],
+      ['patients', snap.patients],
+      ['appointments', snap.appointments],
+      ['treatmentRecords', snap.treatmentRecords],
+      ['doctorPayouts', snap.doctorPayouts],
+      ['installmentPlans', snap.installmentPlans],
+      ['cheques', snap.cheques],
+      ['financeTransactions', snap.financeTransactions],
+      ['reminders', snap.customReminders],
+      ['labOrders', snap.labOrders],
+      ['implantCases', snap.implantCases],
+      ['inventoryItems', snap.inventoryItems],
+      ['services', snap.services],
+      ['staffMembers', snap.staffMembers],
+      ['personalFinance', snap.personalFinance],
+      ['campaigns', snap.campaigns],
+      ['insurances', snap.insurances],
+      ['patientImages', snap.patientImages],
     ];
 
     for (const [col, list] of batches) {
@@ -3260,7 +3319,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
     }
-    setState((prev) => ({ ...prev, lastCloudSyncAt: new Date().toISOString() }));
+    const syncTs = new Date().toISOString();
+    latestStateRef.current = { ...latestStateRef.current, lastCloudSyncAt: syncTs };
+    setState((prev) => ({ ...prev, lastCloudSyncAt: syncTs }));
     return { ok: true, syncedCount };
   };
 

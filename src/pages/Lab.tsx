@@ -259,9 +259,6 @@ export default function Lab() {
             </div>
             مدیریت لابراتوار (رفت و برگشت)
           </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            خط روند تعاملی پروتز ثابت و متحرک، پیگیری SLA و اتصال مستقیم به یادآوری هوشمند کلینیک
-          </p>
         </div>
 
         <div className="flex items-center gap-2">

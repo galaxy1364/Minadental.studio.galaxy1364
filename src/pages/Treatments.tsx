@@ -37,6 +37,7 @@ import {
   getMonthlyDoctorProductionBefore,
   getShareModelLabel,
   parseNumericInput,
+  getPatientFinancialSummary,
 } from '../utils/financeEngine';
 
 type WizardStep = 'PATIENT' | 'CHART' | 'TREATMENT_DETAILS' | 'PREVIEW' | 'CONFIRMATION';
@@ -58,6 +59,9 @@ export default function Treatments() {
     treatmentRecords,
     implantCases,
     labOrders,
+    financeTransactions,
+    cheques,
+    installmentPlans,
     canEditPrices,
     canRecordTreatments,
     canViewFinance,
@@ -69,6 +73,10 @@ export default function Treatments() {
   const [searchParams] = useSearchParams();
   const initialPatientParam = searchParams.get('patientId');
 
+  const [search, setSearch] = useState('');
+  const [step, setStep] = useState<WizardStep>(() =>
+    initialPatientParam && patients.some((p) => p.id === initialPatientParam) ? 'CHART' : 'PATIENT'
+  );
   const patientsById = React.useMemo(() => {
     const map = new Map<string, (typeof patients)[number]>();
     for (let i = 0; i < patients.length; i++) {
@@ -77,13 +85,20 @@ export default function Treatments() {
     return map;
   }, [patients]);
 
-  const [search, setSearch] = useState('');
-  const [step, setStep] = useState<WizardStep>(() =>
-    initialPatientParam && patients.some((p) => p.id === initialPatientParam) ? 'CHART' : 'PATIENT'
-  );
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(() =>
     initialPatientParam && patients.some((p) => p.id === initialPatientParam) ? initialPatientParam : null
   );
+
+  const patientFinSummary = useMemo(() => {
+    if (!selectedPatientId) return null;
+    return getPatientFinancialSummary(
+      selectedPatientId,
+      treatmentRecords,
+      financeTransactions,
+      cheques,
+      installmentPlans
+    );
+  }, [selectedPatientId, treatmentRecords, financeTransactions, cheques, installmentPlans]);
   const [selectedTooth, setSelectedTooth] = useState<{quadrant: string, number: string | number} | null>(null);
   const [isBatchMode, setIsBatchMode] = useState(false);
   const [selectedTeeth, setSelectedTeeth] = useState<Array<{ quadrant: string; number: string | number }>>([]);
@@ -1688,16 +1703,26 @@ export default function Treatments() {
             {treatmentForm.addToImplant && ' پیگیری ایمپلنت فعال شد.'}
           </p>
 
-          {canViewFinance && selectedPatientId && lastSubmittedNetAmount > 0 && (
-            <button
-              type="button"
-              data-testid="treatments-open-payment-btn"
-              onClick={() => setIsPaymentModalOpen(true)}
-              className="w-full max-w-xs mb-2.5 px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2 transition-colors"
-            >
-              <CreditCard className="w-4 h-4" />
-              دریافت فوری وجه ({toPersianDigits(lastSubmittedNetAmount.toLocaleString())} تومان)
-            </button>
+          {canViewFinance && selectedPatientId && (
+            patientFinSummary && patientFinSummary.remainingDebt > 0 ? (
+              <button
+                type="button"
+                data-testid="treatments-open-payment-btn"
+                onClick={() => setIsPaymentModalOpen(true)}
+                className="w-full max-w-xs mb-2.5 px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2 transition-colors"
+              >
+                <CreditCard className="w-4 h-4" />
+                دریافت الباقی وجه ({toPersianDigits(patientFinSummary.remainingDebt.toLocaleString())} تومان)
+              </button>
+            ) : (
+              <div
+                data-testid="treatment-settled-badge"
+                className="w-full max-w-xs mb-2.5 px-4 py-3 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-black text-xs rounded-xl border border-emerald-200 dark:border-emerald-800 flex items-center justify-center gap-2"
+              >
+                <Check className="w-4 h-4" />
+                تسویه حساب کامل (بدهی ندارد — جلوگیری از پرداخت تکراری)
+              </div>
+            )
           )}
           
           <div className="flex gap-2 w-full max-w-xs">
