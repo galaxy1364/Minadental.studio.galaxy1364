@@ -82,6 +82,9 @@ export interface ServerDeps {
   deleteStaffMemberById?: typeof deleteStaffMemberById;
   upsertPersonalFinanceItem?: typeof upsertPersonalFinanceItem;
   deletePersonalFinanceItemById?: typeof deletePersonalFinanceItemById;
+  upsertCampaign?: typeof upsertCampaign;
+  upsertInsuranceProvider?: typeof upsertInsuranceProvider;
+  deleteInsuranceProviderById?: typeof deleteInsuranceProviderById;
   upsertPatientImage?: typeof upsertPatientImage;
   deletePatientImageById?: typeof deletePatientImageById;
   generateClinicAiResponse?: typeof generateClinicAiResponse;
@@ -154,6 +157,10 @@ export function createApp(deps: ServerDeps = {}) {
   const dbUpsertPersonalFinanceItem = deps.upsertPersonalFinanceItem ?? upsertPersonalFinanceItem;
   const dbDeletePersonalFinanceItemById =
     deps.deletePersonalFinanceItemById ?? deletePersonalFinanceItemById;
+  const dbUpsertCampaign = deps.upsertCampaign ?? upsertCampaign;
+  const dbUpsertInsuranceProvider = deps.upsertInsuranceProvider ?? upsertInsuranceProvider;
+  const dbDeleteInsuranceProviderById =
+    deps.deleteInsuranceProviderById ?? deleteInsuranceProviderById;
   const dbUpsertPatientImage = deps.upsertPatientImage ?? upsertPatientImage;
   const dbDeletePatientImageById = deps.deletePatientImageById ?? deletePatientImageById;
   const aiResponder = deps.generateClinicAiResponse ?? generateClinicAiResponse;
@@ -1292,13 +1299,14 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   // Marketing Campaigns
-  app.put('/api/clinic/campaigns/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.put('/api/clinic/campaigns/:id', authGate, async (req: AuthRequest, res) => {
     try {
-      await syncAuthenticatedUser(req);
+      if (!enforceRateLimit(req, res, mutationLimiter, 'campaigns')) return;
+      if (!(await ensurePermission(req, res, 'MANAGE_APPOINTMENTS'))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
       if (
-        !isNonEmptyString(id, 128) ||
+        !isSafeResourceId(id, 128) ||
         !isNonEmptyString(b.title, 160) ||
         !isNonEmptyString(b.audience, 60) ||
         !['SMS', 'WHATSAPP'].includes(b.channel) ||
@@ -1307,7 +1315,7 @@ export function createApp(deps: ServerDeps = {}) {
         res.status(400).json({ error: 'Invalid campaign payload' });
         return;
       }
-      const saved = await upsertCampaign({
+      const saved = await dbUpsertCampaign({
         id,
         title: b.title,
         audience: b.audience,
@@ -1317,20 +1325,28 @@ export function createApp(deps: ServerDeps = {}) {
         sentAt: typeof b.sentAt === 'string' ? b.sentAt : null,
         status: ['DRAFT', 'SENT'].includes(b.status) ? b.status : 'DRAFT',
       });
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'CAMPAIGN_UPSERT',
+        resourceType: 'campaign',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ campaign: saved });
     } catch (error) {
       handleRouteError(res, 'upsertCampaign', error);
     }
   });
 
-  // Insurances
-  app.put('/api/clinic/insurances/:id', requireAuth, async (req: AuthRequest, res) => {
+  // Insurances (Strict EDIT_PRICES RBAC)
+  app.put('/api/clinic/insurances/:id', authGate, async (req: AuthRequest, res) => {
     try {
-      await syncAuthenticatedUser(req);
+      if (!enforceRateLimit(req, res, mutationLimiter, 'insurances')) return;
+      if (!(await ensurePermission(req, res, 'EDIT_PRICES'))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
       if (
-        !isNonEmptyString(id, 128) ||
+        !isSafeResourceId(id, 128) ||
         !isNonEmptyString(b.name, 140) ||
         !isNonNegativeNumber(b.coveragePercent) ||
         b.coveragePercent > 100
@@ -1338,7 +1354,7 @@ export function createApp(deps: ServerDeps = {}) {
         res.status(400).json({ error: 'Invalid insurance payload' });
         return;
       }
-      const saved = await upsertInsuranceProvider({
+      const saved = await dbUpsertInsuranceProvider({
         id,
         name: b.name,
         coveragePercent: Math.round(b.coveragePercent),
@@ -1348,16 +1364,36 @@ export function createApp(deps: ServerDeps = {}) {
         notes: typeof b.notes === 'string' ? b.notes : null,
         active: b.active !== false,
       });
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'INSURANCE_UPSERT',
+        resourceType: 'insurance',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ insurance: saved });
     } catch (error) {
       handleRouteError(res, 'upsertInsurance', error);
     }
   });
 
-  app.delete('/api/clinic/insurances/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.delete('/api/clinic/insurances/:id', authGate, async (req: AuthRequest, res) => {
     try {
-      await syncAuthenticatedUser(req);
-      await deleteInsuranceProviderById(String(req.params.id));
+      if (!enforceRateLimit(req, res, mutationLimiter, 'insurances')) return;
+      if (!(await ensurePermission(req, res, 'EDIT_PRICES'))) return;
+      const id = String(req.params.id);
+      if (!isSafeResourceId(id, 128)) {
+        res.status(400).json({ error: 'Invalid insurance id' });
+        return;
+      }
+      await dbDeleteInsuranceProviderById(id);
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'INSURANCE_DELETE',
+        resourceType: 'insurance',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ deleted: true });
     } catch (error) {
       handleRouteError(res, 'deleteInsurance', error);

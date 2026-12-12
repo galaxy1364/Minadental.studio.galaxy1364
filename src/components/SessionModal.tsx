@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, User, Stethoscope, Beaker, Drill, CreditCard, ChevronDown, FileText } from 'lucide-react';
 import { cn, triggerHaptic, toPersianDigits } from '../utils';
+import { parseNumericInput } from '../utils/financeEngine';
 import { useAppStore } from '../store';
 import { Appointment } from '../types';
 import { PrescriptionModal } from './PrescriptionModal';
@@ -27,34 +28,38 @@ export function SessionModal({ appointment, onClose }: SessionModalProps) {
   const handleSave = async () => {
     triggerHaptic('success');
     setIsSubmitting(true);
-    
-    if (needsLab) {
-      addLabOrder({
-        patientId: patient!.id,
-        doctorId: doctorId,
-        labName: 'لابراتوار پیش‌فرض',
-        type: 'FIXED',
-        sentDate: new Date().toISOString(),
-        expectedDate: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
-        status: 'SENT'
-      });
-    }
-
-    if (paymentAmount) {
-      const parsedAmount = parseInt(paymentAmount);
-      if (parsedAmount > 0) {
-        await addFinanceTransaction({
+    try {
+      if (needsLab) {
+        await addLabOrder({
           patientId: patient!.id,
-          amount: parsedAmount,
-          type: 'PAYMENT',
-          method: 'CARD', // Default for now
+          doctorId: doctorId,
+          labName: 'لابراتوار پیش‌فرض',
+          type: 'FIXED',
+          sentDate: new Date().toISOString(),
+          expectedDate: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
+          status: 'SENT'
         });
       }
+
+      if (paymentAmount) {
+        const parsedAmount = parseNumericInput(paymentAmount);
+        if (parsedAmount > 0) {
+          await addFinanceTransaction({
+            patientId: patient!.id,
+            doctorId: doctorId,
+            description: 'پرداخت ثبت‌شده در جلسه درمان',
+            amount: parsedAmount,
+            type: 'PAYMENT',
+            method: 'CARD',
+            date: new Date().toISOString(),
+            status: 'COMPLETED',
+          });
+        }
+      }
+      onClose();
+    } finally {
+      setIsSubmitting(false);
     }
-    
-    setIsSubmitting(false);
-    // In a real app, update appointment status to TREATED or PENDING_PAYMENT
-    onClose();
   };
 
   if (!patient) return null;

@@ -17,7 +17,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { useAppStore } from '../store';
-import { cn, triggerHaptic, toPersianDigits, searchPatients, normalizePhone } from '../utils';
+import { cn, triggerHaptic, toPersianDigits, toEnglishDigits, searchPatients, normalizePhone } from '../utils';
 import { validateIranianNationalId, calculateJalaliAge } from '../utils/palmer';
 import { parsePersianPatientVoiceTranscript, startPersianSpeechRecognition } from '../utils/voiceIntakeParser';
 import { SignaturePad } from './SignaturePad';
@@ -51,7 +51,7 @@ export function AddPatientModal({ onClose, onSelectExistingPatient }: Props) {
     let maxNum = 1000;
     patients.forEach((p) => {
       if (p.fileNumber) {
-        const num = parseInt(p.fileNumber.replace(/\D/g, ''), 10);
+        const num = parseInt(toEnglishDigits(p.fileNumber).replace(/\D/g, ''), 10);
         if (!isNaN(num) && num > maxNum) maxNum = num;
       }
     });

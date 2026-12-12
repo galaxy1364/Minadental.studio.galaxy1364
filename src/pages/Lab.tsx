@@ -142,7 +142,7 @@ export default function Lab() {
     setIsSubmittingOrder(true);
     try {
       triggerHaptic('success');
-      const days = Math.max(1, parseInt(orderForm.expectedDays, 10) || 7);
+      const days = Math.max(1, parseNumericInput(orderForm.expectedDays) || 7);
       const nowIso = new Date().toISOString();
       const expectedIso = new Date(Date.now() + days * 86400000).toISOString();
       await addLabOrder({
@@ -392,12 +392,11 @@ export default function Lab() {
                 یادآوری پیش از موعد تحویل (روز قبل)
               </label>
               <input
-                type="number"
-                min={1}
-                max={14}
+                type="text"
+                inputMode="numeric"
                 value={slaSettings.reminderDaysBefore}
                 onChange={(e) =>
-                  setSlaSettings((p) => ({ ...p, reminderDaysBefore: Math.max(1, parseInt(e.target.value, 10) || 2) }))
+                  setSlaSettings((p) => ({ ...p, reminderDaysBefore: Math.max(1, parseNumericInput(e.target.value) || 2) }))
                 }
                 className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-black text-center"
               />
@@ -407,12 +406,11 @@ export default function Lab() {
                 زمان استاندارد پروتز ثابت (روز)
               </label>
               <input
-                type="number"
-                min={1}
-                max={30}
+                type="text"
+                inputMode="numeric"
                 value={slaSettings.fixedDefaultDays}
                 onChange={(e) =>
-                  setSlaSettings((p) => ({ ...p, fixedDefaultDays: Math.max(1, parseInt(e.target.value, 10) || 7) }))
+                  setSlaSettings((p) => ({ ...p, fixedDefaultDays: Math.max(1, parseNumericInput(e.target.value) || 7) }))
                 }
                 className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-black text-center"
               />
@@ -422,12 +420,11 @@ export default function Lab() {
                 زمان استاندارد پروتز متحرک (روز)
               </label>
               <input
-                type="number"
-                min={1}
-                max={45}
+                type="text"
+                inputMode="numeric"
                 value={slaSettings.removableDefaultDays}
                 onChange={(e) =>
-                  setSlaSettings((p) => ({ ...p, removableDefaultDays: Math.max(1, parseInt(e.target.value, 10) || 10) }))
+                  setSlaSettings((p) => ({ ...p, removableDefaultDays: Math.max(1, parseNumericInput(e.target.value) || 10) }))
                 }
                 className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-black text-center"
               />
@@ -739,9 +736,8 @@ export default function Lab() {
                 <div>
                   <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">تحویل (روز)</label>
                   <input
-                    type="number"
-                    min={1}
-                    max={60}
+                    type="text"
+                    inputMode="numeric"
                     value={orderForm.expectedDays}
                     onChange={(e) => setOrderForm((p) => ({ ...p, expectedDays: e.target.value }))}
                     className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-center"

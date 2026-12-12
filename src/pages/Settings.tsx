@@ -153,7 +153,7 @@ export default function Settings() {
     updateServiceTariff(id, {
       defaultFee: parseNumericInput(editDraft.defaultFee),
       defaultLabCost: parseNumericInput(editDraft.defaultLabCost),
-      durationMinutes: Math.max(10, parseInt(editDraft.durationMinutes, 10) || 30),
+      durationMinutes: Math.max(10, parseNumericInput(editDraft.durationMinutes) || 30),
     });
     setEditingTariffId(null);
     showToast('ok', 'تعرفه خدمت با موفقیت به‌روزرسانی شد.');
@@ -173,7 +173,7 @@ export default function Settings() {
       category: newService.category,
       defaultFee: parseNumericInput(newService.defaultFee),
       defaultLabCost: parseNumericInput(newService.defaultLabCost),
-      durationMinutes: Math.max(10, parseInt(newService.durationMinutes, 10) || 30),
+      durationMinutes: Math.max(10, parseNumericInput(newService.durationMinutes) || 30),
       active: true,
     });
     setNewService({ title: '', category: 'RESTORATION', defaultFee: '2500000', defaultLabCost: '0', durationMinutes: '30' });
@@ -327,6 +327,7 @@ export default function Settings() {
         ].map((t) => (
           <button
             key={t.id}
+            data-testid={`settings-tab-${t.id.toLowerCase().replace('_', '-')}`}
             onClick={() => setActiveTab(t.id as any)}
             className={cn(
               'px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap border',
@@ -521,6 +522,7 @@ export default function Settings() {
                 <input
                   required
                   type="text"
+                  data-testid="tariff-title-input"
                   placeholder="عنوان درمان (مثال: لمینت سرامیکی)"
                   value={newService.title}
                   onChange={(e) => setNewService((p) => ({ ...p, title: e.target.value }))}
@@ -537,6 +539,8 @@ export default function Settings() {
                 </select>
                 <input
                   type="text"
+                  inputMode="numeric"
+                  data-testid="tariff-fee-input"
                   placeholder="تعرفه (تومان)"
                   dir="ltr"
                   value={newService.defaultFee}
@@ -553,9 +557,9 @@ export default function Settings() {
                   className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-bold"
                 />
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="numeric"
                   data-testid="tariff-duration-input"
-                  min={10}
                   placeholder="مدت (دقیقه)"
                   dir="ltr"
                   value={newService.durationMinutes}
@@ -608,8 +612,8 @@ export default function Settings() {
                         className="w-24 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold"
                       />
                       <input
-                        type="number"
-                        min={10}
+                        type="text"
+                        inputMode="numeric"
                         dir="ltr"
                         value={editDraft.durationMinutes}
                         onChange={(e) => setEditDraft((d) => ({ ...d, durationMinutes: e.target.value }))}

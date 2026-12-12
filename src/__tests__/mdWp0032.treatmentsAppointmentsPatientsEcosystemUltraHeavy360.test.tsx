@@ -272,11 +272,13 @@ describe('MD-WP-0032 — Full 360° Treatments + Appointments + Patients + Finan
       });
       patientId = pt.id;
 
+      const apptSlot = new Date();
+      apptSlot.setHours(18, 0, 0, 0);
       const appt = await store.addAppointment({
         patientId,
         doctorId: doctor.id,
         unitId: 'BLUE',
-        date: new Date().toISOString(),
+        date: apptSlot.toISOString(),
         durationMinutes: 60,
         status: 'BOOKED',
         type: 'جراحی ایمپلنت UR6',

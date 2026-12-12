@@ -28,6 +28,7 @@ export const AGENT_GROUPS = [
       'src/__tests__/mdWp0006.test.tsx',
       'src/__tests__/mdWp0008.test.tsx',
       'src/__tests__/mdWp0032.treatmentsAppointmentsPatientsEcosystemUltraHeavy360.test.tsx',
+      'src/__tests__/mdWp0034.allModulesOneByOneBatchTeethPaymentsFuzzAgents360.test.tsx',
     ],
   },
   {

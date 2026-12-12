@@ -44,9 +44,13 @@ export default function Insurances() {
     submittingRef.current = true;
     try {
       triggerHaptic('success');
+      const parsedCoverage =
+        form.coveragePercent.trim() === ''
+          ? 70
+          : Math.min(100, Math.max(0, parseNumericInput(form.coveragePercent)));
       await addInsuranceProvider({
         name: form.name.trim(),
-        coveragePercent: Math.min(100, Math.max(0, parseInt(form.coveragePercent, 10) || 70)),
+        coveragePercent: parsedCoverage,
         annualCeiling: parseNumericInput(form.annualCeiling),
         contractNumber: form.contractNumber.trim() || undefined,
         contactPhone: form.contactPhone.trim() || undefined,
@@ -269,9 +273,9 @@ export default function Insurances() {
                 <div>
                   <label className="text-[11px] font-bold text-slate-500">درصد پوشش (٪)</label>
                   <input
-                    type="number"
-                    min={0}
-                    max={100}
+                    type="text"
+                    inputMode="numeric"
+                    data-testid="insurance-coverage-input"
                     value={form.coveragePercent}
                     onChange={(e) => setForm((p) => ({ ...p, coveragePercent: e.target.value }))}
                     className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-center"

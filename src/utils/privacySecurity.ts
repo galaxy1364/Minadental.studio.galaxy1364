@@ -159,6 +159,9 @@ export type AuditAction =
   | 'STAFF_UPSERT'
   | 'IMAGE_UPSERT'
   | 'IMAGE_DELETE'
+  | 'INSURANCE_UPSERT'
+  | 'INSURANCE_DELETE'
+  | 'CAMPAIGN_UPSERT'
   | 'AI_CHAT'
   | 'RBAC_DENIED'
   | 'RATE_LIMITED';

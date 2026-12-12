@@ -30,7 +30,8 @@ import { v4 as uuidv4 } from 'uuid';
 import { db, auth, authFetch, signInWithGoogle, signOutUser, OperationType, handleFirestoreError } from './lib/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { doc, setDoc, deleteDoc } from 'firebase/firestore';
-import { calculateDoctorShare, getMonthlyDoctorProductionBefore } from './utils/financeEngine';
+import { calculateDoctorShare, getMonthlyDoctorProductionBefore, safeMoneyInt } from './utils/financeEngine';
+import { toEnglishDigits } from './utils';
 import { findAppointmentConflict, normalizeMobile } from './utils/appointmentEngine';
 import { parsePalmerTooth } from './utils/palmer';
 import {
@@ -931,15 +932,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const switchClinicRole = (role: Role, name?: string) => {
+    const live = latestStateRef.current;
     const matchedByName = name
-      ? state.staffMembers.find((s) => s.name === name) ||
-        state.doctors.find((d) => d.name === name)
+      ? live.staffMembers.find((s) => s.name === name) ||
+        live.doctors.find((d) => d.name === name)
       : undefined;
-    const staffForRole = state.staffMembers.find((s) => s.role === role);
+    const staffForRole = live.staffMembers.find((s) => s.role === role);
     const resolvedEmail =
       (matchedByName && 'email' in matchedByName ? matchedByName.email : undefined) ||
-      staffForRole?.email ||
-      state.currentUser?.email;
+      staffForRole?.email;
     const resolvedId =
       matchedByName?.id ||
       staffForRole?.id ||
@@ -955,15 +956,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
             ? 'دکتر مینا مازندرانی'
             : 'دستیار کلینیک');
 
+    const nextUser = {
+      id: resolvedId,
+      name: resolvedName,
+      role,
+      email: resolvedEmail,
+    };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      isAuthenticated: true,
+      currentUser: nextUser,
+    };
     setState((prev) => ({
       ...prev,
       isAuthenticated: true,
-      currentUser: {
-        id: resolvedId,
-        name: resolvedName,
-        role,
-        email: resolvedEmail,
-      },
+      currentUser: nextUser,
     }));
   };
 
@@ -1017,7 +1024,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       let maxNum = 1000;
       livePatients.forEach((p) => {
         if (p.fileNumber) {
-          const num = parseInt(p.fileNumber.replace(/\D/g, ''), 10);
+          const num = parseInt(toEnglishDigits(p.fileNumber).replace(/\D/g, ''), 10);
           if (!isNaN(num) && num > maxNum) maxNum = num;
         }
       });
@@ -1822,7 +1829,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         latestStateRef.current.financeTransactions.find((t) => t.idempotencyKey === idemKey);
       if (cached) return cached;
     }
-    const safeAmount = Math.max(0, Math.round(Number(transaction.amount) || 0));
+    const safeAmount = safeMoneyInt(transaction.amount);
     const newTransaction: FinanceTransaction = {
       ...transaction,
       amount: safeAmount,
@@ -1871,7 +1878,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
       .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
       .replace(/[\s\-_]/g, '');
-    const safeAmount = Math.max(0, Math.round(Number(chequeData.amount) || 0));
+    const safeAmount = safeMoneyInt(chequeData.amount);
     const newCheque: ChequeRecord = {
       ...chequeData,
       sayadiNumber: normalizedSayadi || chequeData.sayadiNumber,
@@ -1940,9 +1947,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     const clearedDate = status === 'CLEARED' ? new Date().toISOString() : target.clearedDate;
     const updated: ChequeRecord = { ...target, status, clearedDate };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      cheques: latestStateRef.current.cheques.map((c) => (c.id === id ? updated : c)),
+    };
     setState((prev) => ({
       ...prev,
-      cheques: prev.cheques.map((c) => (c.id === id ? { ...c, status, clearedDate } : c)),
+      cheques: prev.cheques.map((c) => (c.id === id ? updated : c)),
     }));
     await syncDocEverywhere('cheques', id, updated);
 
@@ -2002,8 +2013,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const createPromise = (async () => {
       const planId = uuidv4();
       const trackingCode = generateTrackingCode('INS');
-      const safeTotal = Math.max(0, Math.round(Number(input.totalAmount) || 0));
-      const safeDownPayment = Math.min(safeTotal, Math.max(0, Math.round(Number(input.downPayment) || 0)));
+      const safeTotal = safeMoneyInt(input.totalAmount);
+      const safeDownPayment = Math.min(safeTotal, safeMoneyInt(input.downPayment));
       const remainingPrincipal = Math.max(0, safeTotal - safeDownPayment);
       const count = Math.max(1, Math.min(120, Math.round(Number(input.installmentCount) || 1)));
       const safeIntervalDays = Math.max(1, Math.min(365, Math.round(Number(input.intervalDays) || 30)));
@@ -2161,6 +2172,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
             ? 'COMPLETED'
             : 'ACTIVE',
         };
+      latestStateRef.current = {
+        ...latestStateRef.current,
+        installmentPlans: latestStateRef.current.installmentPlans.map((p) =>
+          p.id === planId ? planToSync : p
+        ),
+      };
       await syncDocEverywhere('installmentPlans', planId, planToSync);
 
       await addFinanceTransaction({
@@ -2185,12 +2202,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateInstallmentReminder = (planId: string, reminderDaysBefore: number) => {
-    const plan = state.installmentPlans.find((p) => p.id === planId);
+    const plan = latestStateRef.current.installmentPlans.find((p) => p.id === planId);
     if (!plan) return;
     const updatedPlan: InstallmentPlan = {
       ...plan,
       reminderDaysBefore,
       items: plan.items.map((i) => ({ ...i, reminderDaysBefore })),
+    };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      installmentPlans: latestStateRef.current.installmentPlans.map((p) =>
+        p.id === planId ? updatedPlan : p
+      ),
     };
     setState((prev) => ({
       ...prev,
@@ -2202,17 +2225,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // ================= DOCTOR PRODUCTION SHARE =================
   const addDoctorProfile = async (doctorData: Omit<DoctorProfile, 'id'>) => {
     const newDoctor: DoctorProfile = { ...doctorData, id: `doc-${uuidv4().slice(0, 8)}` };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      doctors: [...latestStateRef.current.doctors, newDoctor],
+    };
     await syncDocEverywhere('doctors', newDoctor.id, newDoctor);
-    setState((prev) => ({ ...prev, doctors: [...prev.doctors, newDoctor] }));
+    setState((prev) => ({
+      ...prev,
+      doctors: prev.doctors.some((d) => d.id === newDoctor.id)
+        ? prev.doctors
+        : [...prev.doctors, newDoctor],
+    }));
     return newDoctor;
   };
 
   const updateDoctorProfile = (id: string, updates: Partial<DoctorProfile>) => {
-    const existing = state.doctors.find((d) => d.id === id);
+    const liveSnap = latestStateRef.current;
+    const existing = liveSnap.doctors.find((d) => d.id === id);
     if (!existing) return;
     const updatedDoc = { ...existing, ...updates };
 
-    const docRecordsChrono = state.treatmentRecords
+    const docRecordsChrono = liveSnap.treatmentRecords
       .filter((tr) => tr.doctorId === id)
       .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
@@ -2237,13 +2270,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
         {
           category: tr.category,
           monthlyProductionBefore: before,
+          discount: tr.discount,
+          shareOnDiscountedFee: tr.shareOnDiscountedFee,
         }
       );
       recomputedById.set(tr.id, share);
-      monthlyCumulativeByMonth.set(monthKey, before + Math.max(0, Number(tr.fee) || 0));
+      monthlyCumulativeByMonth.set(monthKey, before + safeMoneyInt(tr.fee));
     }
 
-    const updatedRecords = state.treatmentRecords.map((tr) =>
+    const updatedDoctors = liveSnap.doctors.map((d) => (d.id === id ? updatedDoc : d));
+    const updatedRecords = liveSnap.treatmentRecords.map((tr) =>
       tr.doctorId !== id
         ? tr
         : {
@@ -2252,10 +2288,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }
     );
 
+    latestStateRef.current = {
+      ...liveSnap,
+      doctors: updatedDoctors,
+      treatmentRecords: updatedRecords,
+    };
     setState((prev) => ({
       ...prev,
       doctors: prev.doctors.map((d) => (d.id === id ? updatedDoc : d)),
-      treatmentRecords: updatedRecords,
+      treatmentRecords: prev.treatmentRecords.map((tr) =>
+        tr.doctorId !== id
+          ? tr
+          : {
+              ...tr,
+              calculatedDoctorShare: recomputedById.get(tr.id) ?? tr.calculatedDoctorShare,
+            }
+      ),
     }));
     syncDocEverywhere('doctors', id, updatedDoc);
   };
@@ -2285,10 +2333,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (cached) return cached;
     }
 
-    const safeFee = Math.max(0, Math.round(Number.isFinite(recordData.fee) ? recordData.fee : 0));
-    const safeLabCost = Math.max(0, Math.round(Number.isFinite(recordData.labCost) ? recordData.labCost : 0));
-    const rawDiscount = Number.isFinite(recordData.discount) ? Number(recordData.discount) : 0;
-    const safeDiscount = Math.max(0, Math.min(safeFee, Math.round(rawDiscount)));
+    const safeFee = safeMoneyInt(recordData.fee);
+    const safeLabCost = safeMoneyInt(recordData.labCost);
+    const rawDiscount = safeMoneyInt(recordData.discount);
+    const safeDiscount = Math.min(safeFee, rawDiscount);
 
     const monthlyProductionBefore = getMonthlyDoctorProductionBefore(
       liveSnap.treatmentRecords,
@@ -2305,6 +2353,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       {
         category: recordData.category,
         monthlyProductionBefore,
+        discount: safeDiscount,
+        shareOnDiscountedFee: recordData.shareOnDiscountedFee,
       }
     );
 
@@ -2388,7 +2438,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!canViewFinance) {
       throw new Error('ثبت تسویه حساب پزشک فقط برای کاربران دارای مجوز مالی امکان‌پذیر است.');
     }
-    const safeAmount = Math.round(Number.isFinite(payoutData.amount) ? payoutData.amount : 0);
+    const safeAmount = safeMoneyInt(payoutData.amount);
     if (safeAmount <= 0) {
       throw new Error('مبلغ تسویه پزشک باید بزرگ‌تر از صفر باشد.');
     }
@@ -2412,6 +2462,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (idemKey) {
       idempotencyCacheRef.current.payouts.set(idemKey, newPayout);
     }
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      doctorPayouts: [
+        newPayout,
+        ...latestStateRef.current.doctorPayouts.filter((p) => p.id !== newPayout.id),
+      ],
+    };
     await syncDocEverywhere('doctorPayouts', newPayout.id, newPayout);
     setState((prev) => ({
       ...prev,
@@ -2424,6 +2481,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= REMINDERS =================
   const updateReminderSettings = (updates: Partial<ReminderSettings>) => {
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      reminderSettings: { ...latestStateRef.current.reminderSettings, ...updates },
+    };
     setState((prev) => ({
       ...prev,
       reminderSettings: { ...prev.reminderSettings, ...updates },
@@ -2442,17 +2503,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!Number.isNaN(ts) && ts > nowTs) cleaned[k] = iso;
       }
       cleaned[reminderId] = untilIso;
+      const nextSettings = {
+        ...prev.reminderSettings,
+        snoozedUntilMap: cleaned,
+      };
+      latestStateRef.current = {
+        ...latestStateRef.current,
+        reminderSettings: nextSettings,
+      };
       return {
         ...prev,
-        reminderSettings: {
-          ...prev.reminderSettings,
-          snoozedUntilMap: cleaned,
-        },
+        reminderSettings: nextSettings,
       };
     });
   };
 
   const clearSnoozedReminders = () => {
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      reminderSettings: {
+        ...latestStateRef.current.reminderSettings,
+        snoozedUntilMap: {},
+      },
+    };
     setState((prev) => ({
       ...prev,
       reminderSettings: {
@@ -2469,15 +2542,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
       isDone: false,
       createdAt: new Date().toISOString(),
     };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      customReminders: [newRem, ...latestStateRef.current.customReminders],
+    };
     await syncDocEverywhere('reminders', newRem.id, newRem);
-    setState((prev) => ({ ...prev, customReminders: [newRem, ...prev.customReminders] }));
+    setState((prev) => ({
+      ...prev,
+      customReminders: prev.customReminders.some((r) => r.id === newRem.id)
+        ? prev.customReminders
+        : [newRem, ...prev.customReminders],
+    }));
     return newRem;
   };
 
   const toggleCustomReminderDone = (id: string) => {
-    const target = state.customReminders.find((r) => r.id === id);
+    const target = latestStateRef.current.customReminders.find((r) => r.id === id);
     if (!target) return;
     const merged = { ...target, isDone: !target.isDone };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      customReminders: latestStateRef.current.customReminders.map((r) => (r.id === id ? merged : r)),
+    };
     setState((prev) => ({
       ...prev,
       customReminders: prev.customReminders.map((r) => (r.id === id ? merged : r)),
@@ -2486,6 +2572,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteCustomReminder = (id: string) => {
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      customReminders: latestStateRef.current.customReminders.filter((r) => r.id !== id),
+    };
     setState((prev) => ({ ...prev, customReminders: prev.customReminders.filter((r) => r.id !== id) }));
     deleteDocEverywhere('reminders', id);
   };
@@ -2497,12 +2587,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     const created: ServiceTariff = {
       ...service,
-      defaultFee: Math.max(0, Math.round(Number(service.defaultFee) || 0)),
-      defaultLabCost: Math.max(0, Math.round(Number(service.defaultLabCost) || 0)),
+      defaultFee: safeMoneyInt(service.defaultFee),
+      defaultLabCost: safeMoneyInt(service.defaultLabCost),
       id: `srv-${uuidv4().slice(0, 8)}`,
     };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      services: [...latestStateRef.current.services, created],
+    };
     await syncDocEverywhere('services', created.id, created);
-    setState((prev) => ({ ...prev, services: [...prev.services, created] }));
+    setState((prev) => ({
+      ...prev,
+      services: prev.services.some((s) => s.id === created.id) ? prev.services : [...prev.services, created],
+    }));
     return created;
   };
 
@@ -2511,12 +2608,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const target = latestStateRef.current.services.find((s) => s.id === id);
     if (!target) return;
     const merged = { ...target, ...updates };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      services: latestStateRef.current.services.map((s) => (s.id === id ? merged : s)),
+    };
     setState((prev) => ({ ...prev, services: prev.services.map((s) => (s.id === id ? merged : s)) }));
     syncDocEverywhere('services', id, merged);
   };
 
   const deleteServiceTariff = (id: string) => {
     if (!canEditPrices) return;
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      services: latestStateRef.current.services.filter((s) => s.id !== id),
+    };
     setState((prev) => ({ ...prev, services: prev.services.filter((s) => s.id !== id) }));
     deleteDocEverywhere('services', id);
   };
@@ -2525,14 +2630,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const addInventoryItem = async (item: Omit<InventoryItem, 'id' | 'lastUpdated'>) => {
     const created: InventoryItem = {
       ...item,
-      stock: Math.max(0, Math.round(Number(item.stock) || 0)),
-      minStock: Math.max(0, Math.round(Number(item.minStock) || 0)),
-      unitPrice: Math.max(0, Math.round(Number(item.unitPrice) || 0)),
+      stock: safeMoneyInt(item.stock),
+      minStock: safeMoneyInt(item.minStock),
+      unitPrice: safeMoneyInt(item.unitPrice),
       id: `inv-${uuidv4().slice(0, 8)}`,
       lastUpdated: new Date().toISOString(),
     };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      inventoryItems: [created, ...latestStateRef.current.inventoryItems],
+    };
     await syncDocEverywhere('inventoryItems', created.id, created);
-    setState((prev) => ({ ...prev, inventoryItems: [created, ...prev.inventoryItems] }));
+    setState((prev) => ({
+      ...prev,
+      inventoryItems: prev.inventoryItems.some((i) => i.id === created.id)
+        ? prev.inventoryItems
+        : [created, ...prev.inventoryItems],
+    }));
     return created;
   };
 
@@ -2544,6 +2658,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       stock: Math.max(0, target.stock + delta),
       lastUpdated: new Date().toISOString(),
     };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      inventoryItems: latestStateRef.current.inventoryItems.map((i) => (i.id === id ? merged : i)),
+    };
     setState((prev) => ({
       ...prev,
       inventoryItems: prev.inventoryItems.map((i) => (i.id === id ? merged : i)),
@@ -2552,6 +2670,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteInventoryItem = (id: string) => {
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      inventoryItems: latestStateRef.current.inventoryItems.filter((i) => i.id !== id),
+    };
     setState((prev) => ({ ...prev, inventoryItems: prev.inventoryItems.filter((i) => i.id !== id) }));
     deleteDocEverywhere('inventoryItems', id);
   };
@@ -2566,8 +2688,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       id: `stf-${uuidv4().slice(0, 8)}`,
       createdAt: new Date().toISOString(),
     };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      staffMembers: [...latestStateRef.current.staffMembers, created],
+    };
     await syncDocEverywhere('staffMembers', created.id, created);
-    setState((prev) => ({ ...prev, staffMembers: [...prev.staffMembers, created] }));
+    setState((prev) => ({
+      ...prev,
+      staffMembers: prev.staffMembers.some((s) => s.id === created.id)
+        ? prev.staffMembers
+        : [...prev.staffMembers, created],
+    }));
     return created;
   };
 
@@ -2576,6 +2707,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const target = latestStateRef.current.staffMembers.find((s) => s.id === id);
     if (!target) return;
     const merged = { ...target, ...updates };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      staffMembers: latestStateRef.current.staffMembers.map((s) => (s.id === id ? merged : s)),
+    };
     setState((prev) => ({
       ...prev,
       staffMembers: prev.staffMembers.map((s) => (s.id === id ? merged : s)),
@@ -2585,6 +2720,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const deleteStaffMember = (id: string) => {
     if (!canManageStaff) return;
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      staffMembers: latestStateRef.current.staffMembers.filter((s) => s.id !== id),
+    };
     setState((prev) => ({ ...prev, staffMembers: prev.staffMembers.filter((s) => s.id !== id) }));
     deleteDocEverywhere('staffMembers', id);
   };
@@ -2596,13 +2735,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     const created: PersonalFinanceItem = {
       ...item,
-      totalAmount: Math.max(0, Math.round(Number(item.totalAmount) || 0)),
-      remainingAmount: Math.max(0, Math.round(Number(item.remainingAmount) || 0)),
+      totalAmount: safeMoneyInt(item.totalAmount),
+      remainingAmount: safeMoneyInt(item.remainingAmount),
       id: `pf-${uuidv4().slice(0, 8)}`,
       createdAt: new Date().toISOString(),
     };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      personalFinance: [created, ...latestStateRef.current.personalFinance],
+    };
     await syncDocEverywhere('personalFinance', created.id, created);
-    setState((prev) => ({ ...prev, personalFinance: [created, ...prev.personalFinance] }));
+    setState((prev) => ({
+      ...prev,
+      personalFinance: prev.personalFinance.some((i) => i.id === created.id)
+        ? prev.personalFinance
+        : [created, ...prev.personalFinance],
+    }));
     return created;
   };
 
@@ -2618,6 +2766,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       status: nextRemaining === 0 ? 'PAID' : 'ACTIVE',
       dueDate: nextRemaining > 0 ? addDays(new Date(target.dueDate), 30).toISOString() : target.dueDate,
     };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      personalFinance: latestStateRef.current.personalFinance.map((i) => (i.id === id ? merged : i)),
+    };
     setState((prev) => ({
       ...prev,
       personalFinance: prev.personalFinance.map((i) => (i.id === id ? merged : i)),
@@ -2627,6 +2779,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const deletePersonalFinanceItem = (id: string) => {
     if (!canViewFinance) return;
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      personalFinance: latestStateRef.current.personalFinance.filter((i) => i.id !== id),
+    };
     setState((prev) => ({ ...prev, personalFinance: prev.personalFinance.filter((i) => i.id !== id) }));
     deleteDocEverywhere('personalFinance', id);
   };
@@ -2638,18 +2794,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
       id: `cmp-${uuidv4().slice(0, 8)}`,
       createdAt: new Date().toISOString(),
     };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      campaigns: [created, ...latestStateRef.current.campaigns],
+    };
     await syncDocEverywhere('campaigns', created.id, created);
-    setState((prev) => ({ ...prev, campaigns: [created, ...prev.campaigns] }));
+    setState((prev) => ({
+      ...prev,
+      campaigns: prev.campaigns.some((c) => c.id === created.id) ? prev.campaigns : [created, ...prev.campaigns],
+    }));
     return created;
   };
 
   const markCampaignSent = (id: string) => {
-    const target = state.campaigns.find((c) => c.id === id);
+    const target = latestStateRef.current.campaigns.find((c) => c.id === id);
     if (!target) return;
     const merged: MarketingCampaign = {
       ...target,
       status: 'SENT',
       sentAt: new Date().toISOString(),
+    };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      campaigns: latestStateRef.current.campaigns.map((c) => (c.id === id ? merged : c)),
     };
     setState((prev) => ({ ...prev, campaigns: prev.campaigns.map((c) => (c.id === id ? merged : c)) }));
     syncDocEverywhere('campaigns', id, merged);
@@ -2658,20 +2825,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // ================= INSURANCES =================
   const addInsuranceProvider = async (ins: Omit<InsuranceProvider, 'id'>) => {
     const created: InsuranceProvider = { ...ins, id: `ins-${uuidv4().slice(0, 8)}` };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      insurances: [...latestStateRef.current.insurances, created],
+    };
     await syncDocEverywhere('insurances', created.id, created);
-    setState((prev) => ({ ...prev, insurances: [...prev.insurances, created] }));
+    setState((prev) => ({
+      ...prev,
+      insurances: prev.insurances.some((i) => i.id === created.id)
+        ? prev.insurances
+        : [...prev.insurances, created],
+    }));
     return created;
   };
 
   const updateInsuranceProvider = (id: string, updates: Partial<InsuranceProvider>) => {
-    const target = state.insurances.find((i) => i.id === id);
+    const target = latestStateRef.current.insurances.find((i) => i.id === id);
     if (!target) return;
     const merged = { ...target, ...updates };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      insurances: latestStateRef.current.insurances.map((i) => (i.id === id ? merged : i)),
+    };
     setState((prev) => ({ ...prev, insurances: prev.insurances.map((i) => (i.id === id ? merged : i)) }));
     syncDocEverywhere('insurances', id, merged);
   };
 
   const deleteInsuranceProvider = (id: string) => {
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      insurances: latestStateRef.current.insurances.filter((i) => i.id !== id),
+    };
     setState((prev) => ({ ...prev, insurances: prev.insurances.filter((i) => i.id !== id) }));
     deleteDocEverywhere('insurances', id);
   };
@@ -2679,12 +2863,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // ================= PATIENT IMAGES =================
   const addPatientImage = async (img: Omit<PatientImage, 'id'>) => {
     const created: PatientImage = { ...img, id: `img-${uuidv4().slice(0, 8)}` };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      patientImages: [created, ...latestStateRef.current.patientImages],
+    };
     await syncDocEverywhere('patientImages', created.id, created);
-    setState((prev) => ({ ...prev, patientImages: [created, ...prev.patientImages] }));
+    setState((prev) => ({
+      ...prev,
+      patientImages: prev.patientImages.some((i) => i.id === created.id)
+        ? prev.patientImages
+        : [created, ...prev.patientImages],
+    }));
     return created;
   };
 
   const deletePatientImage = (id: string) => {
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      patientImages: latestStateRef.current.patientImages.filter((i) => i.id !== id),
+    };
     setState((prev) => ({ ...prev, patientImages: prev.patientImages.filter((i) => i.id !== id) }));
     deleteDocEverywhere('patientImages', id);
   };

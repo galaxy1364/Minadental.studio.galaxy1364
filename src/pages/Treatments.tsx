@@ -1,15 +1,38 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Stethoscope, User, Search, ChevronLeft, Plus, Check, Pill, FileText, Beaker, Banknote, ShieldAlert, AlertTriangle, Info, Hash, Mic, Sparkles, Clock } from 'lucide-react';
+import {
+  Stethoscope,
+  User,
+  Search,
+  ChevronLeft,
+  Plus,
+  Check,
+  Pill,
+  FileText,
+  Beaker,
+  Banknote,
+  ShieldAlert,
+  AlertTriangle,
+  Info,
+  Hash,
+  Mic,
+  Sparkles,
+  Clock,
+  Layers,
+  X,
+  CreditCard,
+} from 'lucide-react';
 import { useAppStore } from '../store';
 import { DentalChart } from '../components/DentalChart';
 import { PalmerToothBadge } from '../components/PalmerToothBadge';
+import { PaymentModal } from '../components/PaymentModal';
 import { cn, toPersianDigits, triggerHaptic, getPatientMedicalFlags, searchPatients } from '../utils';
 import { calculateJalaliAge } from '../utils/palmer';
 import { isSameDay, format } from 'date-fns-jalali';
 import { useRecentPatients } from '../components/PatientSelectorField';
 
 import {
+  calculateBatchTreatmentTotals,
   calculateDoctorShare,
   getMonthlyDoctorProductionBefore,
   getShareModelLabel,
@@ -37,6 +60,7 @@ export default function Treatments() {
     labOrders,
     canEditPrices,
     canRecordTreatments,
+    canViewFinance,
     updatePatientToothState,
     addTreatmentRecord,
     addLabOrder,
@@ -61,6 +85,10 @@ export default function Treatments() {
     initialPatientParam && patients.some((p) => p.id === initialPatientParam) ? initialPatientParam : null
   );
   const [selectedTooth, setSelectedTooth] = useState<{quadrant: string, number: string | number} | null>(null);
+  const [isBatchMode, setIsBatchMode] = useState(false);
+  const [selectedTeeth, setSelectedTeeth] = useState<Array<{ quadrant: string; number: string | number }>>([]);
+  const [batchPricingMode, setBatchPricingMode] = useState<'PER_TOOTH' | 'SPLIT_TOTAL'>('PER_TOOTH');
+  const [shareOnDiscountedFee, setShareOnDiscountedFee] = useState(false);
   const [treatmentTab, setTreatmentTab] = useState<'GENERAL' | 'IMPLANT' | 'ENDO' | 'RESTORATION' | 'PROSTHESIS' | 'SURGERY'>('GENERAL');
   const [isChairsideFastMode, setIsChairsideFastMode] = useState(false);
   const [selectedFastServiceId, setSelectedFastServiceId] = useState<string | null>(null);
@@ -69,6 +97,9 @@ export default function Treatments() {
   const [isListeningVoiceNote, setIsListeningVoiceNote] = useState(false);
   const [submissionIdempotencyKey, setSubmissionIdempotencyKey] = useState<string>('');
   const [lastTrackingCode, setLastTrackingCode] = useState<string>('');
+  const [lastBatchTrackingCodes, setLastBatchTrackingCodes] = useState<string[]>([]);
+  const [lastSubmittedNetAmount, setLastSubmittedNetAmount] = useState<number>(0);
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [validationError, setValidationError] = useState<{ doctor?: string; permission?: string; submit?: string }>({});
   const submitLockRef = useRef(false);
 
@@ -177,11 +208,20 @@ export default function Treatments() {
     );
   }, [treatmentRecords, selectedPatientId, selectedToothCode]);
 
+  const activeTargetTeeth = useMemo(() => {
+    if (isBatchMode && selectedTeeth.length > 0) return selectedTeeth;
+    if (selectedTooth) return [selectedTooth];
+    return [];
+  }, [isBatchMode, selectedTeeth, selectedTooth]);
+
+  const isMultiToothBatch = isBatchMode && activeTargetTeeth.length > 1;
+  const effectiveToothCount = Math.max(1, activeTargetTeeth.length);
+
   const selectedDoctor = doctors.find(d => d.id === treatmentForm.doctorId) || null;
   const parsedFee = parseNumericInput(treatmentForm.price);
   const parsedLabCost = parseNumericInput(treatmentForm.labCost);
-  const parsedDiscount = canEditPrices ? Math.min(parsedFee, parseNumericInput(treatmentForm.discount)) : 0;
-  const netPatientCharge = Math.max(0, parsedFee - parsedDiscount);
+  const rawParsedDiscount = canEditPrices ? parseNumericInput(treatmentForm.discount) : 0;
+
   const monthlyProductionBefore = React.useMemo(
     () =>
       selectedDoctor
@@ -189,20 +229,56 @@ export default function Treatments() {
         : 0,
     [treatmentRecords, selectedDoctor]
   );
-  const estimatedDoctorShare = selectedDoctor
-    ? calculateDoctorShare(parsedFee, parsedLabCost, selectedDoctor, undefined, undefined, {
+
+  const batchSummary = useMemo(
+    () =>
+      calculateBatchTreatmentTotals({
+        toothCount: effectiveToothCount,
+        feeInput: parsedFee,
+        pricingMode: isMultiToothBatch ? batchPricingMode : 'PER_TOOTH',
+        totalDiscountInput: rawParsedDiscount,
+        totalLabCostInput: parsedLabCost,
+        doctor: selectedDoctor,
         category: treatmentTab,
         monthlyProductionBefore,
-      })
-    : 0;
+        shareOnDiscountedFee,
+      }),
+    [
+      effectiveToothCount,
+      parsedFee,
+      isMultiToothBatch,
+      batchPricingMode,
+      rawParsedDiscount,
+      parsedLabCost,
+      selectedDoctor,
+      treatmentTab,
+      monthlyProductionBefore,
+      shareOnDiscountedFee,
+    ]
+  );
+
+  const parsedDiscount = batchSummary.totalDiscount;
+  const netPatientCharge = batchSummary.totalNetPatientCharge;
+  const estimatedDoctorShare =
+    effectiveToothCount === 1 && !shareOnDiscountedFee && selectedDoctor
+      ? calculateDoctorShare(parsedFee, parsedLabCost, selectedDoctor, undefined, undefined, {
+          category: treatmentTab,
+          monthlyProductionBefore,
+        })
+      : batchSummary.totalDoctorShare;
 
   const resetWizard = () => {
     setStep('PATIENT');
     setSelectedPatientId(null);
     setSelectedTooth(null);
+    setIsBatchMode(false);
+    setSelectedTeeth([]);
+    setBatchPricingMode('PER_TOOTH');
     setSearch('');
     setValidationError({});
     setLastTrackingCode('');
+    setLastBatchTrackingCodes([]);
+    setLastSubmittedNetAmount(0);
     setSubmissionIdempotencyKey('');
     setTreatmentForm({
       title: '',
@@ -230,8 +306,68 @@ export default function Treatments() {
             ? 'EXTRACTED'
             : 'HEALTHY';
 
+  const handleToggleArchSelection = (arch: 'UPPER' | 'LOWER') => {
+    triggerHaptic('light');
+    const isPed = Boolean(selectedPatientAge?.isPediatric);
+    const nums: (string | number)[] = isPed ? ['E', 'D', 'C', 'B', 'A'] : [8, 7, 6, 5, 4, 3, 2, 1];
+    const quads = arch === 'UPPER' ? ['UR', 'UL'] : ['LR', 'LL'];
+    const archTeeth = quads.flatMap((q) =>
+      (q.endsWith('L') ? [...nums].reverse() : nums).map((num) => ({ quadrant: q, number: num }))
+    );
+    setSelectedTeeth((prev) => {
+      const existing = new Set(prev.map((t) => `${t.quadrant}${t.number}`));
+      const allPresent = archTeeth.every((t) => existing.has(`${t.quadrant}${t.number}`));
+      if (allPresent) {
+        const removeSet = new Set(archTeeth.map((t) => `${t.quadrant}${t.number}`));
+        return prev.filter((t) => !removeSet.has(`${t.quadrant}${t.number}`));
+      }
+      const merged = [...prev];
+      for (const t of archTeeth) {
+        if (!existing.has(`${t.quadrant}${t.number}`)) {
+          merged.push(t);
+        }
+      }
+      return merged;
+    });
+  };
+
+  const handleProceedBatchFromChart = () => {
+    if (selectedTeeth.length === 0) return;
+    triggerHaptic('medium');
+    setSelectedTooth(selectedTeeth[0]);
+    if (isChairsideFastMode && selectedFastServiceId) {
+      const fastSrv = services.find((s) => s.id === selectedFastServiceId);
+      if (fastSrv) {
+        setTreatmentTab(fastSrv.category);
+        selectTreatmentAndProceed(
+          fastSrv.title,
+          fastSrv.defaultFee.toLocaleString(),
+          mapCategoryToStatus(fastSrv.category),
+          fastSrv.defaultLabCost,
+          selectedTeeth[0]
+        );
+        return;
+      }
+    }
+    setStep('TREATMENT_DETAILS');
+  };
+
   const handleSelectTooth = (quadrant: string, number: string | number) => {
     const targetTooth = { quadrant, number };
+    if (isBatchMode) {
+      triggerHaptic('light');
+      const code = `${quadrant}${number}`;
+      setSelectedTeeth((prev) => {
+        const exists = prev.some((t) => `${t.quadrant}${t.number}` === code);
+        const next = exists
+          ? prev.filter((t) => `${t.quadrant}${t.number}` !== code)
+          : [...prev, targetTooth];
+        setSelectedTooth(next[0] || null);
+        return next;
+      });
+      return;
+    }
+
     setSelectedTooth(targetTooth);
     if (isChairsideFastMode && selectedFastServiceId) {
       const fastSrv = services.find((s) => s.id === selectedFastServiceId);
@@ -251,29 +387,37 @@ export default function Treatments() {
   };
 
   const handleToggleSurface = (surface: 'mesial' | 'distal' | 'occlusal' | 'buccal' | 'lingual') => {
-    if (!selectedPatientId || !selectedTooth) return;
+    if (!selectedPatientId || activeTargetTeeth.length === 0) return;
     triggerHaptic('light');
 
-    const toothNumber = `${selectedTooth.quadrant}${selectedTooth.number}`;
-    const existingState = selectedPatient?.toothStates?.find(ts => ts.toothNumber === toothNumber) || {
-      toothNumber,
-      status: 'DECAYED', 
-      surfaces: { mesial: false, distal: false, occlusal: false, buccal: false, lingual: false }
-    };
+    const primaryRef = activeTargetTeeth[0];
+    const primaryCode = `${primaryRef.quadrant}${primaryRef.number}`;
+    const primaryExisting = selectedPatient?.toothStates?.find(ts => ts.toothNumber === primaryCode);
+    const nextSurfaceVal = !(primaryExisting?.surfaces[surface] || false);
 
-    updatePatientToothState(selectedPatientId, {
-      ...existingState,
-      status: existingState.status === 'HEALTHY' ? 'DECAYED' : existingState.status,
-      surfaces: {
-        ...existingState.surfaces,
-        [surface]: !existingState.surfaces[surface]
-      }
-    });
+    for (const toothRef of activeTargetTeeth) {
+      const toothNumber = `${toothRef.quadrant}${toothRef.number}`;
+      const existingState = selectedPatient?.toothStates?.find(ts => ts.toothNumber === toothNumber) || {
+        toothNumber,
+        status: 'DECAYED',
+        surfaces: { mesial: false, distal: false, occlusal: false, buccal: false, lingual: false }
+      };
+
+      updatePatientToothState(selectedPatientId, {
+        ...existingState,
+        status: existingState.status === 'HEALTHY' ? 'DECAYED' : existingState.status,
+        surfaces: {
+          ...existingState.surfaces,
+          [surface]: nextSurfaceVal
+        }
+      });
+    }
   };
 
   const getToothSurface = (surface: 'mesial' | 'distal' | 'occlusal' | 'buccal' | 'lingual') => {
-    if (!selectedPatient || !selectedTooth) return false;
-    const toothNumber = `${selectedTooth.quadrant}${selectedTooth.number}`;
+    if (!selectedPatient || activeTargetTeeth.length === 0) return false;
+    const primaryRef = activeTargetTeeth[0];
+    const toothNumber = `${primaryRef.quadrant}${primaryRef.number}`;
     const existingState = selectedPatient?.toothStates?.find(ts => ts.toothNumber === toothNumber);
     return existingState?.surfaces[surface] || false;
   };
@@ -293,25 +437,34 @@ export default function Treatments() {
       labCost: defaultLabCost ? defaultLabCost.toLocaleString() : prev.labCost,
       discount: '',
     }));
-    
-    const toothRef = explicitTooth || selectedTooth;
-    // Optimistically update tooth status
-    if (selectedPatientId && toothRef) {
-      const toothNumber = `${toothRef.quadrant}${toothRef.number}`;
-      const existingState = selectedPatient?.toothStates?.find(ts => ts.toothNumber === toothNumber) || {
-        toothNumber,
-        status: 'HEALTHY',
-        surfaces: { mesial: false, distal: false, occlusal: false, buccal: false, lingual: false }
-      };
-      updatePatientToothState(selectedPatientId, {
-        ...existingState,
-        status
-      });
+
+    const targets = isBatchMode && selectedTeeth.length > 0
+      ? selectedTeeth
+      : explicitTooth
+        ? [explicitTooth]
+        : selectedTooth
+          ? [selectedTooth]
+          : [];
+
+    if (selectedPatientId && targets.length > 0) {
+      for (const toothRef of targets) {
+        const toothNumber = `${toothRef.quadrant}${toothRef.number}`;
+        const existingState = selectedPatient?.toothStates?.find(ts => ts.toothNumber === toothNumber) || {
+          toothNumber,
+          status: 'HEALTHY',
+          surfaces: { mesial: false, distal: false, occlusal: false, buccal: false, lingual: false }
+        };
+        updatePatientToothState(selectedPatientId, {
+          ...existingState,
+          status
+        });
+      }
     }
 
     setSubmissionIdempotencyKey(`trt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
     setValidationError({});
     setLastTrackingCode('');
+    setLastBatchTrackingCodes([]);
     setStep('PREVIEW');
   };
 
@@ -351,58 +504,79 @@ export default function Treatments() {
     triggerHaptic('success');
 
     try {
-      const toothNum = selectedTooth ? `${selectedTooth.quadrant}${selectedTooth.number}` : undefined;
       const docId = selectedDoctor.id;
       const idemKey = submissionIdempotencyKey || `trt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const targetList = activeTargetTeeth.length > 0 ? activeTargetTeeth : [null];
+      const savedTrackingCodes: string[] = [];
+      let totalBilledNet = 0;
 
-      const savedTreatment = await addTreatmentRecord(
-        {
-          patientId: selectedPatientId,
-          doctorId: docId,
-          toothNumber: toothNum,
-          title: treatmentForm.title,
-          category: treatmentTab,
-          date: new Date().toISOString(),
-          fee: parsedFee,
-          labCost: parsedLabCost,
-          discount: parsedDiscount,
-          notes: treatmentForm.notes.trim() || undefined,
-          idempotencyKey: idemKey,
-        },
-        treatmentForm.addToFinance
-      );
+      for (let idx = 0; idx < targetList.length; idx++) {
+        const toothItem = targetList[idx];
+        const toothNum = toothItem ? `${toothItem.quadrant}${toothItem.number}` : undefined;
+        const breakdown = batchSummary.items[idx] || batchSummary.items[0];
+        const itemFee = targetList.length > 1 ? breakdown.fee : parsedFee;
+        const itemDiscount = targetList.length > 1 ? breakdown.discount : parsedDiscount;
+        const itemLabCost = targetList.length > 1 ? breakdown.labCost : parsedLabCost;
+        const itemIdemKey = targetList.length > 1 ? `${idemKey}:batch:${idx}` : idemKey;
+        const nowIso = new Date().toISOString();
 
-      if (treatmentForm.addToLab) {
-        const expected = new Date(Date.now() + 7 * 86400000).toISOString();
-        await addLabOrder({
-          patientId: selectedPatientId,
-          doctorId: docId,
-          toothNumber: toothNum,
-          labName: 'لابراتوار دیجیتال پارس دنتال',
-          type: 'FIXED',
-          sentDate: new Date().toISOString(),
-          expectedDate: expected,
-          cost: parsedLabCost,
-          status: 'SENT',
-          idempotencyKey: `${idemKey}:lab`,
-        });
+        const savedTreatment = await addTreatmentRecord(
+          {
+            patientId: selectedPatientId,
+            doctorId: docId,
+            toothNumber: toothNum,
+            title: treatmentForm.title,
+            category: treatmentTab,
+            date: nowIso,
+            fee: itemFee,
+            labCost: itemLabCost,
+            discount: itemDiscount,
+            shareOnDiscountedFee: shareOnDiscountedFee || undefined,
+            notes: treatmentForm.notes.trim() || undefined,
+            idempotencyKey: itemIdemKey,
+          },
+          treatmentForm.addToFinance
+        );
+
+        if (savedTreatment.trackingCode) {
+          savedTrackingCodes.push(savedTreatment.trackingCode);
+        }
+        totalBilledNet += Math.max(0, itemFee - itemDiscount);
+
+        if (treatmentForm.addToLab) {
+          const expected = new Date(Date.now() + 7 * 86400000).toISOString();
+          await addLabOrder({
+            patientId: selectedPatientId,
+            doctorId: docId,
+            toothNumber: toothNum,
+            labName: 'لابراتوار دیجیتال پارس دنتال',
+            type: 'FIXED',
+            sentDate: nowIso,
+            expectedDate: expected,
+            cost: itemLabCost,
+            status: 'SENT',
+            idempotencyKey: targetList.length > 1 ? `${idemKey}:lab:${idx}` : `${idemKey}:lab`,
+          });
+        }
+
+        if (treatmentForm.addToImplant) {
+          const nextStage = new Date(Date.now() + 90 * 86400000).toISOString();
+          await addImplantCase({
+            patientId: selectedPatientId,
+            doctorId: docId,
+            toothNumber: toothNum || 'UR6',
+            brand: 'Straumann / Osstem',
+            stage: 'SURGERY',
+            surgeryDate: nowIso,
+            nextStageDate: nextStage,
+            idempotencyKey: targetList.length > 1 ? `${idemKey}:implant:${idx}` : `${idemKey}:implant`,
+          });
+        }
       }
 
-      if (treatmentForm.addToImplant) {
-        const nextStage = new Date(Date.now() + 90 * 86400000).toISOString();
-        await addImplantCase({
-          patientId: selectedPatientId,
-          doctorId: docId,
-          toothNumber: toothNum || 'UR6',
-          brand: 'Straumann / Osstem',
-          stage: 'SURGERY',
-          surgeryDate: new Date().toISOString(),
-          nextStageDate: nextStage,
-          idempotencyKey: `${idemKey}:implant`,
-        });
-      }
-
-      setLastTrackingCode(savedTreatment.trackingCode || '');
+      setLastTrackingCode(savedTrackingCodes[0] || '');
+      setLastBatchTrackingCodes(savedTrackingCodes);
+      setLastSubmittedNetAmount(treatmentForm.addToFinance ? totalBilledNet : 0);
       setIsConfirmModalOpen(false);
       setStep('CONFIRMATION');
     } catch (error) {
@@ -737,30 +911,139 @@ export default function Treatments() {
               </div>
             </div>
 
-            <button
-              type="button"
-              data-testid="treatments-chairside-mode-toggle"
-              onClick={() => {
-                triggerHaptic('light');
-                setIsChairsideFastMode((prev) => {
-                  const next = !prev;
-                  if (next && !selectedFastServiceId) {
-                    const firstActive = services.find((s) => s.active);
-                    if (firstActive) setSelectedFastServiceId(firstActive.id);
-                  }
-                  return next;
-                });
-              }}
-              className={cn(
-                "px-3 py-1.5 rounded-xl text-xs font-bold transition-all border whitespace-nowrap",
-                isChairsideFastMode
-                  ? "bg-teal-600 text-white border-teal-600 shadow-sm"
-                  : "bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100"
-              )}
-            >
-              {isChairsideFastMode ? 'ثبت سریع ۳ کلیکی صندلی (فعال)' : 'ثبت سریع ۳ کلیکی صندلی'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="treatments-batch-mode-toggle"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setIsBatchMode((prev) => {
+                    const next = !prev;
+                    if (!next) {
+                      setSelectedTeeth([]);
+                    } else if (selectedTooth && selectedTeeth.length === 0) {
+                      setSelectedTeeth([selectedTooth]);
+                    }
+                    return next;
+                  });
+                }}
+                className={cn(
+                  "px-3 py-1.5 rounded-xl text-xs font-bold transition-all border whitespace-nowrap flex items-center gap-1.5",
+                  isBatchMode
+                    ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                    : "bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100"
+                )}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                {isBatchMode ? 'ثبت گروهی دندان‌ها (فعال)' : 'ثبت گروهی دندان‌ها'}
+              </button>
+
+              <button
+                type="button"
+                data-testid="treatments-chairside-mode-toggle"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setIsChairsideFastMode((prev) => {
+                    const next = !prev;
+                    if (next && !selectedFastServiceId) {
+                      const firstActive = services.find((s) => s.active);
+                      if (firstActive) setSelectedFastServiceId(firstActive.id);
+                    }
+                    return next;
+                  });
+                }}
+                className={cn(
+                  "px-3 py-1.5 rounded-xl text-xs font-bold transition-all border whitespace-nowrap",
+                  isChairsideFastMode
+                    ? "bg-teal-600 text-white border-teal-600 shadow-sm"
+                    : "bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100"
+                )}
+              >
+                {isChairsideFastMode ? 'ثبت سریع ۳ کلیکی صندلی (فعال)' : 'ثبت سریع ۳ کلیکی صندلی'}
+              </button>
+            </div>
           </div>
+
+          {isBatchMode && (
+            <div
+              data-testid="treatments-batch-selection-bar"
+              className="bg-indigo-50/80 dark:bg-indigo-950/35 border border-indigo-200 dark:border-indigo-800 rounded-2xl p-3 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-black text-indigo-900 dark:text-indigo-200">
+                    انتخاب گروهی دندان‌ها ({toPersianDigits(selectedTeeth.length)} دندان)
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="batch-select-upper-arch"
+                    onClick={() => handleToggleArchSelection('UPPER')}
+                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-700 text-[11px] font-bold text-indigo-700 dark:text-indigo-300"
+                  >
+                    فک بالا
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="batch-select-lower-arch"
+                    onClick={() => handleToggleArchSelection('LOWER')}
+                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-700 text-[11px] font-bold text-indigo-700 dark:text-indigo-300"
+                  >
+                    فک پایین
+                  </button>
+                  {selectedTeeth.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="batch-clear-selection"
+                      onClick={() => {
+                        setSelectedTeeth([]);
+                        setSelectedTooth(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-[11px] font-bold text-rose-700 dark:text-rose-300"
+                    >
+                      پاک کردن
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {selectedTeeth.length > 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {selectedTeeth.map((t) => {
+                      const code = `${t.quadrant}${t.number}`;
+                      return (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() => handleSelectTooth(t.quadrant, t.number)}
+                          className="inline-flex items-center gap-1 pl-1.5 pr-1 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-700"
+                          title="حذف از انتخاب گروهی"
+                        >
+                          <PalmerToothBadge toothCode={code} />
+                          <X className="w-3 h-3 text-slate-400 hover:text-rose-500" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="treatments-batch-proceed-btn"
+                    onClick={handleProceedBatchFromChart}
+                    className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-sm flex items-center gap-1.5 shrink-0"
+                  >
+                    <span>ادامه ثبت گروهی ({toPersianDigits(selectedTeeth.length)} دندان)</span>
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <p className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80">
+                  روی چارت زیر، دندان‌های موردنظر را یکی‌یکی لمس کنید یا فک بالا/پایین را انتخاب نمایید، سپس دکمه «ادامه ثبت گروهی» را بزنید.
+                </p>
+              )}
+            </div>
+          )}
 
           {isChairsideFastMode && (
             <div
@@ -769,7 +1052,9 @@ export default function Treatments() {
             >
               <div className="flex items-center justify-between text-xs">
                 <span className="font-black text-teal-900 dark:text-teal-200">
-                  گام ۱: خدمت پرکاربرد را انتخاب کنید · گام ۲: روی دندان در چارت بزنید
+                  {isBatchMode
+                    ? 'گام ۱: خدمت را انتخاب کنید · گام ۲: دندان‌ها را انتخاب کرده و «ادامه ثبت گروهی» را بزنید'
+                    : 'گام ۱: خدمت پرکاربرد را انتخاب کنید · گام ۲: روی دندان در چارت بزنید'}
                 </span>
               </div>
               <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
@@ -803,9 +1088,11 @@ export default function Treatments() {
           
           <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm ring-1 ring-slate-900/5 p-2 overflow-hidden">
             <p className="text-center text-[10px] font-bold text-slate-500 mb-2 mt-1">
-              {isChairsideFastMode && selectedFastServiceId
-                ? 'اکنون روی دندان هدف بزنید تا مستقیماً به پیش‌نمایش ثبت نهایی بروید'
-                : 'یک دندان را برای درمان انتخاب کنید'}
+              {isBatchMode
+                ? 'روی هر دندان کلیک کنید تا به لیست انتخاب گروهی اضافه یا کم شود'
+                : isChairsideFastMode && selectedFastServiceId
+                  ? 'اکنون روی دندان هدف بزنید تا مستقیماً به پیش‌نمایش ثبت نهایی بروید'
+                  : 'یک دندان را برای درمان انتخاب کنید'}
             </p>
             <DentalChart 
               onToothClick={(quadrant, number, surface) => {
@@ -838,7 +1125,8 @@ export default function Treatments() {
                 }
                 handleSelectTooth(quadrant, number);
               }}
-              selectedTooth={selectedTooth}
+              selectedTooth={isBatchMode ? null : selectedTooth}
+              selectedTeeth={isBatchMode ? selectedTeeth : []}
               toothStates={selectedPatient?.toothStates}
               toothTreatmentCounts={toothTreatmentCounts}
               treatmentRecords={selectedPatientTreatments}
@@ -852,14 +1140,26 @@ export default function Treatments() {
       )}
 
       {/* STEP 3: TREATMENT DETAILS */}
-      {step === 'TREATMENT_DETAILS' && selectedTooth && (
+      {step === 'TREATMENT_DETAILS' && activeTargetTeeth.length > 0 && (
         <div className="animate-in fade-in slide-in-from-right-4">
           <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm ring-1 ring-slate-900/5 mb-3">
             <div className="flex items-center justify-between gap-2 mb-3">
               <div>
-                <h3 className="text-sm font-black text-slate-900 dark:text-white mb-0.5 flex items-center gap-2">
-                  <span>دندان انتخاب‌شده:</span>
-                  <PalmerToothBadge toothCode={`${selectedTooth.quadrant}${selectedTooth.number}`} showDescription size="md" />
+                <h3 className="text-sm font-black text-slate-900 dark:text-white mb-0.5 flex flex-wrap items-center gap-2">
+                  <span>{isMultiToothBatch ? `دندان‌های گروهی (${toPersianDigits(activeTargetTeeth.length)} دندان):` : 'دندان انتخاب‌شده:'}</span>
+                  {isMultiToothBatch ? (
+                    activeTargetTeeth.map((t) => (
+                      <React.Fragment key={`${t.quadrant}${t.number}`}>
+                        <PalmerToothBadge toothCode={`${t.quadrant}${t.number}`} />
+                      </React.Fragment>
+                    ))
+                  ) : (
+                    <PalmerToothBadge
+                      toothCode={`${activeTargetTeeth[0].quadrant}${activeTargetTeeth[0].number}`}
+                      showDescription
+                      size="md"
+                    />
+                  )}
                 </h3>
                 <p className="text-[10px] text-slate-500">نوع درمان و سطوح درگیر را انتخاب کنید</p>
               </div>
@@ -873,7 +1173,9 @@ export default function Treatments() {
               <div className="flex items-center justify-between mb-1.5">
                 <span className="text-[11px] font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                   <span>سابقه بالینی ثبت‌شده روی دندان</span>
-                  <PalmerToothBadge toothCode={`${selectedTooth.quadrant}${selectedTooth.number}`} />
+                  {activeTargetTeeth[0] && (
+                    <PalmerToothBadge toothCode={`${activeTargetTeeth[0].quadrant}${activeTargetTeeth[0].number}`} />
+                  )}
                 </span>
                 <span className="text-[10px] font-bold text-teal-600 dark:text-teal-400 tabular-nums">
                   {toPersianDigits(selectedToothHistory.length)} مورد
@@ -1024,17 +1326,76 @@ export default function Treatments() {
                 <span className="text-[11px] text-slate-500">بیمار:</span>
                 <span className="text-xs font-bold text-slate-900 dark:text-white">{selectedPatient?.firstName} {selectedPatient?.lastName}</span>
               </div>
-              {selectedTooth && (
+              {isMultiToothBatch ? (
+                <div className="flex justify-between items-start gap-2">
+                  <span className="text-[11px] text-slate-500 shrink-0">دندان‌های انتخاب‌شده:</span>
+                  <div className="flex flex-wrap justify-end gap-1" data-testid="preview-batch-teeth-list">
+                    {activeTargetTeeth.map((t) => (
+                      <React.Fragment key={`${t.quadrant}${t.number}`}>
+                        <PalmerToothBadge toothCode={`${t.quadrant}${t.number}`} />
+                      </React.Fragment>
+                    ))}
+                  </div>
+                </div>
+              ) : selectedTooth ? (
                 <div className="flex justify-between items-center">
                   <span className="text-[11px] text-slate-500">دندان:</span>
                   <PalmerToothBadge toothCode={`${selectedTooth.quadrant}${selectedTooth.number}`} showDescription />
                 </div>
-              )}
+              ) : null}
               <div className="flex justify-between items-center">
                 <span className="text-[11px] text-slate-500">عنوان درمان:</span>
-                <span className="text-xs font-bold text-teal-600">{treatmentForm.title || 'ثبت نشده'}</span>
+                <span className="text-xs font-bold text-teal-600">
+                  {treatmentForm.title || 'ثبت نشده'}
+                  {isMultiToothBatch ? ` (${toPersianDigits(effectiveToothCount)} دندان)` : ''}
+                </span>
               </div>
             </div>
+
+            {isMultiToothBatch && (
+              <div
+                data-testid="batch-pricing-mode-box"
+                className="mb-4 p-3 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 space-y-2"
+              >
+                <p className="text-[11px] font-black text-indigo-900 dark:text-indigo-200">
+                  نحوه محاسبه تعرفه گروهی ({toPersianDigits(effectiveToothCount)} دندان):
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-testid="batch-pricing-per-tooth"
+                    onClick={() => setBatchPricingMode('PER_TOOTH')}
+                    className={cn(
+                      'py-2 px-2.5 rounded-xl text-[11px] font-bold border transition-colors',
+                      batchPricingMode === 'PER_TOOTH'
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-indigo-200 dark:border-indigo-700'
+                    )}
+                  >
+                    تعرفه برای هر دندان (×{toPersianDigits(effectiveToothCount)})
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="batch-pricing-split-total"
+                    onClick={() => setBatchPricingMode('SPLIT_TOTAL')}
+                    className={cn(
+                      'py-2 px-2.5 rounded-xl text-[11px] font-bold border transition-colors',
+                      batchPricingMode === 'SPLIT_TOTAL'
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-indigo-200 dark:border-indigo-700'
+                    )}
+                  >
+                    مبلغ کل پکیج (سرشکن دقیق)
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-indigo-900 dark:text-indigo-200 pt-1">
+                  <span>جمع کل گروهی:</span>
+                  <span data-testid="batch-total-fee-preview" className="font-black tabular-nums">
+                    {toPersianDigits(batchSummary.totalFee.toLocaleString())} تومان
+                  </span>
+                </div>
+              </div>
+            )}
 
             <div className="space-y-4">
               {(!canRecordTreatments || validationError.permission) && (
@@ -1167,19 +1528,32 @@ export default function Treatments() {
                 </div>
               </div>
 
-              {selectedDoctor && parsedFee > 0 && (
-                <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-900/20 border border-indigo-100 dark:border-indigo-800/40 flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-[11px] font-bold text-indigo-800 dark:text-indigo-200">
-                      سهم {selectedDoctor.name} از این کارکرد • مبلغ خالص بیمار: {toPersianDigits(netPatientCharge.toLocaleString())} تومان
-                    </p>
-                    <p className="text-[10px] text-indigo-600/80 dark:text-indigo-300/80">
-                      مستقل از بدهی یا نحوه پرداخت بیمار محاسبه می‌شود
+              {selectedDoctor && (parsedFee > 0 || batchSummary.totalFee > 0) && (
+                <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-900/20 border border-indigo-100 dark:border-indigo-800/40 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] font-bold text-indigo-800 dark:text-indigo-200">
+                        سهم {selectedDoctor.name} از {isMultiToothBatch ? `کارکرد گروهی (${toPersianDigits(effectiveToothCount)} دندان)` : 'این کارکرد'} • مبلغ خالص بیمار: {toPersianDigits(netPatientCharge.toLocaleString())} تومان
+                      </p>
+                      <p className="text-[10px] text-indigo-600/80 dark:text-indigo-300/80">
+                        مستقل از بدهی یا نحوه پرداخت بیمار محاسبه می‌شود
+                      </p>
+                    </div>
+                    <p data-testid="preview-doctor-share-total" className="text-sm font-black text-indigo-700 dark:text-indigo-300 tabular-nums shrink-0">
+                      {toPersianDigits(estimatedDoctorShare.toLocaleString())} تومان
                     </p>
                   </div>
-                  <p className="text-sm font-black text-indigo-700 dark:text-indigo-300 tabular-nums shrink-0">
-                    {toPersianDigits(estimatedDoctorShare.toLocaleString())} تومان
-                  </p>
+                  {parsedDiscount > 0 && (
+                    <label className="flex items-center gap-2 text-[11px] font-bold text-indigo-800 dark:text-indigo-200 pt-1 border-t border-indigo-200/60 dark:border-indigo-800/50 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={shareOnDiscountedFee}
+                        onChange={(e) => setShareOnDiscountedFee(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded text-indigo-600"
+                      />
+                      محاسبه سهم پزشک از مبلغ پس از کسر تخفیف ({toPersianDigits(netPatientCharge.toLocaleString())} تومان)
+                    </label>
+                  )}
                 </div>
               )}
 
@@ -1273,9 +1647,13 @@ export default function Treatments() {
           <div className="w-16 h-16 bg-teal-100 dark:bg-teal-900/40 text-teal-600 rounded-full flex items-center justify-center mb-4">
             <Check className="w-8 h-8" />
           </div>
-          <h2 className="text-lg font-black text-slate-900 dark:text-white mb-2">درمان با موفقیت ثبت شد</h2>
+          <h2 className="text-lg font-black text-slate-900 dark:text-white mb-2">
+            {lastBatchTrackingCodes.length > 1
+              ? `${toPersianDigits(lastBatchTrackingCodes.length)} درمان گروهی با موفقیت ثبت شد`
+              : 'درمان با موفقیت ثبت شد'}
+          </h2>
           {lastTrackingCode && (
-            <div className="mb-4 px-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center gap-2">
+            <div className="mb-3 px-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center gap-2">
               <Hash className="w-4 h-4 text-teal-600 shrink-0" />
               <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">کد پیگیری عملیات:</span>
               <span
@@ -1287,18 +1665,47 @@ export default function Treatments() {
               </span>
             </div>
           )}
-          <p className="text-xs text-slate-500 mb-6 text-center max-w-xs">
+          {lastBatchTrackingCodes.length > 1 && (
+            <div
+              data-testid="batch-tracking-codes-list"
+              className="mb-3 flex flex-wrap justify-center gap-1.5 max-w-sm"
+              dir="ltr"
+            >
+              {lastBatchTrackingCodes.map((code) => (
+                <span
+                  key={code}
+                  className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 font-mono text-[10px] font-bold text-slate-600 dark:text-slate-300"
+                >
+                  {code}
+                </span>
+              ))}
+            </div>
+          )}
+          <p className="text-xs text-slate-500 mb-5 text-center max-w-xs">
             اطلاعات درمانی با موفقیت ذخیره شد.
             {treatmentForm.addToFinance && ' مبلغ خالص به پرونده مالی افزوده شد.'}
             {treatmentForm.addToLab && ' پرونده لابراتوار در لیست قرار گرفت.'}
             {treatmentForm.addToImplant && ' پیگیری ایمپلنت فعال شد.'}
           </p>
+
+          {canViewFinance && selectedPatientId && lastSubmittedNetAmount > 0 && (
+            <button
+              type="button"
+              data-testid="treatments-open-payment-btn"
+              onClick={() => setIsPaymentModalOpen(true)}
+              className="w-full max-w-xs mb-2.5 px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2 transition-colors"
+            >
+              <CreditCard className="w-4 h-4" />
+              دریافت فوری وجه ({toPersianDigits(lastSubmittedNetAmount.toLocaleString())} تومان)
+            </button>
+          )}
           
           <div className="flex gap-2 w-full max-w-xs">
             <button
               onClick={() => {
                 setValidationError({});
                 setLastTrackingCode('');
+                setLastBatchTrackingCodes([]);
                 setSubmissionIdempotencyKey('');
                 setStep('CHART');
               }}
@@ -1341,9 +1748,13 @@ export default function Treatments() {
                   <span className="text-slate-500">عنوان:</span>
                   <span className="font-bold text-teal-600">{treatmentForm.title}</span>
                 </div>
-                <div className="flex justify-between items-center text-xs">
+                <div className="flex justify-between items-center text-xs gap-2">
                   <span className="text-slate-500">دندان:</span>
-                  {selectedTooth ? (
+                  {isMultiToothBatch ? (
+                    <span className="font-bold text-indigo-600 dark:text-indigo-300">
+                      {toPersianDigits(effectiveToothCount)} دندان ({activeTargetTeeth.map((t) => `${t.quadrant}${t.number}`).join('، ')})
+                    </span>
+                  ) : selectedTooth ? (
                     <PalmerToothBadge toothCode={`${selectedTooth.quadrant}${selectedTooth.number}`} showDescription />
                   ) : (
                     <span>—</span>
@@ -1407,6 +1818,14 @@ export default function Treatments() {
             </div>
           </div>
         </div>
+      )}
+
+      {isPaymentModalOpen && selectedPatientId && (
+        <PaymentModal
+          patientId={selectedPatientId}
+          defaultAmount={lastSubmittedNetAmount}
+          onClose={() => setIsPaymentModalOpen(false)}
+        />
       )}
     </div>
   );

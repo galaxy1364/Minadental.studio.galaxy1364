@@ -19,7 +19,7 @@ import {
   Sliders,
 } from 'lucide-react';
 import { cn, toPersianDigits, triggerHaptic } from '../utils';
-import { formatJalaliShort } from '../utils/financeEngine';
+import { formatJalaliShort, parseNumericInput } from '../utils/financeEngine';
 import { formatPalmerUnicode, printOfficialClinicReport } from '../utils/exportPrint';
 import { ImplantLifecycle } from '../types';
 import { PalmerToothBadge } from '../components/PalmerToothBadge';
@@ -116,7 +116,7 @@ export default function Implants() {
     setIsSubmittingCase(true);
     try {
       triggerHaptic('success');
-      const nextDays = Math.max(1, parseInt(form.nextDays, 10) || 60);
+      const nextDays = Math.max(1, parseNumericInput(form.nextDays) || 60);
       await addImplantCase({
         patientId: form.patientId,
         doctorId: form.doctorId || doctors[0]?.id,
@@ -368,10 +368,11 @@ export default function Implants() {
                 هیلینگ فک بالا (روز)
               </label>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 value={protocolSettings.upperJawHealingDays}
                 onChange={(e) =>
-                  setProtocolSettings((p) => ({ ...p, upperJawHealingDays: Math.max(14, parseInt(e.target.value, 10) || 90) }))
+                  setProtocolSettings((p) => ({ ...p, upperJawHealingDays: Math.max(14, parseNumericInput(e.target.value) || 90) }))
                 }
                 className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-black text-center"
               />
@@ -381,10 +382,11 @@ export default function Implants() {
                 هیلینگ فک پایین (روز)
               </label>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 value={protocolSettings.lowerJawHealingDays}
                 onChange={(e) =>
-                  setProtocolSettings((p) => ({ ...p, lowerJawHealingDays: Math.max(14, parseInt(e.target.value, 10) || 60) }))
+                  setProtocolSettings((p) => ({ ...p, lowerJawHealingDays: Math.max(14, parseNumericInput(e.target.value) || 60) }))
                 }
                 className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-black text-center"
               />
@@ -394,10 +396,11 @@ export default function Implants() {
                 فاصله قالب‌گیری تا روکش (روز)
               </label>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 value={protocolSettings.impressionToCrownDays}
                 onChange={(e) =>
-                  setProtocolSettings((p) => ({ ...p, impressionToCrownDays: Math.max(3, parseInt(e.target.value, 10) || 14) }))
+                  setProtocolSettings((p) => ({ ...p, impressionToCrownDays: Math.max(3, parseNumericInput(e.target.value) || 14) }))
                 }
                 className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-black text-center"
               />
@@ -407,10 +410,11 @@ export default function Implants() {
                 یادآوری پیش از موعد (روز قبل)
               </label>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 value={protocolSettings.reminderDaysBefore}
                 onChange={(e) =>
-                  setProtocolSettings((p) => ({ ...p, reminderDaysBefore: Math.max(1, parseInt(e.target.value, 10) || 3) }))
+                  setProtocolSettings((p) => ({ ...p, reminderDaysBefore: Math.max(1, parseNumericInput(e.target.value) || 3) }))
                 }
                 className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-black text-center"
               />
@@ -719,9 +723,8 @@ export default function Implants() {
                 <div>
                   <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">یادآوری مرحله بعد (روز)</label>
                   <input
-                    type="number"
-                    min={1}
-                    max={240}
+                    type="text"
+                    inputMode="numeric"
                     value={form.nextDays}
                     onChange={(e) => setForm((p) => ({ ...p, nextDays: e.target.value }))}
                     className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-center"

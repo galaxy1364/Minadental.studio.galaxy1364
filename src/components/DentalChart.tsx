@@ -51,6 +51,7 @@ export type ArchViewFilter = 'ALL' | 'UPPER' | 'LOWER' | 'RIGHT' | 'LEFT';
 export interface DentalChartProps {
   onToothClick?: (quadrant: string, number: string | number, surface?: string) => void;
   selectedTooth?: { quadrant: string; number: string | number } | null;
+  selectedTeeth?: Array<{ quadrant: string; number: string | number }>;
   toothStates?: ToothState[];
   toothTreatmentCounts?: Record<string, number>;
   treatmentRecords?: TreatmentRecord[];
@@ -99,6 +100,7 @@ interface SynthesizedToothVisual {
 export function DentalChart({
   onToothClick,
   selectedTooth,
+  selectedTeeth = [],
   toothStates = [],
   toothTreatmentCounts = {},
   treatmentRecords = [],
@@ -1019,9 +1021,19 @@ export function DentalChart({
     );
   };
 
+  const selectedTeethCodeSet = useMemo(() => {
+    const set = new Set<string>();
+    if (selectedTooth) {
+      set.add(`${selectedTooth.quadrant}${selectedTooth.number}`);
+    }
+    for (const item of selectedTeeth) {
+      set.add(`${item.quadrant}${item.number}`);
+    }
+    return set;
+  }, [selectedTooth, selectedTeeth]);
+
   const renderTooth = (quadrant: PalmerQuadrant, number: string | number) => {
-    const isSelected =
-      selectedTooth?.quadrant === quadrant && String(selectedTooth?.number) === String(number);
+    const isSelected = selectedTeethCodeSet.has(`${quadrant}${number}`);
     const isUpper = quadrant.startsWith('U');
     const visual = getToothVisual(quadrant, number);
     const isSymbolMatch = doesVisualMatchSymbol(visual, selectedSymbolId);
@@ -1165,8 +1177,7 @@ export function DentalChart({
       </div>
       <div className="grid grid-cols-4 gap-1" dir="ltr">
         {items.map((num) => {
-          const isSelected =
-            selectedTooth?.quadrant === quadrant && String(selectedTooth?.number) === String(num);
+          const isSelected = selectedTeethCodeSet.has(`${quadrant}${num}`);
           const visual = getToothVisual(quadrant, num);
           const btnBracket =
             quadrant === 'UR'

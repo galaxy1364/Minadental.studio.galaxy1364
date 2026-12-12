@@ -34,6 +34,30 @@ export const DEFAULT_DOCTOR_TIERED_RATES: DoctorTierRule[] = [
   { upTo: null, percent: 55 },
 ];
 
+export const MAX_SAFE_MONEY_TOMAN = 9_999_999_999_999;
+
+/**
+ * Safely coerces any numeric/unknown input to a finite non-negative integer in Toman.
+ * Prevents NaN, Infinity, -Infinity, and IEEE-754 decimal leakage.
+ */
+export function safeMoneyInt(val: unknown): number {
+  const num = typeof val === 'string' ? parseNumericInput(val) : Number(val);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.min(MAX_SAFE_MONEY_TOMAN, Math.round(num));
+}
+
+/**
+ * Distributes an integer Toman amount across `count` items without losing or creating a single Toman.
+ * Guarantees sum(result) === safeMoneyInt(totalAmount).
+ */
+export function allocateExactAmountAcrossItems(totalAmount: number, count: number): number[] {
+  const safeCount = Math.max(1, Math.min(500, Math.round(Number.isFinite(count) ? count : 1)));
+  const safeTotal = safeMoneyInt(totalAmount);
+  const base = Math.floor(safeTotal / safeCount);
+  const remainder = safeTotal - base * safeCount;
+  return Array.from({ length: safeCount }, (_, idx) => (idx < remainder ? base + 1 : base));
+}
+
 export function getMonthlyDoctorProductionBefore(
   records: TreatmentRecord[],
   doctorId: string,
@@ -60,8 +84,8 @@ export function getMonthlyDoctorProductionBefore(
     } catch {
       return sum;
     }
-    if (excludeRecordId ? d.getTime() > refTs : d.getTime() > refTs) return sum;
-    return sum + Math.max(0, Number(rec.fee) || 0);
+    if (d.getTime() > refTs) return sum;
+    return sum + safeMoneyInt(rec.fee);
   }, 0);
 }
 
@@ -78,30 +102,39 @@ export function calculateDoctorShare(
   context?: {
     category?: TreatmentRecord['category'];
     monthlyProductionBefore?: number;
+    discount?: number;
+    shareOnDiscountedFee?: boolean;
   }
 ): number {
-  const safeFee = Math.max(0, Number(fee) || 0);
-  const safeLab = Math.max(0, Number(labCost) || 0);
+  const rawFee = safeMoneyInt(fee);
+  const safeDiscount = context?.shareOnDiscountedFee
+    ? Math.min(rawFee, safeMoneyInt(context.discount))
+    : 0;
+  const safeFee = Math.max(0, rawFee - safeDiscount);
+  const safeLab = safeMoneyInt(labCost);
   const model = overrideModel || doctor.shareModel;
 
   if (model === 'FIXED_PER_PROCEDURE') {
-    return Math.max(0, Math.round(fixedDoctorFee ?? doctor.defaultFixedFee ?? 0));
+    return safeMoneyInt(fixedDoctorFee ?? doctor.defaultFixedFee ?? 0);
   }
 
   if (model === 'NET_AFTER_LAB_HALF') {
     const netBase = Math.max(0, safeFee - safeLab);
-    const pct = doctor.sharePercent > 0 ? doctor.sharePercent : 50;
+    const rawPct = Number(doctor.sharePercent);
+    const pct =
+      Number.isFinite(rawPct) && rawPct > 0 ? Math.max(0, Math.min(100, rawPct)) : 50;
     return Math.round((netBase * pct) / 100);
   }
 
   if (model === 'CATEGORY_PERCENTAGE') {
     const category = context?.category || 'GENERAL';
-    const rawPct =
+    const rawPct = Number(
       doctor.categoryRates?.[category] ??
-      DEFAULT_DOCTOR_CATEGORY_RATES[category] ??
-      doctor.sharePercent ??
-      50;
-    const pct = Math.max(0, Math.min(100, Number(rawPct) || 0));
+        DEFAULT_DOCTOR_CATEGORY_RATES[category] ??
+        doctor.sharePercent ??
+        50
+    );
+    const pct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 50;
     const base = doctor.deductLabCost ? Math.max(0, safeFee - safeLab) : safeFee;
     return Math.round((base * pct) / 100);
   }
@@ -109,9 +142,10 @@ export function calculateDoctorShare(
   if (model === 'HYBRID_FIXED_PLUS_PERCENT') {
     const base = doctor.deductLabCost ? Math.max(0, safeFee - safeLab) : safeFee;
     if (base <= 0) return 0;
-    const fixedFloor = Math.max(0, Math.min(base, Number(doctor.hybridBaseFee) || 0));
+    const fixedFloor = Math.min(base, safeMoneyInt(doctor.hybridBaseFee));
     const excess = Math.max(0, base - fixedFloor);
-    const pct = Math.max(0, Math.min(100, Number(doctor.sharePercent) || 0));
+    const rawPct = Number(doctor.sharePercent);
+    const pct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 0;
     return Math.round(fixedFloor + (excess * pct) / 100);
   }
 
@@ -127,21 +161,24 @@ export function calculateDoctorShare(
       if (a.upTo == null && b.upTo == null) return 0;
       if (a.upTo == null) return 1;
       if (b.upTo == null) return -1;
-      return a.upTo - b.upTo;
+      const aCap = Number.isFinite(a.upTo) ? a.upTo : Number.MAX_SAFE_INTEGER;
+      const bCap = Number.isFinite(b.upTo) ? b.upTo : Number.MAX_SAFE_INTEGER;
+      return aCap - bCap;
     });
 
-    let cursor = Math.max(0, Number(context?.monthlyProductionBefore) || 0);
+    let cursor = safeMoneyInt(context?.monthlyProductionBefore);
     let share = 0;
 
     for (const tier of sortedTiers) {
       if (remainingBase <= 0) break;
-      const pct = Math.max(0, Math.min(100, Number(tier.percent) || 0));
+      const rawPct = Number(tier.percent);
+      const pct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 0;
       if (tier.upTo == null) {
         share += (remainingBase * pct) / 100;
         remainingBase = 0;
         break;
       }
-      const cap = Math.max(0, Number(tier.upTo) || 0);
+      const cap = safeMoneyInt(tier.upTo);
       if (cursor >= cap) continue;
       const room = cap - cursor;
       const slice = Math.min(remainingBase, room);
@@ -151,7 +188,8 @@ export function calculateDoctorShare(
     }
 
     if (remainingBase > 0 && sortedTiers.length > 0) {
-      const lastPct = Math.max(0, Math.min(100, Number(sortedTiers[sortedTiers.length - 1].percent) || 0));
+      const rawLast = Number(sortedTiers[sortedTiers.length - 1].percent);
+      const lastPct = Number.isFinite(rawLast) ? Math.max(0, Math.min(100, rawLast)) : 0;
       share += (remainingBase * lastPct) / 100;
     }
 
@@ -160,8 +198,186 @@ export function calculateDoctorShare(
 
   // PERCENTAGE model
   const base = doctor.deductLabCost ? Math.max(0, safeFee - safeLab) : safeFee;
-  const pct = Math.max(0, Math.min(100, doctor.sharePercent || 0));
+  const rawPct = Number(doctor.sharePercent);
+  const pct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 0;
   return Math.round((base * pct) / 100);
+}
+
+export interface BatchTreatmentBreakdownItem {
+  index: number;
+  fee: number;
+  discount: number;
+  labCost: number;
+  netPatientCharge: number;
+  doctorShare: number;
+}
+
+export interface BatchTreatmentSummary {
+  items: BatchTreatmentBreakdownItem[];
+  totalFee: number;
+  totalDiscount: number;
+  totalLabCost: number;
+  totalNetPatientCharge: number;
+  totalDoctorShare: number;
+}
+
+/**
+ * Computes an exact, zero-drift integer breakdown for multi-tooth batch treatment entry.
+ * - `PER_TOOTH`: entered fee is applied per tooth; discount & lab cost are distributed across teeth.
+ * - `SPLIT_TOTAL`: entered fee is the total package fee and is cleanly split across teeth (sum === total).
+ */
+export function calculateBatchTreatmentTotals(params: {
+  toothCount: number;
+  feeInput: number;
+  pricingMode: 'PER_TOOTH' | 'SPLIT_TOTAL';
+  totalDiscountInput: number;
+  totalLabCostInput: number;
+  doctor: DoctorProfile | null;
+  category: TreatmentRecord['category'];
+  monthlyProductionBefore: number;
+  shareOnDiscountedFee?: boolean;
+}): BatchTreatmentSummary {
+  const count = Math.max(1, Math.min(32, Math.round(Number.isFinite(params.toothCount) ? params.toothCount : 1)));
+  const rawFee = safeMoneyInt(params.feeInput);
+  const totalFee = params.pricingMode === 'PER_TOOTH' ? rawFee * count : rawFee;
+  const fees =
+    params.pricingMode === 'PER_TOOTH'
+      ? Array.from({ length: count }, () => rawFee)
+      : allocateExactAmountAcrossItems(totalFee, count);
+
+  const clampedDiscount = Math.min(totalFee, safeMoneyInt(params.totalDiscountInput));
+  const discounts = allocateExactAmountAcrossItems(clampedDiscount, count).map((d, i) =>
+    Math.min(fees[i], d)
+  );
+  const labCosts = allocateExactAmountAcrossItems(safeMoneyInt(params.totalLabCostInput), count);
+
+  let runningProduction = safeMoneyInt(params.monthlyProductionBefore);
+  const items: BatchTreatmentBreakdownItem[] = [];
+  let totalDoctorShare = 0;
+  let totalNetPatientCharge = 0;
+  let actualTotalDiscount = 0;
+  let actualTotalLabCost = 0;
+
+  for (let i = 0; i < count; i++) {
+    const fee = fees[i];
+    const discount = discounts[i];
+    const labCost = labCosts[i];
+    const netPatientCharge = Math.max(0, fee - discount);
+    const doctorShare = params.doctor
+      ? calculateDoctorShare(fee, labCost, params.doctor, undefined, undefined, {
+          category: params.category,
+          monthlyProductionBefore: runningProduction,
+          discount,
+          shareOnDiscountedFee: params.shareOnDiscountedFee,
+        })
+      : 0;
+    runningProduction += fee;
+    totalDoctorShare += doctorShare;
+    totalNetPatientCharge += netPatientCharge;
+    actualTotalDiscount += discount;
+    actualTotalLabCost += labCost;
+
+    items.push({
+      index: i,
+      fee,
+      discount,
+      labCost,
+      netPatientCharge,
+      doctorShare,
+    });
+  }
+
+  return {
+    items,
+    totalFee,
+    totalDiscount: actualTotalDiscount,
+    totalLabCost: actualTotalLabCost,
+    totalNetPatientCharge,
+    totalDoctorShare,
+  };
+}
+
+export interface SplitPaymentValidationResult {
+  valid: boolean;
+  error: string | null;
+  totalAmount: number;
+  primaryAmount: number;
+  secondaryAmount: number;
+  remainingDebtAfter: number;
+  overpaymentAmount: number;
+}
+
+export function validateSplitPayment(params: {
+  primaryAmount: number;
+  primaryMethod: 'CASH' | 'CARD' | 'TRANSFER' | 'CHEQUE';
+  enableSplit: boolean;
+  secondaryAmount: number;
+  secondaryMethod: 'CASH' | 'CARD' | 'TRANSFER';
+  currentRemainingDebt: number;
+}): SplitPaymentValidationResult {
+  const primary = safeMoneyInt(params.primaryAmount);
+  const secondary = params.enableSplit ? safeMoneyInt(params.secondaryAmount) : 0;
+  const currentDebt = safeMoneyInt(params.currentRemainingDebt);
+
+  if (primary <= 0) {
+    return {
+      valid: false,
+      error: 'مبلغ اصلی دریافتی باید بزرگ‌تر از صفر باشد.',
+      totalAmount: 0,
+      primaryAmount: 0,
+      secondaryAmount: 0,
+      remainingDebtAfter: currentDebt,
+      overpaymentAmount: 0,
+    };
+  }
+  if (params.enableSplit && secondary <= 0) {
+    return {
+      valid: false,
+      error: 'در پرداخت ترکیبی، مبلغ بخش دوم نیز باید بزرگ‌تر از صفر باشد.',
+      totalAmount: primary,
+      primaryAmount: primary,
+      secondaryAmount: 0,
+      remainingDebtAfter: Math.max(0, currentDebt - primary),
+      overpaymentAmount: Math.max(0, primary - currentDebt),
+    };
+  }
+  if (params.enableSplit && params.primaryMethod === 'CHEQUE') {
+    return {
+      valid: false,
+      error: 'پرداخت ترکیبی فقط برای روش‌های نقدی، کارت‌خوان و کارت‌به‌کارت پشتیبانی می‌شود.',
+      totalAmount: primary,
+      primaryAmount: primary,
+      secondaryAmount: 0,
+      remainingDebtAfter: currentDebt,
+      overpaymentAmount: 0,
+    };
+  }
+  if (params.enableSplit && params.primaryMethod === params.secondaryMethod) {
+    return {
+      valid: false,
+      error: 'برای پرداخت ترکیبی دو روش پرداخت متفاوت انتخاب کنید.',
+      totalAmount: primary + secondary,
+      primaryAmount: primary,
+      secondaryAmount: secondary,
+      remainingDebtAfter: Math.max(0, currentDebt - (primary + secondary)),
+      overpaymentAmount: Math.max(0, primary + secondary - currentDebt),
+    };
+  }
+
+  const total = primary + secondary;
+  const effectiveImmediateSettlement = params.primaryMethod === 'CHEQUE' ? 0 : total;
+  const remainingDebtAfter = Math.max(0, currentDebt - effectiveImmediateSettlement);
+  const overpaymentAmount = Math.max(0, effectiveImmediateSettlement - currentDebt);
+
+  return {
+    valid: true,
+    error: null,
+    totalAmount: total,
+    primaryAmount: primary,
+    secondaryAmount: secondary,
+    remainingDebtAfter,
+    overpaymentAmount,
+  };
 }
 
 export function getShareModelLabel(model: DoctorShareModel, percent?: number, deductLab?: boolean): string {
@@ -203,26 +419,26 @@ export function getPatientFinancialSummary(
   const patientPlans = installmentPlans.filter((p) => p.patientId === patientId);
 
   const treatmentsSum = patientTreatments.reduce((sum, t) => {
-    const safeFee = Math.max(0, Number(t.fee) || 0);
-    const safeDiscount = Math.max(0, Math.min(safeFee, Number(t.discount) || 0));
+    const safeFee = safeMoneyInt(t.fee);
+    const safeDiscount = Math.min(safeFee, safeMoneyInt(t.discount));
     return sum + Math.max(0, safeFee - safeDiscount);
   }, 0);
   const standaloneDebts = patientTx
     .filter((t) => t.type === 'DEBT' && !t.treatmentId)
-    .reduce((sum, t) => sum + Math.max(0, Number(t.amount) || 0), 0);
+    .reduce((sum, t) => sum + safeMoneyInt(t.amount), 0);
   const totalBilled = treatmentsSum + standaloneDebts;
 
   const totalPaid = patientTx
     .filter((t) => t.type === 'PAYMENT' && t.status === 'COMPLETED')
-    .reduce((sum, t) => sum + Math.max(0, Number(t.amount) || 0), 0);
+    .reduce((sum, t) => sum + safeMoneyInt(t.amount), 0);
 
   const pendingClearingCheques = patientCheques
     .filter((c) => c.chequeKind === 'CLEARING' && c.status === 'PENDING')
-    .reduce((sum, c) => sum + Math.max(0, Number(c.amount) || 0), 0);
+    .reduce((sum, c) => sum + safeMoneyInt(c.amount), 0);
 
   const heldGuaranteeCheques = patientCheques
     .filter((c) => c.chequeKind === 'GUARANTEE' && c.status === 'HELD')
-    .reduce((sum, c) => sum + Math.max(0, Number(c.amount) || 0), 0);
+    .reduce((sum, c) => sum + safeMoneyInt(c.amount), 0);
 
   const activeInstallmentsRemaining = patientPlans
     .filter((p) => p.status === 'ACTIVE')
@@ -231,7 +447,7 @@ export function getPatientFinancialSummary(
         sum +
         plan.items
           .filter((item) => item.status !== 'PAID')
-          .reduce((acc, item) => acc + Math.max(0, Number(item.amount) || 0), 0),
+          .reduce((acc, item) => acc + safeMoneyInt(item.amount), 0),
       0
     );
 
@@ -1065,11 +1281,14 @@ export function formatJalaliShort(isoDate: string): string {
 export function parseNumericInput(value: string): number {
   const farsi = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
   const arabic = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
-  let clean = value || '';
+  let clean = String(value || '');
   for (let i = 0; i < 10; i++) {
     clean = clean.replace(new RegExp(farsi[i], 'g'), String(i));
     clean = clean.replace(new RegExp(arabic[i], 'g'), String(i));
   }
   const digits = clean.replace(/[^\d]/g, '');
-  return digits ? parseInt(digits, 10) : 0;
+  if (!digits) return 0;
+  const parsed = Number(digits);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.min(MAX_SAFE_MONEY_TOMAN, Math.round(parsed));
 }

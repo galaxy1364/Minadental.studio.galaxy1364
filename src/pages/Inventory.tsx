@@ -74,13 +74,15 @@ export default function Inventory() {
     e.preventDefault();
     if (!form.name.trim()) return;
     triggerHaptic('success');
-    const expDays = parseInt(form.expiryDays, 10);
+    const expDays = form.expiryDays.trim() === '' ? 0 : parseNumericInput(form.expiryDays);
+    const parsedStock = form.stock.trim() === '' ? 0 : parseNumericInput(form.stock);
+    const parsedMinStock = form.minStock.trim() === '' ? 3 : parseNumericInput(form.minStock);
     await addInventoryItem({
       name: form.name.trim(),
       category: form.category,
       barcode: form.barcode.trim() || undefined,
-      stock: Math.max(0, parseInt(form.stock, 10) || 0),
-      minStock: Math.max(0, parseInt(form.minStock, 10) || 3),
+      stock: Math.max(0, parsedStock),
+      minStock: Math.max(0, parsedMinStock),
       unit: form.unit.trim() || 'عدد',
       unitPrice: parseNumericInput(form.unitPrice),
       expiryDate: expDays > 0 ? new Date(Date.now() + expDays * 86400000).toISOString() : undefined,
@@ -103,7 +105,7 @@ export default function Inventory() {
   const handleApplyAdjust = (e: React.FormEvent) => {
     e.preventDefault();
     if (!adjustTarget) return;
-    const rawQty = Math.max(1, parseInt(adjustQty, 10) || 1);
+    const rawQty = Math.max(1, parseNumericInput(adjustQty) || 1);
     const effectiveDelta = adjustMode === 'IN' ? rawQty : -Math.min(rawQty, adjustTarget.stock);
     triggerHaptic('medium');
     if (effectiveDelta !== 0) {
@@ -411,8 +413,9 @@ export default function Inventory() {
                 <div>
                   <label className="text-[11px] font-bold text-slate-500">موجودی فعلی</label>
                   <input
-                    type="number"
-                    min={0}
+                    type="text"
+                    inputMode="numeric"
+                    data-testid="inventory-stock-input"
                     value={form.stock}
                     onChange={(e) => setForm((p) => ({ ...p, stock: e.target.value }))}
                     className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-center"
@@ -421,8 +424,9 @@ export default function Inventory() {
                 <div>
                   <label className="text-[11px] font-bold text-slate-500">حداقل آلارم</label>
                   <input
-                    type="number"
-                    min={0}
+                    type="text"
+                    inputMode="numeric"
+                    data-testid="inventory-min-stock-input"
                     value={form.minStock}
                     onChange={(e) => setForm((p) => ({ ...p, minStock: e.target.value }))}
                     className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-center"
@@ -431,8 +435,9 @@ export default function Inventory() {
                 <div>
                   <label className="text-[11px] font-bold text-slate-500">انقضا (روز)</label>
                   <input
-                    type="number"
-                    min={0}
+                    type="text"
+                    inputMode="numeric"
+                    data-testid="inventory-expiry-input"
                     value={form.expiryDays}
                     onChange={(e) => setForm((p) => ({ ...p, expiryDays: e.target.value }))}
                     className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-center"
@@ -492,8 +497,9 @@ export default function Inventory() {
               <div>
                 <label className="text-xs font-bold text-slate-500">تعداد ({adjustTarget.unit})</label>
                 <input
-                  type="number"
-                  min={1}
+                  type="text"
+                  inputMode="numeric"
+                  data-testid="inventory-adjust-qty-input"
                   value={adjustQty}
                   onChange={(e) => setAdjustQty(e.target.value)}
                   className="w-full mt-1 px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-lg font-black text-center"

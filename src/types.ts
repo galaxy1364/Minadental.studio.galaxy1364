@@ -217,6 +217,7 @@ export interface TreatmentRecord {
   fee: number;
   labCost: number;
   discount?: number;
+  shareOnDiscountedFee?: boolean;
   overrideShareModel?: DoctorShareModel;
   fixedDoctorFee?: number;
   calculatedDoctorShare: number;

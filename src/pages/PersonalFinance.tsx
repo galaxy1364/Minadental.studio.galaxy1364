@@ -93,9 +93,11 @@ export default function PersonalFinance() {
     submittingRef.current = true;
     try {
       triggerHaptic('success');
-      const dueDays = Math.max(0, parseInt(form.dueDays, 10) || 15);
+      const dueDays =
+        form.dueDays.trim() === '' ? 15 : Math.max(0, parseNumericInput(form.dueDays));
       const total = parseNumericInput(form.totalAmount);
-      const remaining = parseNumericInput(form.remainingAmount) || total;
+      const remaining =
+        form.remainingAmount.trim() !== '' ? parseNumericInput(form.remainingAmount) : total;
       await addPersonalFinanceItem({
         kind: form.kind,
         title: form.title.trim(),
@@ -396,6 +398,7 @@ export default function PersonalFinance() {
                   <label className="text-[11px] font-bold text-slate-500">مبلغ کل (تومان)</label>
                   <input
                     dir="ltr"
+                    data-testid="pf-total-amount-input"
                     value={form.totalAmount}
                     onChange={(e) => setForm((p) => ({ ...p, totalAmount: e.target.value, remainingAmount: e.target.value }))}
                     className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold"
@@ -405,21 +408,37 @@ export default function PersonalFinance() {
                   <label className="text-[11px] font-bold text-slate-500">قسط ماهانه (تومان)</label>
                   <input
                     dir="ltr"
+                    data-testid="pf-monthly-installment-input"
                     value={form.monthlyInstallment}
                     onChange={(e) => setForm((p) => ({ ...p, monthlyInstallment: e.target.value }))}
                     className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold"
                   />
                 </div>
               </div>
-              <div>
-                <label className="text-[11px] font-bold text-slate-500 flex items-center gap-1"><Calendar className="w-3.5 h-3.5" /> سررسید بعدی (چند روز دیگر)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={form.dueDays}
-                  onChange={(e) => setForm((p) => ({ ...p, dueDays: e.target.value }))}
-                  className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-center"
-                />
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-[11px] font-bold text-slate-500">مانده فعلی (تومان)</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    dir="ltr"
+                    data-testid="pf-remaining-amount-input"
+                    value={form.remainingAmount}
+                    onChange={(e) => setForm((p) => ({ ...p, remainingAmount: e.target.value }))}
+                    className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-slate-500 flex items-center gap-1"><Calendar className="w-3.5 h-3.5" /> سررسید بعدی (روز)</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    data-testid="pf-due-days-input"
+                    value={form.dueDays}
+                    onChange={(e) => setForm((p) => ({ ...p, dueDays: e.target.value }))}
+                    className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-center"
+                  />
+                </div>
               </div>
               <button type="submit" className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm">
                 ذخیره تعهد مالی
