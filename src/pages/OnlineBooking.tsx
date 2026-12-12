@@ -34,7 +34,10 @@ export default function OnlineBooking() {
     }
   }, [prefs]);
 
-  const bookingUrl = `${window.location.origin}/book`;
+  const bookingUrl =
+    typeof window !== 'undefined' && window.location.hostname.endsWith('github.io')
+      ? `${window.location.origin}${window.location.pathname}#/book`
+      : `${window.location.origin}/book`;
   const tempAppointments = appointments.filter((a) => !a.patientId && a.tempPatient);
 
   const handleCopy = () => {

@@ -22,7 +22,7 @@ import { cn, searchPatients, toPersianDigits, triggerHaptic } from '../utils';
 import { useRecentPatients } from './PatientSelectorField';
 import { format, addDays, isSameDay } from 'date-fns-jalali';
 import { PersianCalendar } from './PersianCalendar';
-import { findAppointmentConflict, findNextAvailableSlots } from '../utils/appointmentEngine';
+import { findAppointmentConflict, findNextAvailableSlots, normalizeMobile } from '../utils/appointmentEngine';
 import { parsePersianPatientVoiceTranscript, startPersianSpeechRecognition } from '../utils/voiceIntakeParser';
 import { useKeyboardOpen } from '../hooks/useKeyboardOpen';
 import type { Appointment } from '../types';
@@ -35,6 +35,7 @@ interface Props {
   initialUnitId?: string;
   initialTime?: string;
   initialDate?: Date;
+  editingAppointment?: Appointment | null;
 }
 
 const PROCEDURE_DURATION_MAP: Record<string, number> = {
@@ -62,16 +63,25 @@ export function AddAppointmentModal({
   initialUnitId = '',
   initialTime = '',
   initialDate,
+  editingAppointment = null,
 }: Props) {
-  const { patients, appointments, doctors, addAppointment } = useAppStore();
+  const { patients, appointments, doctors, addAppointment, updateAppointment } = useAppStore();
   const navigate = useNavigate();
 
-  const initialPatient = initialPatientId ? patients.find((p) => p.id === initialPatientId) || null : null;
+  const resolvedInitialPatientId = editingAppointment?.patientId || initialPatientId;
+  const initialPatient = resolvedInitialPatientId
+    ? patients.find((p) => p.id === resolvedInitialPatientId) || null
+    : null;
+  const editingDate = editingAppointment ? new Date(editingAppointment.date) : null;
+  const editingTimeStr =
+    editingDate && !Number.isNaN(editingDate.getTime()) ? format(editingDate, 'HH:mm') : '';
 
-  const [step, setStep] = useState(initialPatient ? 2 : 1);
+  const [step, setStep] = useState(editingAppointment || initialPatient ? 2 : 1);
   const [isSuccess, setIsSuccess] = useState(false);
   const [createdAppt, setCreatedAppt] = useState<Appointment | null>(null);
-  const [search, setSearch] = useState(initialCallerPhone || initialPatient?.mobile || '');
+  const [search, setSearch] = useState(
+    editingAppointment?.tempPatient?.mobile || initialCallerPhone || initialPatient?.mobile || ''
+  );
   const [timeConflictError, setTimeConflictError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -82,24 +92,30 @@ export function AddAppointmentModal({
   // Form State
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(initialPatient?.id || null);
   const [tempPatient, setTempPatient] = useState({
-    firstName: '',
-    lastName: '',
-    mobile: initialCallerPhone || '',
-    secondaryPhone: '',
-    nationalId: '',
-    address: '',
-    medications: '',
-    allergies: '',
-    notes: '',
+    firstName: editingAppointment?.tempPatient?.firstName || '',
+    lastName: editingAppointment?.tempPatient?.lastName || '',
+    mobile: editingAppointment?.tempPatient?.mobile || initialCallerPhone || '',
+    secondaryPhone: editingAppointment?.tempPatient?.secondaryPhone || '',
+    nationalId: editingAppointment?.tempPatient?.nationalId || '',
+    address: editingAppointment?.tempPatient?.address || '',
+    medications: editingAppointment?.tempPatient?.medications || '',
+    allergies: editingAppointment?.tempPatient?.allergies || '',
+    notes: editingAppointment?.tempPatient?.notes || '',
   });
-  const [selectedUnit, setSelectedUnit] = useState<string>(initialUnitId || '');
-  const [selectedType, setSelectedType] = useState<string>('');
-  const [selectedDoctor, setSelectedDoctor] = useState<string>(doctors[0]?.id || '');
-  const [selectedDate, setSelectedDate] = useState<Date>(initialDate || new Date());
-  const [selectedTime, setSelectedTime] = useState<string>(initialTime || '');
-  const [duration, setDuration] = useState<number>(30);
-  const [apptNotes, setApptNotes] = useState<string>('');
-  const [smsReminderEnabled, setSmsReminderEnabled] = useState<boolean>(true);
+  const [selectedUnit, setSelectedUnit] = useState<string>(editingAppointment?.unitId || initialUnitId || '');
+  const [selectedType, setSelectedType] = useState<string>(editingAppointment?.type || '');
+  const [selectedDoctor, setSelectedDoctor] = useState<string>(
+    editingAppointment?.doctorId || doctors[0]?.id || ''
+  );
+  const [selectedDate, setSelectedDate] = useState<Date>(
+    editingDate && !Number.isNaN(editingDate.getTime()) ? editingDate : initialDate || new Date()
+  );
+  const [selectedTime, setSelectedTime] = useState<string>(editingTimeStr || initialTime || '');
+  const [duration, setDuration] = useState<number>(editingAppointment?.durationMinutes || 30);
+  const [apptNotes, setApptNotes] = useState<string>(editingAppointment?.notes || '');
+  const [smsReminderEnabled, setSmsReminderEnabled] = useState<boolean>(
+    editingAppointment?.smsReminderEnabled ?? true
+  );
   const [isListeningVoice, setIsListeningVoice] = useState<boolean>(false);
   const [showQuickNewPatient, setShowQuickNewPatient] = useState<boolean>(false);
   const recentPatients = useRecentPatients(8);
@@ -166,11 +182,52 @@ export function AddAppointmentModal({
     });
   };
 
+  const isTempPatientValid = Boolean(
+    tempPatient.firstName.trim() &&
+      tempPatient.lastName.trim() &&
+      normalizeMobile(tempPatient.mobile).length >= 10
+  );
+
+  const evaluateSlotConflict = (time: string) => {
+    if (!time || !time.includes(':')) return null;
+    const [hours, minutes] = time.split(':').map(Number);
+    if (Number.isNaN(hours) || Number.isNaN(minutes)) return null;
+    const slotDate = new Date(selectedDate);
+    slotDate.setHours(hours, minutes, 0, 0);
+    const conflict = findAppointmentConflict(
+      {
+        id: editingAppointment?.id,
+        date: slotDate.toISOString(),
+        durationMinutes: Math.max(5, Math.min(240, duration || 30)),
+        unitId: selectedUnit,
+        doctorId: selectedDoctor,
+        patientId: selectedPatientId || undefined,
+        tempPatientMobile: !selectedPatientId ? tempPatient.mobile : undefined,
+      },
+      appointments
+    );
+    if (!conflict) return null;
+    return conflict.reason === 'UNIT'
+      ? 'تداخل یونیت'
+      : conflict.reason === 'DOCTOR'
+        ? 'تداخل پزشک'
+        : 'تداخل بیمار';
+  };
+
+  const selectedTimeConflict = selectedTime ? evaluateSlotConflict(selectedTime) : null;
+
   const handleNext = () => {
-    if (step === 1 && !selectedPatientId && (!tempPatient.mobile || !tempPatient.firstName || !tempPatient.lastName))
-      return;
+    if (step === 1 && !selectedPatientId && !isTempPatientValid) return;
     if (step === 2 && (!selectedUnit || !selectedType || !selectedDoctor)) return;
-    if (step === 3 && !selectedTime) return;
+    if (step === 3) {
+      if (!selectedTime) return;
+      if (selectedTimeConflict) {
+        triggerHaptic('error');
+        setTimeConflictError(`تداخل زمانی شناسایی شد: ${selectedTimeConflict}. لطفاً ساعت یا یونیت دیگری انتخاب کنید.`);
+        return;
+      }
+    }
+    setTimeConflictError(null);
     triggerHaptic('light');
     setStep((s) => s + 1);
   };
@@ -185,26 +242,52 @@ export function AddAppointmentModal({
       const [hours, minutes] = selectedTime.split(':').map(Number);
       const appointmentDate = new Date(selectedDate);
       appointmentDate.setHours(hours, minutes, 0, 0);
+      const safeDuration = Math.max(10, Math.min(240, duration || 30));
+      const cleanTempPatient = !selectedPatientId
+        ? {
+            ...tempPatient,
+            firstName: tempPatient.firstName.trim(),
+            lastName: tempPatient.lastName.trim(),
+            mobile: normalizeMobile(tempPatient.mobile) || tempPatient.mobile.trim(),
+          }
+        : undefined;
 
-      const saved = await addAppointment({
-        patientId: selectedPatientId || undefined,
-        tempPatient: !selectedPatientId ? tempPatient : undefined,
-        doctorId: selectedDoctor,
-        unitId: selectedUnit,
-        date: appointmentDate.toISOString(),
-        durationMinutes: Math.max(10, duration || 30),
-        status: 'BOOKED',
-        type: selectedType,
-        notes: apptNotes.trim() || undefined,
-        smsReminderEnabled,
-        idempotencyKey: idempotencyKeyRef.current,
-      });
+      let saved: Appointment | null = null;
+      if (editingAppointment) {
+        saved = await updateAppointment(editingAppointment.id, {
+          doctorId: selectedDoctor,
+          unitId: selectedUnit,
+          date: appointmentDate.toISOString(),
+          durationMinutes: safeDuration,
+          type: selectedType,
+          notes: apptNotes.trim() || undefined,
+          smsReminderEnabled,
+        });
+      } else {
+        saved = await addAppointment({
+          patientId: selectedPatientId || undefined,
+          tempPatient: cleanTempPatient,
+          doctorId: selectedDoctor,
+          unitId: selectedUnit,
+          date: appointmentDate.toISOString(),
+          durationMinutes: safeDuration,
+          status: 'BOOKED',
+          type: selectedType,
+          notes: apptNotes.trim() || undefined,
+          smsReminderEnabled,
+          idempotencyKey: idempotencyKeyRef.current,
+        });
+      }
+
+      if (!saved) {
+        throw new Error('نوبت مورد نظر یافت نشد.');
+      }
 
       triggerHaptic('success');
       setCreatedAppt(saved);
       setIsSuccess(true);
-      if (selectedPatientId && onSuccess) {
-        onSuccess(selectedPatientId);
+      if (onSuccess) {
+        onSuccess(saved.patientId || saved.id);
       }
     } catch (err) {
       triggerHaptic('error');
@@ -432,6 +515,8 @@ export function AddAppointmentModal({
         doctorId: selectedDoctor,
         unitId: selectedUnit || undefined,
         patientId: selectedPatientId || undefined,
+        tempPatientMobile: !selectedPatientId ? tempPatient.mobile : undefined,
+        excludeAppointmentId: editingAppointment?.id,
         durationMinutes: duration,
       },
       appointments,
@@ -645,27 +730,7 @@ export function AddAppointmentModal({
 
     const upcomingDays = Array.from({ length: 14 }, (_, idx) => addDays(new Date(), idx));
 
-    const getConflictReason = (time: string) => {
-      const slotDate = new Date(selectedDate);
-      const [hours, minutes] = time.split(':').map(Number);
-      slotDate.setHours(hours, minutes, 0, 0);
-      const conflict = findAppointmentConflict(
-        {
-          date: slotDate.toISOString(),
-          durationMinutes: duration,
-          unitId: selectedUnit,
-          doctorId: selectedDoctor,
-          patientId: selectedPatientId || undefined,
-        },
-        appointments
-      );
-      if (!conflict) return null;
-      return conflict.reason === 'UNIT'
-        ? 'تداخل یونیت'
-        : conflict.reason === 'DOCTOR'
-          ? 'تداخل پزشک'
-          : 'تداخل بیمار';
-    };
+    const getConflictReason = (time: string) => evaluateSlotConflict(time);
 
     const smartSuggestions = findNextAvailableSlots(
       {
@@ -673,6 +738,8 @@ export function AddAppointmentModal({
         doctorId: selectedDoctor,
         unitId: selectedUnit || undefined,
         patientId: selectedPatientId || undefined,
+        tempPatientMobile: !selectedPatientId ? tempPatient.mobile : undefined,
+        excludeAppointmentId: editingAppointment?.id,
         durationMinutes: duration,
       },
       appointments,
@@ -797,9 +864,15 @@ export function AddAppointmentModal({
               <span className="text-[10px] text-gray-500">دستی:</span>
               <input
                 type="number"
+                min={5}
+                max={240}
                 className="w-10 bg-transparent text-xs font-bold outline-none text-center dark:text-white"
                 value={duration}
-                onChange={(e) => setDuration(Number(e.target.value))}
+                onChange={(e) => {
+                  const parsed = Number(e.target.value);
+                  if (Number.isNaN(parsed)) return;
+                  setDuration(Math.max(5, Math.min(240, parsed)));
+                }}
               />
             </div>
           </div>
@@ -829,8 +902,14 @@ export function AddAppointmentModal({
               }}
             />
           </div>
-          {timeConflictError && (
-            <p className="text-xs font-bold text-red-600 dark:text-red-400">{timeConflictError}</p>
+          {(timeConflictError || selectedTimeConflict) && (
+            <p
+              data-testid="modal-time-conflict-warning"
+              className="text-xs font-bold text-red-600 dark:text-red-400"
+            >
+              {timeConflictError ||
+                `ساعت انتخابی (${toPersianDigits(selectedTime)}) دارای ${selectedTimeConflict} است. لطفاً ساعت آزاد دیگری انتخاب کنید.`}
+            </p>
           )}
 
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x snap-mandatory py-1.5">
@@ -1064,7 +1143,9 @@ export function AddAppointmentModal({
             <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-sky-600 text-white flex items-center justify-center shadow-sm">
               <CalendarIcon className="w-4 h-4" />
             </div>
-            <h2 className="font-black text-base sm:text-lg text-gray-900 dark:text-white">ثبت نوبت جدید</h2>
+            <h2 className="font-black text-base sm:text-lg text-gray-900 dark:text-white">
+              {editingAppointment ? 'تغییر زمان و ویرایش نوبت' : 'ثبت نوبت جدید'}
+            </h2>
           </div>
           <button
             data-testid="add-appt-close-btn"
@@ -1146,11 +1227,9 @@ export function AddAppointmentModal({
               <button
                 onClick={handleNext}
                 disabled={
-                  (step === 1 &&
-                    !selectedPatientId &&
-                    (!tempPatient.mobile || !tempPatient.firstName || !tempPatient.lastName)) ||
+                  (step === 1 && !selectedPatientId && !isTempPatientValid) ||
                   (step === 2 && (!selectedUnit || !selectedType || !selectedDoctor)) ||
-                  (step === 3 && !selectedTime)
+                  (step === 3 && (!selectedTime || Boolean(selectedTimeConflict)))
                 }
                 className="flex-1 flex items-center justify-center gap-2 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 disabled:hover:bg-sky-600 text-white py-2.5 sm:py-3 rounded-xl font-bold text-sm transition-all shadow-sm shadow-sky-600/20"
               >
@@ -1160,10 +1239,14 @@ export function AddAppointmentModal({
             ) : (
               <button
                 onClick={handleSubmit}
-                disabled={!selectedTime || isSubmitting}
+                disabled={!selectedTime || Boolean(selectedTimeConflict) || isSubmitting}
                 className="flex-1 bg-gradient-to-l from-sky-500 to-sky-700 hover:from-sky-600 hover:to-sky-800 disabled:opacity-50 text-white py-2.5 sm:py-3 rounded-xl font-bold text-sm transition-all shadow-lg shadow-sky-600/20"
               >
-                {isSubmitting ? 'در حال ثبت...' : 'ثبت نهایی نوبت'}
+                {isSubmitting
+                  ? 'در حال ثبت...'
+                  : editingAppointment
+                    ? 'ذخیره تغییرات نوبت'
+                    : 'ثبت نهایی نوبت'}
               </button>
             )}
           </div>

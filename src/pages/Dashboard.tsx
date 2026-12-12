@@ -222,6 +222,7 @@ export default function Dashboard() {
     return Array.from({ length: 7 }, (_, idx) => {
       const dateObj = addDays(today, idx - 1);
       const count = appointments.filter((a) => {
+        if (a.status === 'CANCELLED' || a.status === 'NO_SHOW') return false;
         const d = new Date(a.date);
         return !Number.isNaN(d.getTime()) && isSameDay(d, dateObj);
       }).length;
@@ -1310,7 +1311,11 @@ export default function Dashboard() {
             </button>
             <button
               type="button"
-              onClick={() => navigate(`/appointments?date=${selectedDate.toISOString().slice(0, 10)}`)}
+              onClick={() =>
+                navigate(
+                  `/appointments?date=${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, '0')}-${String(selectedDate.getDate()).padStart(2, '0')}`
+                )
+              }
               className="tactile-key h-7 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[10px] font-bold whitespace-nowrap"
             >
               تایم‌لاین
@@ -2076,7 +2081,11 @@ export default function Dashboard() {
               </button>
               <button
                 type="button"
-                onClick={() => navigate(`/appointments?date=${selectedDate.toISOString().slice(0, 10)}`)}
+                onClick={() =>
+                  navigate(
+                    `/appointments?date=${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, '0')}-${String(selectedDate.getDate()).padStart(2, '0')}`
+                  )
+                }
                 className="text-[10px] font-bold text-teal-600 dark:text-teal-400 hover:underline tabular-nums"
               >
                 نوبت‌های این روز ({toPersianDigits(selectedDateAppointmentsCount)})

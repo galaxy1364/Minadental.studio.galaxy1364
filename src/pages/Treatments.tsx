@@ -103,12 +103,13 @@ export default function Treatments() {
     const today = new Date();
     return appointments
       .filter((a) => {
+        if (a.status === 'CANCELLED' || a.status === 'NO_SHOW') return false;
         const d = new Date(a.date);
         if (Number.isNaN(d.getTime()) || !isSameDay(d, today)) return false;
         if (currentUser?.role === 'DOCTOR' && loggedInDoctor) {
           return a.doctorId === loggedInDoctor.id || a.status === 'IN_UNIT' || a.status === 'ARRIVED';
         }
-        return a.status !== 'CANCELLED' && a.status !== 'NO_SHOW';
+        return true;
       })
       .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
       .slice(0, 6);

@@ -289,29 +289,50 @@ export function createApp() {
   });
 
   // Appointments
+  const ALLOWED_APPT_UNITS = new Set(['BLUE', 'YELLOW', 'PURPLE', 'NONE']);
+  const ALLOWED_APPT_STATUSES = new Set([
+    'BOOKED',
+    'CONFIRMED',
+    'ARRIVED',
+    'IN_UNIT',
+    'CONSULTATION_ONLY',
+    'TREATED',
+    'PENDING_PAYMENT',
+    'COMPLETED',
+    'CANCELLED',
+    'NO_SHOW',
+  ]);
+
   app.put('/api/clinic/appointments/:id', requireAuth, async (req: AuthRequest, res) => {
     try {
       if (!(await ensurePermission(req, res, 'MANAGE_APPOINTMENTS'))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
+      const parsedDate = isNonEmptyString(b.date, 64) ? new Date(b.date) : null;
+      const validDate = Boolean(parsedDate && !Number.isNaN(parsedDate.getTime()));
       if (
         !isNonEmptyString(id, 128) ||
         !isNonEmptyString(b.unitId, 50) ||
-        !isNonEmptyString(b.date, 64) ||
+        !ALLOWED_APPT_UNITS.has(b.unitId) ||
+        !validDate ||
         !isNonEmptyString(b.status, 40) ||
+        !ALLOWED_APPT_STATUSES.has(b.status) ||
         !isNonEmptyString(b.type, 80)
       ) {
         res.status(400).json({ error: 'Invalid appointment payload' });
         return;
       }
 
+      const rawDuration = isNonNegativeNumber(b.durationMinutes) ? Math.round(b.durationMinutes) : 30;
+      const safeDuration = Math.max(5, Math.min(240, rawDuration));
+
       const saved = await upsertAppointment({
         id,
         patientId: typeof b.patientId === 'string' && b.patientId ? b.patientId : null,
         doctorId: typeof b.doctorId === 'string' && b.doctorId ? b.doctorId : null,
         unitId: b.unitId,
-        date: b.date,
-        durationMinutes: isNonNegativeNumber(b.durationMinutes) ? Math.round(b.durationMinutes) : 30,
+        date: parsedDate!.toISOString(),
+        durationMinutes: safeDuration,
         status: b.status,
         type: b.type,
         notes: typeof b.notes === 'string' ? b.notes : null,

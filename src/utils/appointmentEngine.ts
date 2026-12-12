@@ -8,7 +8,9 @@ export function normalizeMobile(mobile?: string): string {
     .replace(/[۰-۹]/g, (d) => String(persianDigits.indexOf(d)))
     .replace(/[٠-٩]/g, (d) => String(arabicDigits.indexOf(d)))
     .replace(/\D/g, '');
+  if (ascii.startsWith('0098') && ascii.length === 14) return `0${ascii.slice(4)}`;
   if (ascii.startsWith('98') && ascii.length === 12) return `0${ascii.slice(2)}`;
+  if (ascii.startsWith('9') && ascii.length === 10) return `0${ascii}`;
   return ascii;
 }
 
@@ -26,6 +28,7 @@ export function findAppointmentConflict(
     unitId: string;
     doctorId: string;
     patientId?: string;
+    tempPatientMobile?: string;
   },
   existingAppointments: Appointment[]
 ): AppointmentConflict | null {
@@ -33,6 +36,7 @@ export function findAppointmentConflict(
   if (Number.isNaN(start)) return null;
   const duration = Math.max(5, candidate.durationMinutes || 30);
   const end = start + duration * 60_000;
+  const candidateTempMobile = normalizeMobile(candidate.tempPatientMobile);
 
   for (const appt of existingAppointments) {
     if (candidate.id && appt.id === candidate.id) continue;
@@ -66,6 +70,18 @@ export function findAppointmentConflict(
         conflictingAppointmentId: appt.id,
       };
     }
+    if (
+      candidateTempMobile &&
+      candidateTempMobile.length >= 10 &&
+      appt.tempPatient?.mobile &&
+      normalizeMobile(appt.tempPatient.mobile) === candidateTempMobile
+    ) {
+      return {
+        reason: 'PATIENT',
+        message: 'تداخل زمانی برای این بیمار موقت با همین شماره تماس وجود دارد.',
+        conflictingAppointmentId: appt.id,
+      };
+    }
   }
 
   return null;
@@ -91,6 +107,8 @@ export function findNextAvailableSlots(
     doctorId?: string;
     unitId?: string;
     patientId?: string;
+    tempPatientMobile?: string;
+    excludeAppointmentId?: string;
     durationMinutes?: number;
   },
   existingAppointments: Appointment[],
@@ -114,11 +132,13 @@ export function findNextAvailableSlots(
 
         const conflict = findAppointmentConflict(
           {
+            id: options.excludeAppointmentId,
             date: dateIso,
             durationMinutes: duration,
             unitId,
             doctorId: doctorIdToCheck,
             patientId: options.patientId,
+            tempPatientMobile: options.tempPatientMobile,
           },
           existingAppointments
         );

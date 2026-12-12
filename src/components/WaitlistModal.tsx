@@ -208,7 +208,6 @@ export function WaitlistModal({ onClose, onSelectForBooking }: Props) {
                         data-testid={`waitlist-book-now-btn-${item.id}`}
                         onClick={() => {
                           triggerHaptic('success');
-                          updateWaitlistStatus(item.id, 'SCHEDULED');
                           if (onSelectForBooking) {
                             onSelectForBooking({
                               waitlistId: item.id,
@@ -216,6 +215,7 @@ export function WaitlistModal({ onClose, onSelectForBooking }: Props) {
                               tempPhone: item.tempPatient?.mobile,
                             });
                           } else {
+                            updateWaitlistStatus(item.id, 'SCHEDULED');
                             onClose();
                           }
                         }}

@@ -24,9 +24,10 @@ import {
   X,
 } from 'lucide-react';
 import { format, addDays, subDays } from 'date-fns-jalali';
-import { cn, toPersianDigits, triggerHaptic, getPatientMedicalFlags } from '../utils';
+import { cn, toPersianDigits, triggerHaptic, getPatientMedicalFlags, normalizePersianSearch, toEnglishDigits } from '../utils';
 import { getPatientFinancialSummary } from '../utils/financeEngine';
 import { findNextAvailableSlots, getNextClinicalAppointmentStatus } from '../utils/appointmentEngine';
+import type { Appointment } from '../types';
 import { printOfficialClinicReport } from '../utils/exportPrint';
 import { MODULE_THEMES } from '../config/moduleThemes';
 import { AddAppointmentModal } from '../components/AddAppointmentModal';
@@ -45,6 +46,7 @@ export default function Appointments() {
     cheques,
     installmentPlans,
     updateAppointmentStatus,
+    updateWaitlistStatus,
     convertTempAppointmentToPatient,
     canManageAppointments,
     canViewFinance,
@@ -57,6 +59,11 @@ export default function Appointments() {
   const [selectedDate, setSelectedDate] = useState<Date>(() => {
     const param = searchParams.get('date');
     if (param) {
+      const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(param.trim());
+      if (ymdMatch) {
+        const localDate = new Date(Number(ymdMatch[1]), Number(ymdMatch[2]) - 1, Number(ymdMatch[3]), 12, 0, 0);
+        if (!Number.isNaN(localDate.getTime())) return localDate;
+      }
       const parsed = new Date(param);
       if (!Number.isNaN(parsed.getTime())) return parsed;
     }
@@ -69,6 +76,8 @@ export default function Appointments() {
   const [modalInitialCallerPhone, setModalInitialCallerPhone] = useState<string>(initialCallerPhoneParam);
   const [isModalOpen, setIsModalOpen] = useState(() => Boolean(initialPatientIdParam || initialCallerPhoneParam));
   const [prefilledSlot, setPrefilledSlot] = useState<{ unitId?: string; time?: string } | null>(null);
+  const [editingAppointment, setEditingAppointment] = useState<Appointment | null>(null);
+  const [pendingWaitlistId, setPendingWaitlistId] = useState<string | null>(null);
   const [isWaitlistOpen, setIsWaitlistOpen] = useState(false);
 
   const [viewMode, setViewMode] = useState<'LIST' | 'UNIT' | 'TIMELINE' | 'WEEK'>('LIST');
@@ -149,22 +158,36 @@ export default function Appointments() {
     }
 
     if (searchQuery.trim()) {
-      const query = searchQuery.trim().toLowerCase();
+      const normalizedQuery = normalizePersianSearch(searchQuery);
+      const digitQuery = toEnglishDigits(searchQuery).replace(/\D/g, '');
       filtered = filtered.filter((a) => {
         const patient = patients.find((p) => p.id === a.patientId);
-        const nameMatch = patient
-          ? `${patient.firstName} ${patient.lastName}`.toLowerCase().includes(query)
+        const doctor = doctors.find((d) => d.id === a.doctorId);
+        const fullName = patient
+          ? normalizePersianSearch(`${patient.firstName} ${patient.lastName}`)
           : a.tempPatient
-            ? `${a.tempPatient.firstName} ${a.tempPatient.lastName}`.toLowerCase().includes(query)
-            : false;
-        const phoneMatch = Boolean(patient?.mobile.includes(query) || a.tempPatient?.mobile?.includes(query));
-        const trackingMatch = Boolean(a.trackingCode?.toLowerCase().includes(query));
-        return nameMatch || phoneMatch || trackingMatch;
+            ? normalizePersianSearch(`${a.tempPatient.firstName} ${a.tempPatient.lastName}`)
+            : '';
+        const nameMatch = fullName.includes(normalizedQuery);
+        const rawMobile = toEnglishDigits(patient?.mobile || a.tempPatient?.mobile || '');
+        const phoneMatch = Boolean(
+          (digitQuery && rawMobile.includes(digitQuery)) || rawMobile.includes(normalizedQuery)
+        );
+        const fileMatch = Boolean(
+          patient?.fileNumber && normalizePersianSearch(patient.fileNumber).includes(normalizedQuery)
+        );
+        const trackingMatch = Boolean(
+          a.trackingCode && normalizePersianSearch(a.trackingCode).includes(normalizedQuery)
+        );
+        const doctorMatch = Boolean(doctor && normalizePersianSearch(doctor.name).includes(normalizedQuery));
+        const typeMatch = Boolean(a.type && normalizePersianSearch(a.type).includes(normalizedQuery));
+        const notesMatch = Boolean(a.notes && normalizePersianSearch(a.notes).includes(normalizedQuery));
+        return nameMatch || phoneMatch || fileMatch || trackingMatch || doctorMatch || typeMatch || notesMatch;
       });
     }
 
     return filtered.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-  }, [selectedDayAllAppointments, activeFilter, searchQuery, patients]);
+  }, [selectedDayAllAppointments, activeFilter, searchQuery, patients, doctors]);
 
   // Smart Next-Available Slot Finder (Section 80 MD-SCHEDULING-001)
   const smartNextSlots = useMemo(() => {
@@ -305,6 +328,8 @@ export default function Appointments() {
   const handleEmergencyWalkIn = () => {
     triggerHaptic('warning');
     const firstSlot = smartNextSlots[0] || { unitId: 'BLUE' as const, time: '09:00' };
+    setEditingAppointment(null);
+    setPendingWaitlistId(null);
     setPrefilledSlot({ unitId: firstSlot.unitId, time: firstSlot.time });
     setModalInitialPatientId(null);
     setModalInitialCallerPhone('');
@@ -548,6 +573,8 @@ export default function Appointments() {
               data-testid="appointments-add-btn"
               onClick={() => {
                 triggerHaptic('success');
+                setEditingAppointment(null);
+                setPendingWaitlistId(null);
                 setModalInitialPatientId(null);
                 setModalInitialCallerPhone('');
                 setPrefilledSlot(null);
@@ -871,6 +898,8 @@ export default function Appointments() {
               data-testid={`appointments-smart-slot-btn-${idx}`}
               onClick={() => {
                 triggerHaptic('light');
+                setEditingAppointment(null);
+                setPendingWaitlistId(null);
                 setPrefilledSlot({ unitId: slot.unitId, time: slot.time });
                 setModalInitialPatientId(null);
                 setModalInitialCallerPhone('');
@@ -904,8 +933,12 @@ export default function Appointments() {
                     type="button"
                     onClick={() => {
                       triggerHaptic('light');
+                      setEditingAppointment(null);
+                      setPendingWaitlistId(null);
+                      setModalInitialPatientId(null);
+                      setModalInitialCallerPhone('');
                       const slot = smartNextSlots[0];
-                      if (slot) setPrefilledSlot({ unitId: slot.unitId, time: slot.time });
+                      setPrefilledSlot(slot ? { unitId: slot.unitId, time: slot.time } : null);
                       setIsModalOpen(true);
                     }}
                     className="px-3.5 py-2 rounded-xl bg-sky-600 text-white text-xs font-bold shadow-sm"
@@ -1029,6 +1062,8 @@ export default function Appointments() {
                           data-testid={`appt-reschedule-btn-${appt.id}`}
                           onClick={() => {
                             triggerHaptic('light');
+                            setPendingWaitlistId(null);
+                            setEditingAppointment(appt);
                             setModalInitialPatientId(appt.patientId || null);
                             setModalInitialCallerPhone(appt.tempPatient?.mobile || '');
                             setPrefilledSlot({ unitId: appt.unitId, time });
@@ -1164,6 +1199,7 @@ export default function Appointments() {
 
                           <div className="relative flex-1 min-w-[140px]">
                             <select
+                              data-testid={`appt-status-select-${appt.id}`}
                               className="opacity-0 absolute inset-0 w-full h-full cursor-pointer z-10"
                               value={appt.status}
                               onChange={(e) => {
@@ -1232,9 +1268,13 @@ export default function Appointments() {
                       {toPersianDigits(timeLabel)}
                     </div>
                     {units.map((unitId) => {
-                      const slotAppts = todayAppointments.filter(
-                        (a) => a.unitId === unitId && new Date(a.date).getHours() === hour
-                      );
+                      const slotAppts = todayAppointments.filter((a) => {
+                        if (a.unitId !== unitId || new Date(a.date).getHours() !== hour) return false;
+                        if (activeFilter !== 'CANCELLED_NO_SHOW' && (a.status === 'CANCELLED' || a.status === 'NO_SHOW')) {
+                          return false;
+                        }
+                        return true;
+                      });
                       return (
                         <div
                           key={`${unitId}-${hour}`}
@@ -1286,6 +1326,8 @@ export default function Appointments() {
                               data-testid={`timeline-slot-${unitId}-${hour}`}
                               onClick={() => {
                                 triggerHaptic('light');
+                                setEditingAppointment(null);
+                                setPendingWaitlistId(null);
                                 setPrefilledSlot({ unitId, time: timeLabel });
                                 setModalInitialPatientId(null);
                                 setModalInitialCallerPhone('');
@@ -1520,13 +1562,22 @@ export default function Appointments() {
 
       {isModalOpen && (
         <AddAppointmentModal
+          editingAppointment={editingAppointment}
           initialPatientId={modalInitialPatientId}
           initialCallerPhone={modalInitialCallerPhone}
           initialUnitId={prefilledSlot?.unitId}
           initialTime={prefilledSlot?.time}
           initialDate={selectedDate}
+          onSuccess={() => {
+            if (pendingWaitlistId) {
+              updateWaitlistStatus(pendingWaitlistId, 'SCHEDULED');
+              setPendingWaitlistId(null);
+            }
+          }}
           onClose={() => {
             setIsModalOpen(false);
+            setEditingAppointment(null);
+            setPendingWaitlistId(null);
             setPrefilledSlot(null);
             setModalInitialPatientId(null);
             setModalInitialCallerPhone('');
@@ -1539,6 +1590,8 @@ export default function Appointments() {
           onClose={() => setIsWaitlistOpen(false)}
           onSelectForBooking={(payload) => {
             setIsWaitlistOpen(false);
+            setEditingAppointment(null);
+            setPendingWaitlistId(payload.waitlistId);
             const bestSlot = smartNextSlots[0];
             setPrefilledSlot(bestSlot ? { unitId: bestSlot.unitId, time: bestSlot.time } : null);
             setModalInitialPatientId(payload.patientId || null);

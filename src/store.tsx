@@ -205,7 +205,7 @@ interface AppContextType extends AppState {
   mergeDuplicatePatients: (primaryId: string, duplicateId: string) => Promise<boolean>;
   addAppointment: (appointment: Omit<Appointment, 'id' | 'createdAt'>) => Promise<Appointment>;
   updateAppointmentStatus: (id: string, status: Appointment['status']) => void;
-  updateAppointment: (id: string, data: Partial<Appointment>) => void;
+  updateAppointment: (id: string, data: Partial<Appointment>) => Promise<Appointment | null>;
   convertTempAppointmentToPatient: (appointmentId: string) => Promise<Patient | null>;
   // Lab
   addLabOrder: (order: Omit<LabOrder, 'id'>) => Promise<LabOrder>;
@@ -927,10 +927,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const deletePatient = async (id: string): Promise<boolean> => {
     if (!canManageStaff) return false;
+    idempotencyCacheRef.current.appointments.forEach((cached, key) => {
+      if (cached.patientId === id) {
+        idempotencyCacheRef.current.appointments.delete(key);
+      }
+    });
     setState((prev) => ({
       ...prev,
       patients: prev.patients.filter((p) => p.id !== id),
       appointments: prev.appointments.filter((a) => a.patientId !== id),
+      waitlist: prev.waitlist.filter((w) => w.patientId !== id),
       treatmentRecords: prev.treatmentRecords.filter((t) => t.patientId !== id),
       financeTransactions: prev.financeTransactions.filter((f) => f.patientId !== id),
       cheques: prev.cheques.filter((c) => c.patientId !== id),
@@ -1070,7 +1076,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         touchedImages.push(m);
         return m;
       }),
+      waitlist: prev.waitlist.map((w) => (w.patientId === duplicateId ? { ...w, patientId: primaryId } : w)),
     }));
+
+    idempotencyCacheRef.current.appointments.forEach((cached, key) => {
+      if (cached.patientId === duplicateId) {
+        idempotencyCacheRef.current.appointments.set(key, { ...cached, patientId: primaryId });
+      }
+    });
 
     await syncDocEverywhere('patients', primaryId, updatedPrimary);
     for (const a of touchedAppts) await syncDocEverywhere('appointments', a.id, a);
@@ -1088,6 +1101,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   // ================= APPOINTMENTS =================
+  const syncAppointmentCacheEntry = (updated: Appointment) => {
+    let found = false;
+    idempotencyCacheRef.current.appointments.forEach((cached, key) => {
+      if (cached.id === updated.id) {
+        idempotencyCacheRef.current.appointments.set(key, updated);
+        found = true;
+      }
+    });
+    if (!found) {
+      idempotencyCacheRef.current.appointments.set(updated.id, updated);
+    }
+  };
+
+  const getLatestAppointment = (id: string): Appointment | undefined => {
+    for (const cached of idempotencyCacheRef.current.appointments.values()) {
+      if (cached.id === id) return cached;
+    }
+    return state.appointments.find((a) => a.id === id);
+  };
+
+  const buildLiveAppointmentsPool = () => {
+    const poolMap = new Map<string, Appointment>();
+    // Base on React state, then overlay live in-flight/synchronous cache so back-to-back mutations in the same tick are immediately visible
+    state.appointments.forEach((a) => poolMap.set(a.id, a));
+    idempotencyCacheRef.current.appointments.forEach((a) => poolMap.set(a.id, a));
+    return Array.from(poolMap.values());
+  };
+
   const addAppointment = async (apptData: Omit<Appointment, 'id' | 'createdAt'>) => {
     const idemKey = apptData.idempotencyKey?.trim();
     if (idemKey) {
@@ -1097,19 +1138,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (cached) return cached;
     }
 
-    const poolMap = new Map<string, Appointment>();
-    state.appointments.forEach((a) => poolMap.set(a.id, a));
-    idempotencyCacheRef.current.appointments.forEach((a) => poolMap.set(a.id, a));
+    if (!apptData.date || Number.isNaN(new Date(apptData.date).getTime())) {
+      throw new Error('تاریخ و ساعت نوبت نامعتبر است.');
+    }
+    if (!apptData.doctorId || !apptData.unitId) {
+      throw new Error('انتخاب پزشک معالج و یونیت درمانی الزامی است.');
+    }
+    const safeDuration = Number(apptData.durationMinutes);
+    if (!Number.isFinite(safeDuration) || safeDuration < 5 || safeDuration > 240) {
+      throw new Error('مدت زمان نوبت باید بین ۵ تا ۲۴۰ دقیقه باشد.');
+    }
 
     const conflict = findAppointmentConflict(
       {
         date: apptData.date,
-        durationMinutes: apptData.durationMinutes,
+        durationMinutes: safeDuration,
         unitId: apptData.unitId,
         doctorId: apptData.doctorId,
         patientId: apptData.patientId,
+        tempPatientMobile: apptData.tempPatient?.mobile,
       },
-      Array.from(poolMap.values())
+      buildLiveAppointmentsPool()
     );
     if (conflict) {
       throw new Error(conflict.message);
@@ -1118,6 +1167,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const trackingCode = apptData.trackingCode || generateTrackingCode('APT');
     const newAppt: Appointment = {
       ...apptData,
+      durationMinutes: safeDuration,
       id: uuidv4(),
       trackingCode,
       ...(idemKey ? { idempotencyKey: idemKey } : {}),
@@ -1147,25 +1197,68 @@ export function AppProvider({ children }: { children: ReactNode }) {
     ) {
       return;
     }
-    const target = state.appointments.find((a) => a.id === id);
+    const target = getLatestAppointment(id);
     if (!target) return;
     const merged = { ...target, status };
+    syncAppointmentCacheEntry(merged);
     setState((prev) => ({
       ...prev,
-      appointments: prev.appointments.map((app) => (app.id === id ? merged : app)),
+      appointments: prev.appointments.map((app) => (app.id === id ? { ...app, status } : app)),
     }));
     syncDocEverywhere('appointments', id, merged);
   };
 
-  const updateAppointment = (id: string, data: Partial<Appointment>) => {
-    const target = state.appointments.find((a) => a.id === id);
-    if (!target) return;
-    const merged = { ...target, ...data };
+  const updateAppointment = async (id: string, data: Partial<Appointment>): Promise<Appointment | null> => {
+    if (
+      !canManageAppointments &&
+      data.status &&
+      (data.status === 'COMPLETED' || data.status === 'PENDING_PAYMENT' || data.status === 'CANCELLED')
+    ) {
+      throw new Error('عدم دسترسی برای تغییر این وضعیت نوبت.');
+    }
+    const target = getLatestAppointment(id);
+    if (!target) return null;
+
+    const merged: Appointment = {
+      ...target,
+      ...data,
+      trackingCode: data.trackingCode || target.trackingCode || generateTrackingCode('APT'),
+    };
+    if (merged.status !== 'CANCELLED' && merged.status !== 'NO_SHOW') {
+      if (!merged.date || Number.isNaN(new Date(merged.date).getTime())) {
+        throw new Error('تاریخ و ساعت جدید نوبت نامعتبر است.');
+      }
+      const safeDuration = Number(merged.durationMinutes);
+      if (!Number.isFinite(safeDuration) || safeDuration < 5 || safeDuration > 240) {
+        throw new Error('مدت زمان نوبت باید بین ۵ تا ۲۴۰ دقیقه باشد.');
+      }
+      merged.durationMinutes = safeDuration;
+      const conflict = findAppointmentConflict(
+        {
+          id: merged.id,
+          date: merged.date,
+          durationMinutes: merged.durationMinutes,
+          unitId: merged.unitId,
+          doctorId: merged.doctorId,
+          patientId: merged.patientId,
+          tempPatientMobile: merged.tempPatient?.mobile,
+        },
+        buildLiveAppointmentsPool()
+      );
+      if (conflict) {
+        throw new Error(conflict.message);
+      }
+    }
+
+    syncAppointmentCacheEntry(merged);
+    await syncDocEverywhere('appointments', id, merged);
     setState((prev) => ({
       ...prev,
-      appointments: prev.appointments.map((app) => (app.id === id ? merged : app)),
+      appointments: prev.appointments.map((app) =>
+        app.id === id ? { ...app, ...data, durationMinutes: merged.durationMinutes, trackingCode: merged.trackingCode } : app
+      ),
     }));
-    syncDocEverywhere('appointments', id, merged);
+    return merged;
   };
 
   const convertTempAppointmentToPatient = async (appointmentId: string): Promise<Patient | null> => {
@@ -1208,19 +1301,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       }
 
-      const updatedAppointments: Appointment[] = [];
+      const updatedAppointments: Appointment[] = state.appointments
+        .filter((app) => relatedTempIds.has(app.id))
+        .map((app) => ({
+          ...app,
+          patientId: resolvedPatient!.id,
+          tempPatient: undefined,
+        }));
+
+      updatedAppointments.forEach((merged) => syncAppointmentCacheEntry(merged));
+      const updatedMap = new Map(updatedAppointments.map((u) => [u.id, u]));
+
       setState((prev) => ({
         ...prev,
-        appointments: prev.appointments.map((app) => {
-          if (!relatedTempIds.has(app.id)) return app;
-          const merged: Appointment = {
-            ...app,
-            patientId: resolvedPatient!.id,
-            tempPatient: undefined,
-          };
-          updatedAppointments.push(merged);
-          return merged;
-        }),
+        appointments: prev.appointments.map((app) => updatedMap.get(app.id) || app),
       }));
 
       for (const updated of updatedAppointments) {

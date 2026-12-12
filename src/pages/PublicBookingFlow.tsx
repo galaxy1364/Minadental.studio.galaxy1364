@@ -24,21 +24,34 @@ export default function PublicBookingFlow() {
     if (step < 3) setStep(step + 1);
   };
 
-  const getSlotConflict = (time: string): string | null => {
+  const findFreeUnitForSlot = (time: string): 'BLUE' | 'YELLOW' | 'PURPLE' | null => {
     if (!selectedDate) return null;
     const [hours, minutes] = time.split(':').map(Number);
     const slotDate = new Date(selectedDate);
     slotDate.setHours(hours, minutes, 0, 0);
-    const conflict = findAppointmentConflict(
-      {
-        date: slotDate.toISOString(),
-        durationMinutes: 30,
-        unitId: 'BLUE',
-        doctorId: selectedDoctorId,
-      },
-      appointments
-    );
-    return conflict ? conflict.message : null;
+    const dateIso = slotDate.toISOString();
+    const candidateUnits: Array<'BLUE' | 'YELLOW' | 'PURPLE'> = ['BLUE', 'YELLOW', 'PURPLE'];
+
+    for (const unitId of candidateUnits) {
+      const conflict = findAppointmentConflict(
+        {
+          date: dateIso,
+          durationMinutes: 30,
+          unitId,
+          doctorId: selectedDoctorId,
+        },
+        appointments
+      );
+      if (!conflict) return unitId;
+    }
+    return null;
+  };
+
+  const getSlotConflict = (time: string): string | null => {
+    if (!selectedDate) return null;
+    const freeUnit = findFreeUnitForSlot(time);
+    if (freeUnit) return null;
+    return 'تمامی یونیت‌ها یا زمان پزشک در این ساعت تکمیل است.';
   };
 
   const handleSubmit = async () => {
@@ -48,6 +61,11 @@ export default function PublicBookingFlow() {
     setSubmitError(null);
 
     try {
+      const assignedUnit = findFreeUnitForSlot(selectedTime);
+      if (!assignedUnit) {
+        throw new Error('این ساعت به تازگی تکمیل شد. لطفاً ساعت دیگری انتخاب کنید.');
+      }
+
       const normalized = normalizeMobile(formData.mobile);
       const existingPatient = normalized
         ? patients.find((p) => normalizeMobile(p.mobile) === normalized)
@@ -67,7 +85,7 @@ export default function PublicBookingFlow() {
               mobile: normalized || formData.mobile.trim(),
             },
         doctorId: selectedDoctorId,
-        unitId: 'BLUE',
+        unitId: assignedUnit,
         date: apptDate.toISOString(),
         durationMinutes: 30,
         status: 'BOOKED',
@@ -117,8 +135,12 @@ export default function PublicBookingFlow() {
             <div>
               <label className="text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5 block">انتخاب پزشک</label>
               <select
+                data-testid="public-booking-doctor-select"
                 value={selectedDoctorId}
-                onChange={(e) => setSelectedDoctorId(e.target.value)}
+                onChange={(e) => {
+                  setSelectedDoctorId(e.target.value);
+                  setSelectedTime(null);
+                }}
                 className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-bold"
               >
                 {doctors.map((d) => (
