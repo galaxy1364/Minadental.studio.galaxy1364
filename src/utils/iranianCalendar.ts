@@ -324,6 +324,17 @@ export function formatTehranIsoDate(input: Date | string): string {
 }
 
 /**
+ * Compares two Dates or ISO strings strictly in Asia/Tehran calendar day
+ * so 23:30 Tehran (20:00Z) and 00:15 Tehran (20:45Z) never mis-group on UTC/foreign devices.
+ */
+export function isSameTehranDay(a: Date | string, b: Date | string): boolean {
+  const da = typeof a === 'string' ? new Date(a) : a;
+  const db = typeof b === 'string' ? new Date(b) : b;
+  if (Number.isNaN(da.getTime()) || Number.isNaN(db.getTime())) return false;
+  return formatTehranIsoDate(da) === formatTehranIsoDate(db);
+}
+
+/**
  * Parses a YYYY-MM-DD query/param string into a midday local Date safely.
  */
 export function parseIsoDateParam(param?: string | null): Date | null {
@@ -342,14 +353,15 @@ export function parseIsoDateParam(param?: string | null): Date | null {
 
 export function getIranianDayInfo(date: Date): IranianDayInfo {
   const safeDate = Number.isNaN(date.getTime()) ? getTehranTodayDate() : date;
-  const jalaliRaw = toEnglishDigits(format(safeDate, 'yyyy/MM/dd'));
+  const tehranAnchor = getTehranTodayDate(safeDate);
+  const jalaliRaw = toEnglishDigits(format(tehranAnchor, 'yyyy/MM/dd'));
   const [jyStr, jmStr, jdStr] = jalaliRaw.split('/');
   const jalaliYear = parseInt(jyStr, 10);
   const jalaliMonth = parseInt(jmStr, 10);
   const jalaliDay = parseInt(jdStr, 10);
   const jalaliMonthDay = `${pad2(jalaliMonth)}/${pad2(jalaliDay)}`;
   const jalaliKey = `${jalaliYear}/${jalaliMonthDay}`;
-  const isFriday = safeDate.getDay() === 5;
+  const isFriday = tehranAnchor.getDay() === 5;
 
   const holidays: IranianHoliday[] = [];
 

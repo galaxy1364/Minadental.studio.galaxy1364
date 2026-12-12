@@ -11,6 +11,7 @@ import {
   isSafeResourceId,
   redactClinicalPii,
 } from './src/utils/privacySecurity.ts';
+import { findAppointmentConflict } from './src/utils/appointmentEngine.ts';
 import {
   deleteCustomReminderById,
   deleteInsuranceProviderById,
@@ -63,6 +64,7 @@ export interface ServerDeps {
   getClinicSnapshot?: typeof getClinicSnapshot;
   upsertPatient?: typeof upsertPatient;
   deletePatientById?: typeof deletePatientById;
+  upsertAppointment?: typeof upsertAppointment;
   upsertPatientImage?: typeof upsertPatientImage;
   deletePatientImageById?: typeof deletePatientImageById;
   generateClinicAiResponse?: typeof generateClinicAiResponse;
@@ -116,9 +118,27 @@ export function createApp(deps: ServerDeps = {}) {
   const dbGetClinicSnapshot = deps.getClinicSnapshot ?? getClinicSnapshot;
   const dbUpsertPatient = deps.upsertPatient ?? upsertPatient;
   const dbDeletePatientById = deps.deletePatientById ?? deletePatientById;
+  const dbUpsertAppointment = deps.upsertAppointment ?? upsertAppointment;
   const dbUpsertPatientImage = deps.upsertPatientImage ?? upsertPatientImage;
   const dbDeletePatientImageById = deps.deletePatientImageById ?? deletePatientImageById;
   const aiResponder = deps.generateClinicAiResponse ?? generateClinicAiResponse;
+
+  // Serializes concurrent appointment booking checks so simultaneous requests cannot double-book
+  let appointmentLockTail: Promise<void> = Promise.resolve();
+  const withAppointmentBookingLock = async <T>(fn: () => Promise<T>): Promise<T> => {
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const prev = appointmentLockTail;
+    appointmentLockTail = prev.then(() => next);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  };
 
   const auditTrail = createClinicAuditTrail(500);
   const aiLimiter = createSlidingWindowRateLimiter({
@@ -477,15 +497,16 @@ export function createApp(deps: ServerDeps = {}) {
     'NO_SHOW',
   ]);
 
-  app.put('/api/clinic/appointments/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.put('/api/clinic/appointments/:id', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!enforceRateLimit(req, res, mutationLimiter, 'clinic-mutation')) return;
       if (!(await ensurePermission(req, res, 'MANAGE_APPOINTMENTS'))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       const b = req.body ?? {};
       const parsedDate = isNonEmptyString(b.date, 64) ? new Date(b.date) : null;
       const validDate = Boolean(parsedDate && !Number.isNaN(parsedDate.getTime()));
       if (
-        !isNonEmptyString(id, 128) ||
+        !isSafeResourceId(id, 128) ||
         !isNonEmptyString(b.unitId, 50) ||
         !ALLOWED_APPT_UNITS.has(b.unitId) ||
         !validDate ||
@@ -499,22 +520,82 @@ export function createApp(deps: ServerDeps = {}) {
 
       const rawDuration = isNonNegativeNumber(b.durationMinutes) ? Math.round(b.durationMinutes) : 30;
       const safeDuration = Math.max(5, Math.min(240, rawDuration));
+      const cleanIdempotencyKey = isNonEmptyString(b.idempotencyKey, 128) ? b.idempotencyKey.trim() : null;
+      const cleanPatientId = typeof b.patientId === 'string' && b.patientId.trim() ? b.patientId.trim() : null;
+      const cleanDoctorId = typeof b.doctorId === 'string' && b.doctorId.trim() ? b.doctorId.trim() : null;
 
-      const saved = await upsertAppointment({
-        id,
-        patientId: typeof b.patientId === 'string' && b.patientId ? b.patientId : null,
-        doctorId: typeof b.doctorId === 'string' && b.doctorId ? b.doctorId : null,
-        unitId: b.unitId,
-        date: parsedDate!.toISOString(),
-        durationMinutes: safeDuration,
-        status: b.status,
-        type: b.type,
-        notes: typeof b.notes === 'string' ? b.notes : null,
-        tempPatient: b.tempPatient && typeof b.tempPatient === 'object' ? b.tempPatient : null,
-        trackingCode: isNonEmptyString(b.trackingCode, 32) ? b.trackingCode.trim() : null,
-        idempotencyKey: isNonEmptyString(b.idempotencyKey, 128) ? b.idempotencyKey.trim() : null,
+      const result = await withAppointmentBookingLock(async () => {
+        // Skip conflict check only for cancellations/no-shows or exact idempotent replays
+        const isInactiveStatus = b.status === 'CANCELLED' || b.status === 'NO_SHOW';
+        if (!isInactiveStatus) {
+          const snapshot = await dbGetClinicSnapshot();
+          const existingAppointments = (snapshot.appointments || []) as any[];
+          const idempotentHit = cleanIdempotencyKey
+            ? existingAppointments.find((a) => a.idempotencyKey === cleanIdempotencyKey)
+            : null;
+          if (idempotentHit) {
+            return { conflict: null, saved: idempotentHit };
+          }
+          const conflict = findAppointmentConflict(
+            {
+              id,
+              date: parsedDate!.toISOString(),
+              durationMinutes: safeDuration,
+              unitId: b.unitId,
+              doctorId: cleanDoctorId || '',
+              patientId: cleanPatientId || undefined,
+              tempPatientMobile:
+                b.tempPatient && typeof b.tempPatient === 'object' ? b.tempPatient.mobile : undefined,
+            },
+            existingAppointments
+          );
+          if (conflict) {
+            return { conflict, saved: null };
+          }
+        }
+
+        const saved = await dbUpsertAppointment({
+          id,
+          patientId: cleanPatientId,
+          doctorId: cleanDoctorId,
+          unitId: b.unitId,
+          date: parsedDate!.toISOString(),
+          durationMinutes: safeDuration,
+          status: b.status,
+          type: b.type,
+          notes: typeof b.notes === 'string' ? b.notes.slice(0, 2000) : null,
+          tempPatient: b.tempPatient && typeof b.tempPatient === 'object' ? b.tempPatient : null,
+          trackingCode: isNonEmptyString(b.trackingCode, 32) ? b.trackingCode.trim() : null,
+          idempotencyKey: cleanIdempotencyKey,
+        });
+        return { conflict: null, saved };
       });
-      res.json({ appointment: saved });
+
+      if (result.conflict) {
+        auditTrail.record({
+          actorUid: req.user?.uid || 'unknown',
+          action: 'APPOINTMENT_CONFLICT_409',
+          resourceType: 'appointment',
+          resourceId: id,
+          outcome: 'CONFLICT',
+        });
+        res.status(409).json({
+          error: result.conflict.message,
+          code: 'APPOINTMENT_CONFLICT',
+          reason: result.conflict.reason,
+          conflictingAppointmentId: result.conflict.conflictingAppointmentId,
+        });
+        return;
+      }
+
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'APPOINTMENT_UPSERT',
+        resourceType: 'appointment',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
+      res.json({ appointment: result.saved });
     } catch (error) {
       handleRouteError(res, 'upsertAppointment', error);
     }

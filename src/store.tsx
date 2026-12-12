@@ -720,7 +720,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       localStorage.setItem('minadent_state', JSON.stringify(state));
     } catch (e) {
-      console.error('Failed to persist local state', e);
+      // Graceful QuotaExceededError fallback: strip heavy base64 image payloads so core patients/appointments/finances NEVER fail to persist!
+      try {
+        const lightweight = {
+          ...state,
+          patientImages: state.patientImages.map((img) => ({ ...img, dataUrl: '' })),
+        };
+        localStorage.setItem('minadent_state', JSON.stringify(lightweight));
+      } catch {
+        console.error('Failed to persist local state even after quota fallback', e);
+      }
     }
     if (state.theme === 'dark') {
       document.documentElement.classList.add('dark');
@@ -1135,9 +1144,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
 
     const snap = latestStateRef.current;
+    const primaryActiveAppts = snap.appointments.filter(
+      (a) => a.patientId === primaryId && a.status !== 'CANCELLED' && a.status !== 'NO_SHOW'
+    );
     const touchedAppts = snap.appointments
       .filter((a) => a.patientId === duplicateId)
-      .map((a) => ({ ...a, patientId: primaryId }));
+      .map((a) => {
+        const isActive = a.status !== 'CANCELLED' && a.status !== 'NO_SHOW';
+        const overlapsPrimary =
+          isActive &&
+          primaryActiveAppts.some((pa) => {
+            const s1 = new Date(pa.date).getTime();
+            const e1 = s1 + Math.max(5, pa.durationMinutes || 30) * 60_000;
+            const s2 = new Date(a.date).getTime();
+            const e2 = s2 + Math.max(5, a.durationMinutes || 30) * 60_000;
+            return s1 < e2 && s2 < e1;
+          });
+        const conflictTag = '[تداخل پس از ادغام پرونده]';
+        const nextNotes =
+          overlapsPrimary && !(a.notes || '').includes(conflictTag)
+            ? `${a.notes ? `${a.notes} ` : ''}${conflictTag}`
+            : a.notes;
+        return { ...a, patientId: primaryId, notes: nextNotes };
+      });
+    const touchedApptsMap = new Map(touchedAppts.map((a) => [a.id, a]));
     const touchedTreatments = snap.treatmentRecords
       .filter((t) => t.patientId === duplicateId)
       .map((t) => ({ ...t, patientId: primaryId }));
@@ -1173,7 +1203,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         .filter((p) => p.id !== duplicateId)
         .map((p) => (p.id === primaryId ? updatedPrimary : p)),
       appointments: prev.appointments.map((a) =>
-        a.patientId === duplicateId ? { ...a, patientId: primaryId } : a
+        a.patientId === duplicateId ? (touchedApptsMap.get(a.id) || { ...a, patientId: primaryId }) : a
       ),
       treatmentRecords: prev.treatmentRecords.map((t) =>
         t.patientId === duplicateId ? { ...t, patientId: primaryId } : t
@@ -1391,13 +1421,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (existingFlight) return existingFlight;
 
     const run = (async (): Promise<Patient | null> => {
-      const appt = state.appointments.find((a) => a.id === appointmentId);
+      const liveSnap = latestStateRef.current;
+      const appt =
+        getLatestAppointment(appointmentId) ||
+        liveSnap.appointments.find((a) => a.id === appointmentId);
       if (!appt || !appt.tempPatient) return null;
 
       const normalizedTempMobile = normalizeMobile(appt.tempPatient.mobile);
-      let resolvedPatient = normalizedTempMobile
-        ? state.patients.find((p) => normalizeMobile(p.mobile) === normalizedTempMobile)
-        : undefined;
+      const cleanTempNid = (appt.tempPatient.nationalId || '').replace(/\D/g, '');
+      const livePatientsPool = Array.from(
+        new Map<string, Patient>([
+          ...liveSnap.patients.map((p): [string, Patient] => [p.id, p]),
+          ...Array.from(idempotencyCacheRef.current.patients.entries()),
+        ]).values()
+      ).filter((p) => !idempotencyCacheRef.current.deletedPatientIds.has(p.id));
+
+      let resolvedPatient = livePatientsPool.find((p) => {
+        if (
+          normalizedTempMobile &&
+          (normalizeMobile(p.mobile) === normalizedTempMobile ||
+            (p.secondaryPhone && normalizeMobile(p.secondaryPhone) === normalizedTempMobile))
+        ) {
+          return true;
+        }
+        if (cleanTempNid && cleanTempNid.length === 10 && (p.nationalId || '').replace(/\D/g, '') === cleanTempNid) {
+          return true;
+        }
+        return false;
+      });
 
       if (!resolvedPatient) {
         resolvedPatient = await addPatient({
@@ -1415,7 +1466,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       const relatedTempIds = new Set<string>([appointmentId]);
       if (normalizedTempMobile) {
-        state.appointments.forEach((candidate) => {
+        liveSnap.appointments.forEach((candidate) => {
           if (
             candidate.tempPatient &&
             !candidate.patientId &&
@@ -1426,7 +1477,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       }
 
-      const updatedAppointments: Appointment[] = state.appointments
+      const updatedAppointments: Appointment[] = liveSnap.appointments
         .filter((app) => relatedTempIds.has(app.id))
         .map((app) => ({
           ...app,
