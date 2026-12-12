@@ -24,6 +24,7 @@ import { SignaturePad } from './SignaturePad';
 
 interface Props {
   onClose: () => void;
+  onSelectExistingPatient?: (patientId: string) => void;
 }
 
 const BASIC_INSURANCES = [
@@ -37,10 +38,11 @@ const BASIC_INSURANCES = [
 const SUGGESTED_TAGS = ['VIP', 'ایمپلنت', 'ارتودنسی', 'اطفال', 'همکار', 'اولویت پیگیری'];
 const REFERRAL_SOURCES = ['مراجعه حضوری', 'اینستاگرام', 'گوگل مپ', 'معرفی بیمار قبلی', 'بیمه طرف قرارداد', 'سایر'];
 
-export function AddPatientModal({ onClose }: Props) {
+export function AddPatientModal({ onClose, onSelectExistingPatient }: Props) {
   const { patients, insurances, addPatient } = useAppStore();
   const [step, setStep] = useState(1);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [stepError, setStepError] = useState<string | null>(null);
   const [showConsentForm, setShowConsentForm] = useState(false);
   const [consentType, setConsentType] = useState<'GENERAL' | 'IMPLANT'>('GENERAL');
   const [consentSignature, setConsentSignature] = useState('');
@@ -93,11 +95,10 @@ export function AddPatientModal({ onClose }: Props) {
   const [voiceStatusMsg, setVoiceStatusMsg] = useState<string | null>(null);
 
   const jalaliAge = useMemo(() => calculateJalaliAge(formData.birthDate), [formData.birthDate]);
-  const nationalIdDigits = formData.nationalCode.replace(/\D/g, '');
   const isNationalIdInvalid =
-    formData.nationalCode.trim().length > 0 &&
-    nationalIdDigits.length >= 10 &&
-    !validateIranianNationalId(formData.nationalCode);
+    formData.nationalCode.trim().length > 0 && !validateIranianNationalId(formData.nationalCode);
+  const isMobileInvalid =
+    formData.mobile.trim().length > 0 && normalizePhone(formData.mobile) === null;
 
   const applyVoiceTranscript = (rawText: string) => {
     const parsed = parsePersianPatientVoiceTranscript(rawText);
@@ -178,13 +179,31 @@ export function AddPatientModal({ onClose }: Props) {
   const [overrideDuplicate, setOverrideDuplicate] = useState(false);
 
   const handleNext = () => {
+    setStepError(null);
     if (step === 1) {
-      if (!formData.firstName || !formData.lastName || !formData.mobile || !formData.nationalCode) {
+      if (
+        !formData.firstName.trim() ||
+        !formData.lastName.trim() ||
+        !formData.mobile.trim() ||
+        !formData.nationalCode.trim()
+      ) {
         triggerHaptic('error');
+        setStepError('لطفاً نام، نام خانوادگی، موبایل و کد ملی بیمار را کامل وارد کنید.');
+        return;
+      }
+      if (normalizePhone(formData.mobile) === null) {
+        triggerHaptic('error');
+        setStepError('شماره موبایل واردشده معتبر نیست (فرمت صحیح مانند ۰۹۱۲۳۴۵۶۷۸۹).');
+        return;
+      }
+      if (!validateIranianNationalId(formData.nationalCode)) {
+        triggerHaptic('error');
+        setStepError('کد ملی ۱۰ رقمی معتبر نیست و با رقم کنترل استاندارد ایران هم‌خوانی ندارد.');
         return;
       }
       if (duplicates.length > 0 && !overrideDuplicate) {
         triggerHaptic('warning');
+        setStepError('پرونده مشابه یافت شد؛ برای ثبت بیمار جدید تیک تأیید را فعال کنید.');
         return;
       }
     }
@@ -193,52 +212,61 @@ export function AddPatientModal({ onClose }: Props) {
   };
 
   const handleSubmit = async () => {
+    if (isSubmitting) return;
     setIsSubmitting(true);
     triggerHaptic('medium');
-    await addPatient({
-      fileNumber: formData.fileNumber || undefined,
-      nationalId: formData.nationalCode || undefined,
-      firstName: formData.firstName,
-      lastName: formData.lastName,
-      fatherName: formData.fatherName || undefined,
-      mobile: formData.mobile,
-      secondaryPhone: formData.secondaryPhone || undefined,
-      address: formData.address || undefined,
-      medications: formData.medications || undefined,
-      gender: formData.gender,
-      birthDate: formData.birthDate || undefined,
-      medicalHistory: formData.medicalHistory || undefined,
-      allergies: formData.allergies || undefined,
-      diabetic: formData.diabetic,
-      bloodPressure: formData.bloodPressure,
-      anticoagulant: formData.anticoagulant,
-      pregnantOrNursing: formData.pregnantOrNursing,
-      cardiacProphylaxis: formData.cardiacProphylaxis,
-      infectiousRisk: formData.infectiousRisk,
-      bisphosphonate: formData.bisphosphonate,
-      bloodType: formData.bloodType || undefined,
-      bmi: formData.bmi ? parseFloat(formData.bmi.toString()) : undefined,
-      notes: formData.notes || undefined,
-      basicInsuranceName: formData.basicInsuranceName || undefined,
-      insuranceId: formData.insuranceId || undefined,
-      insurancePolicyNumber: formData.insurancePolicyNumber || undefined,
-      insuranceReferralCode: formData.insuranceReferralCode || undefined,
-      referralSource: formData.referralSource || undefined,
-      patientTags: formData.patientTags.length > 0 ? formData.patientTags : undefined,
-      consents: showConsentForm
-        ? [
-            {
-              type: consentType,
-              date: new Date().toISOString(),
-              signatureValid: Boolean(consentSignature) || true,
-              signatureDataUrl: consentSignature || undefined,
-            },
-          ]
-        : undefined,
-    });
-    triggerHaptic('success');
-    setIsSubmitting(false);
-    onClose();
+    try {
+      const parsedBmi = formData.bmi ? parseFloat(formData.bmi.toString()) : NaN;
+      const safeBmi = Number.isFinite(parsedBmi) && parsedBmi > 0 && parsedBmi < 100 ? parsedBmi : undefined;
+      await addPatient({
+        fileNumber: formData.fileNumber.trim() || undefined,
+        nationalId: formData.nationalCode.trim() || undefined,
+        firstName: formData.firstName.trim(),
+        lastName: formData.lastName.trim(),
+        fatherName: formData.fatherName.trim() || undefined,
+        mobile: normalizePhone(formData.mobile) || formData.mobile.trim(),
+        secondaryPhone: formData.secondaryPhone.trim() || undefined,
+        address: formData.address.trim() || undefined,
+        medications: formData.medications.trim() || undefined,
+        gender: formData.gender,
+        birthDate: formData.birthDate.trim() || undefined,
+        medicalHistory: formData.medicalHistory.trim() || undefined,
+        allergies: formData.allergies.trim() || undefined,
+        diabetic: formData.diabetic,
+        bloodPressure: formData.bloodPressure,
+        anticoagulant: formData.anticoagulant,
+        pregnantOrNursing: formData.pregnantOrNursing,
+        cardiacProphylaxis: formData.cardiacProphylaxis,
+        infectiousRisk: formData.infectiousRisk,
+        bisphosphonate: formData.bisphosphonate,
+        bloodType: formData.bloodType || undefined,
+        bmi: safeBmi,
+        notes: formData.notes.trim() || undefined,
+        basicInsuranceName: formData.basicInsuranceName.trim() || undefined,
+        insuranceId: formData.insuranceId || undefined,
+        insurancePolicyNumber: formData.insurancePolicyNumber.trim() || undefined,
+        insuranceReferralCode: formData.insuranceReferralCode.trim() || undefined,
+        referralSource: formData.referralSource || undefined,
+        patientTags: formData.patientTags.length > 0 ? formData.patientTags : undefined,
+        consents: showConsentForm
+          ? [
+              {
+                type: consentType,
+                date: new Date().toISOString(),
+                signatureValid: Boolean(consentSignature),
+                signatureDataUrl: consentSignature || undefined,
+              },
+            ]
+          : undefined,
+      });
+      triggerHaptic('success');
+      onClose();
+    } catch (err) {
+      triggerHaptic('error');
+      setStepError(err instanceof Error ? err.message : 'خطا در ثبت پرونده بیمار');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const renderStep1 = () => (
@@ -372,10 +400,20 @@ export function AddPatientModal({ onClose }: Props) {
               value={formData.mobile}
               onChange={handleChange}
               dir="ltr"
-              className="w-full pl-3 pr-9 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 ring-gray-200 dark:ring-gray-700 rounded-xl focus:ring-2 focus:ring-indigo-600 transition-all text-sm text-right font-mono"
+              className={cn(
+                'w-full pl-3 pr-9 py-2.5 bg-gray-50 dark:bg-gray-800 border-none ring-1 rounded-xl focus:ring-2 transition-all text-sm text-right font-mono',
+                isMobileInvalid
+                  ? 'ring-rose-400 focus:ring-rose-500'
+                  : 'ring-gray-200 dark:ring-gray-700 focus:ring-indigo-600'
+              )}
               placeholder="0912..."
             />
           </div>
+          {isMobileInvalid && (
+            <p data-testid="add-patient-mobile-error" className="text-[10px] font-bold text-rose-600 mt-1">
+              فرمت موبایل ایران معتبر نیست.
+            </p>
+          )}
         </div>
         <div>
           <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
@@ -579,7 +617,14 @@ export function AddPatientModal({ onClose }: Props) {
                     </div>
                     <button
                       type="button"
-                      onClick={() => onClose()}
+                      data-testid={`add-patient-open-duplicate-${dup.id}`}
+                      onClick={() => {
+                        if (onSelectExistingPatient) {
+                          onSelectExistingPatient(dup.id);
+                        } else {
+                          onClose();
+                        }
+                      }}
                       className="px-3 py-1.5 text-xs font-bold text-orange-700 bg-orange-100 hover:bg-orange-200 dark:bg-orange-900/50 dark:hover:bg-orange-800 dark:text-orange-300 rounded-lg transition-colors"
                     >
                       مشاهده پرونده
@@ -953,12 +998,22 @@ export function AddPatientModal({ onClose }: Props) {
         </div>
 
         {/* Footer Actions */}
-        <div className="p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] border-t border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-900 shrink-0">
+        <div className="p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] border-t border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-900 shrink-0 space-y-2">
+          {stepError && (
+            <div
+              role="alert"
+              data-testid="add-patient-validation-error"
+              className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300"
+            >
+              {stepError}
+            </div>
+          )}
           <div className="flex gap-3">
             {step > 1 && (
               <button
                 onClick={() => {
                   triggerHaptic('light');
+                  setStepError(null);
                   setStep((s) => s - 1);
                 }}
                 className="px-4 py-3 font-bold text-gray-600 bg-white dark:bg-gray-800 rounded-xl ring-1 ring-gray-200 dark:ring-gray-700 hover:bg-gray-50 transition-colors"
@@ -970,7 +1025,12 @@ export function AddPatientModal({ onClose }: Props) {
             {step < 3 ? (
               <button
                 onClick={handleNext}
-                disabled={!formData.firstName || !formData.lastName || !formData.mobile || !formData.nationalCode}
+                disabled={
+                  !formData.firstName.trim() ||
+                  !formData.lastName.trim() ||
+                  !formData.mobile.trim() ||
+                  !formData.nationalCode.trim()
+                }
                 className="flex-1 flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white py-3 rounded-xl font-bold transition-all"
               >
                 مرحله بعد

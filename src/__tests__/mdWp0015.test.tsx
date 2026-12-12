@@ -99,7 +99,7 @@ describe('MD-WP-0015 — Tactile Wheel/Drum Scheduling Pickers, Complete Iranian
     expect(firstNameInput.value).toBe('علی');
     expect(lastNameInput.value).toBe('رضایی');
 
-    fireEvent.change(nationalIdInput, { target: { value: '0012345678' } });
+    fireEvent.change(nationalIdInput, { target: { value: '0012345679' } });
     fireEvent.change(secondaryPhoneInput, { target: { value: '02188776655' } });
     fireEvent.change(addressInput, { target: { value: 'تهران، سعادت‌آباد، بلوار دریا، پلاک ۱۲' } });
     fireEvent.change(medicationsInput, { target: { value: 'متفورمین ۵۰۰، آسپرین ۸۰' } });

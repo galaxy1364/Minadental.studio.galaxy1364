@@ -17,7 +17,15 @@ import {
   Printer,
   AlertTriangle,
 } from 'lucide-react';
-import { cn, toPersianDigits, triggerHaptic, getPatientMedicalFlags } from '../utils';
+import {
+  cn,
+  toPersianDigits,
+  toEnglishDigits,
+  normalizePersianSearch,
+  normalizePhone,
+  triggerHaptic,
+  getPatientMedicalFlags,
+} from '../utils';
 import { useRecentPatients } from '../components/PatientSelectorField';
 import { formatJalaliShort, getPatientFinancialSummary } from '../utils/financeEngine';
 import { downloadCsv, printOfficialClinicReport } from '../utils/exportPrint';
@@ -25,7 +33,6 @@ import { calculateJalaliAge } from '../utils/palmer';
 import { AddPatientModal } from '../components/AddPatientModal';
 import { PatientProfile } from '../components/PatientProfile';
 import { PalmerToothBadge } from '../components/PalmerToothBadge';
-import { Patient } from '../types';
 import { Link, useSearchParams } from 'react-router-dom';
 
 const IMPLANT_STAGE_LABELS: Record<string, string> = {
@@ -65,7 +72,7 @@ export default function Patients() {
   const [isSearchExpanded, setIsSearchExpanded] = useState(false);
   const [isKpiModalOpen, setIsKpiModalOpen] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
+  const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
   const [expandedPatientIds, setExpandedPatientIds] = useState<Record<string, boolean>>({});
   const [searchParams] = useSearchParams();
   const [activeFilter, setActiveFilter] = useState<
@@ -75,11 +82,16 @@ export default function Patients() {
   const PAGE_SIZE = 48;
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
+  const selectedPatient = useMemo(
+    () => (selectedPatientId ? patients.find((x) => x.id === selectedPatientId) || null : null),
+    [selectedPatientId, patients]
+  );
+
   useEffect(() => {
     const id = searchParams.get('id');
     if (id) {
       const p = patients.find((x) => x.id === id);
-      if (p) setSelectedPatient(p);
+      if (p) setSelectedPatientId(p.id);
     }
     if (searchParams.get('new') === '1') {
       setIsModalOpen(true);
@@ -87,16 +99,31 @@ export default function Patients() {
   }, [searchParams, patients]);
 
   useEffect(() => {
+    if (!canViewFinance) {
+      if (activeFilter === 'with-debt') setActiveFilter('all');
+      if (sortBy === 'highest-debt') setSortBy('newest');
+    }
+  }, [canViewFinance, activeFilter, sortBy]);
+
+  useEffect(() => {
     setVisibleCount(PAGE_SIZE);
   }, [search, activeFilter, sortBy]);
 
   const patientIdsWithAppointments = useMemo(() => {
+    const validIds = new Set(patients.map((p) => p.id));
     const set = new Set<string>();
     appointments.forEach((a) => {
-      if (a.patientId) set.add(a.patientId);
+      if (
+        a.patientId &&
+        validIds.has(a.patientId) &&
+        a.status !== 'CANCELLED' &&
+        a.status !== 'NO_SHOW'
+      ) {
+        set.add(a.patientId);
+      }
     });
     return set;
-  }, [appointments]);
+  }, [appointments, patients]);
 
   // Pre-index records by patientId for O(1) lookup even with 500+ patients
   const patientClinicalMap = useMemo(() => {
@@ -149,29 +176,33 @@ export default function Patients() {
   }, [patients, canViewFinance, treatmentRecords, financeTransactions, cheques, installmentPlans]);
 
   const filteredPatients = useMemo(() => {
-    const rawQ = search.trim().toLowerCase();
-    const normQ = rawQ
-      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
-      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+    const normQ = normalizePersianSearch(search);
+    const phoneQ = normalizePhone(normQ);
+    const digitsQ = normQ.replace(/\D/g, '');
     const thirtyDaysAgoMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
 
     const list = patients.filter((p) => {
-      const fullName = `${p.firstName} ${p.lastName}`.toLowerCase();
-      const normMobile = (p.mobile || '').replace(/\D/g, '');
-      const normSecondary = (p.secondaryPhone || '').replace(/\D/g, '');
-      const normNationalId = (p.nationalId || '').replace(/\D/g, '');
-      const fileNum = (p.fileNumber || '').toLowerCase();
-      const tagsMatch = (p.patientTags || []).some((t) => t.toLowerCase().includes(rawQ));
+      const fullName = normalizePersianSearch(`${p.firstName || ''} ${p.lastName || ''}`);
+      const fatherNorm = normalizePersianSearch(p.fatherName || '');
+      const normMobile = toEnglishDigits(p.mobile || '').replace(/\D/g, '');
+      const canonicalMobile = normalizePhone(p.mobile || '');
+      const normSecondary = toEnglishDigits(p.secondaryPhone || '').replace(/\D/g, '');
+      const canonicalSecondary = normalizePhone(p.secondaryPhone || '');
+      const normNationalId = toEnglishDigits(p.nationalId || '').replace(/\D/g, '');
+      const fileNum = normalizePersianSearch(p.fileNumber || '');
+      const tagsMatch = (p.patientTags || []).some((t) => normalizePersianSearch(t).includes(normQ));
 
       const matchesSearch = normQ
-        ? fullName.includes(rawQ) ||
-          fullName.includes(normQ) ||
-          (p.mobile || '').includes(normQ) ||
-          (normMobile && normMobile.includes(normQ)) ||
-          (p.secondaryPhone || '').includes(normQ) ||
-          (normSecondary && normSecondary.includes(normQ)) ||
-          (p.nationalId || '').includes(normQ) ||
-          (normNationalId && normNationalId.includes(normQ)) ||
+        ? fullName.includes(normQ) ||
+          (fatherNorm && fatherNorm.includes(normQ)) ||
+          (phoneQ && (canonicalMobile === phoneQ || canonicalSecondary === phoneQ)) ||
+          (digitsQ.length >= 3 &&
+            ((normMobile && normMobile.includes(digitsQ)) ||
+              (normSecondary && normSecondary.includes(digitsQ)) ||
+              (normNationalId && normNationalId.includes(digitsQ)))) ||
+          toEnglishDigits(p.mobile || '').includes(normQ) ||
+          toEnglishDigits(p.secondaryPhone || '').includes(normQ) ||
+          toEnglishDigits(p.nationalId || '').includes(normQ) ||
           fileNum.includes(normQ) ||
           tagsMatch
         : true;
@@ -247,7 +278,11 @@ export default function Patients() {
       getPatientMedicalFlags(p).join(' | ') || 'ندارد',
       ...(canViewFinance ? [patientDebtMap.get(p.id) || 0] : []),
     ]);
-    downloadCsv(`minadental-patients-${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+    const now = new Date();
+    const localDateStamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+    downloadCsv(`minadental-patients-${localDateStamp}.csv`, headers, rows);
   };
 
   const handlePrintPatientsDirectory = () => {
@@ -387,6 +422,9 @@ export default function Patients() {
                 onChange={(e) => setSearch(e.target.value)}
               />
               <button
+                type="button"
+                aria-label="بستن جستجو"
+                data-testid="patients-search-close-btn"
                 onClick={() => {
                   triggerHaptic('light');
                   setIsSearchExpanded(false);
@@ -424,7 +462,7 @@ export default function Patients() {
               type="button"
               onClick={() => {
                 triggerHaptic('light');
-                setSelectedPatient(rp);
+                setSelectedPatientId(rp.id);
               }}
               className="px-2.5 py-1 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200 text-[11px] font-bold border border-indigo-200/70 dark:border-indigo-800/60 whitespace-nowrap shrink-0"
             >
@@ -526,14 +564,14 @@ export default function Patients() {
                     data-testid="patient-card"
                     onClick={() => {
                       triggerHaptic('medium');
-                      setSelectedPatient(patient);
+                      setSelectedPatientId(patient.id);
                     }}
                     className="bg-white dark:bg-gray-800 p-2.5 rounded-xl shadow-sm ring-1 ring-gray-900/5 dark:ring-gray-100/10 hover:shadow hover:border-indigo-200 transition-all cursor-pointer group border border-transparent space-y-2"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <div className="relative w-8 h-8 bg-gradient-to-br from-indigo-500 to-indigo-700 text-white rounded-md flex items-center justify-center font-bold text-[12px] shadow-inner shrink-0">
-                          {patient.firstName[0]}
+                          {patient.firstName?.trim()?.[0] || patient.lastName?.trim()?.[0] || 'ب'}
                           {medicalFlags.length > 0 && (
                             <span
                               title={medicalFlags.join(' • ')}
@@ -735,11 +773,9 @@ export default function Patients() {
                   </p>
                 </div>
                 <div className="bg-blue-50/50 dark:bg-blue-900/10 p-4 rounded-2xl border border-blue-100 dark:border-blue-800">
-                  <p className="text-xs font-bold text-blue-600 mb-1">دارای نوبت</p>
-                  <p className="text-2xl font-black text-blue-700" dir="ltr">
-                    {toPersianDigits(
-                      appointments.filter((a, i, self) => self.findIndex((t) => t.patientId === a.patientId) === i).length
-                    )}
+                  <p className="text-xs font-bold text-blue-600 mb-1">دارای نوبت فعال</p>
+                  <p className="text-2xl font-black text-blue-700" data-testid="patients-kpi-with-appt" dir="ltr">
+                    {toPersianDigits(patientIdsWithAppointments.size)}
                   </p>
                 </div>
               </div>
@@ -755,13 +791,21 @@ export default function Patients() {
         </div>
       )}
 
-      {isModalOpen && <AddPatientModal onClose={() => setIsModalOpen(false)} />}
+      {isModalOpen && (
+        <AddPatientModal
+          onClose={() => setIsModalOpen(false)}
+          onSelectExistingPatient={(existingId) => {
+            setIsModalOpen(false);
+            setSelectedPatientId(existingId);
+          }}
+        />
+      )}
 
       {selectedPatient && (
         <PatientProfile
           patient={selectedPatient}
           appointments={appointments}
-          onClose={() => setSelectedPatient(null)}
+          onClose={() => setSelectedPatientId(null)}
         />
       )}
     </div>

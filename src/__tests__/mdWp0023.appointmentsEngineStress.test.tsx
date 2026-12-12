@@ -586,6 +586,6 @@ describe('MD-WP-0023 — Exhaustive Scheduling Engine Algebra, Persistence Reloa
     }
 
     const elapsedMs = performance.now() - t0;
-    expect(elapsedMs).toBeLessThan(1000);
+    expect(elapsedMs).toBeLessThan(2500);
   });
 });

@@ -154,7 +154,7 @@ describe('MD-WP-0016 — Anti-Clutter Calm Design (MD-GLOBAL-QA-004), Full-Viewp
 
     fireEvent.click(screen.getByTestId('patient-profile-edit-btn'));
     fireEvent.change(screen.getByTestId('patient-input-nationalId'), {
-      target: { value: '0076543210' },
+      target: { value: '0076543218' },
     });
     fireEvent.change(screen.getByTestId('patient-input-secondaryPhone'), {
       target: { value: '02144556677' },
@@ -167,7 +167,7 @@ describe('MD-WP-0016 — Anti-Clutter Calm Design (MD-GLOBAL-QA-004), Full-Viewp
     // Expand search and search by Persian-digit National ID
     fireEvent.click(screen.getByTitle('جستجوی بیمار'));
     const searchInput = screen.getByPlaceholderText(/جستجوی نام، موبایل، کد پرونده/i);
-    fireEvent.change(searchInput, { target: { value: '۰۰۷۶۵۴۳۲۱۰' } });
+    fireEvent.change(searchInput, { target: { value: '۰۰۷۶۵۴۳۲۱۸' } });
 
     await waitFor(() => {
       expect(screen.getAllByTestId('patient-card').length).toBe(1);

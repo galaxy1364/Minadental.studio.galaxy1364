@@ -27,10 +27,18 @@ const safeFormatJalali = (date: Date): string => {
 };
 
 export function PatientTimeline({ patientId, onOpenSession }: PatientTimelineProps) {
-  const { appointments, labOrders, implantCases, financeTransactions, treatmentRecords, updateAppointmentStatus } = useAppStore();
+  const {
+    appointments,
+    labOrders,
+    implantCases,
+    financeTransactions,
+    treatmentRecords,
+    updateAppointmentStatus,
+    canViewFinance,
+    canManageAppointments,
+  } = useAppStore();
   
   const [showPaymentModal, setShowPaymentModal] = useState(false);
-  const [selectedAppointmentId, setSelectedAppointmentId] = useState<string | null>(null);
   
   const patientAppointments = appointments.filter(a => a.patientId === patientId);
   const patientLabOrders = labOrders?.filter(l => l.patientId === patientId) || [];
@@ -71,7 +79,9 @@ export function PatientTimeline({ patientId, onOpenSession }: PatientTimelinePro
       title: tr.title,
       toothNumber: tr.toothNumber,
       trackingCode: tr.trackingCode,
-      description: `تعرفه: ${toPersianDigits(tr.fee.toLocaleString())} تومان`,
+      description: canViewFinance
+        ? `تعرفه: ${toPersianDigits(tr.fee.toLocaleString())} تومان`
+        : 'درمان ثبت‌شده در پرونده بالینی',
       icon: <Stethoscope className="w-4 h-4 text-white" />,
       color: 'bg-teal-500'
     });
@@ -114,25 +124,27 @@ export function PatientTimeline({ patientId, onOpenSession }: PatientTimelinePro
     });
   });
 
-  patientFinances.forEach(fin => {
-    events.push({
-      id: `fin-${fin.id}`,
-      originalId: fin.id,
-      date: safeDate(fin.date),
-      type: 'finance',
-      status: fin.type,
-      title: fin.type === 'PAYMENT' ? 'پرداخت' : fin.type === 'DEBT' ? 'ثبت بدهی' : fin.type === 'INSTALLMENT' ? 'قسط' : 'چک',
-      trackingCode: fin.trackingCode,
-      description: `مبلغ: ${toPersianDigits(fin.amount.toLocaleString())} تومان - روش: ${
-        fin.method === 'CASH' ? 'نقدی' :
-        fin.method === 'CARD' ? 'کارت‌خوان' :
-        fin.method === 'TRANSFER' ? 'کارت به کارت' :
-        fin.method === 'CHEQUE' ? 'چک' : 'بیمه'
-      }`,
-      icon: <DollarSign className="w-4 h-4 text-white" />,
-      color: fin.type === 'PAYMENT' ? 'bg-green-500' : 'bg-red-500'
+  if (canViewFinance) {
+    patientFinances.forEach(fin => {
+      events.push({
+        id: `fin-${fin.id}`,
+        originalId: fin.id,
+        date: safeDate(fin.date),
+        type: 'finance',
+        status: fin.type,
+        title: fin.type === 'PAYMENT' ? 'پرداخت' : fin.type === 'DEBT' ? 'ثبت بدهی' : fin.type === 'INSTALLMENT' ? 'قسط' : 'چک',
+        trackingCode: fin.trackingCode,
+        description: `مبلغ: ${toPersianDigits(fin.amount.toLocaleString())} تومان - روش: ${
+          fin.method === 'CASH' ? 'نقدی' :
+          fin.method === 'CARD' ? 'کارت‌خوان' :
+          fin.method === 'TRANSFER' ? 'کارت به کارت' :
+          fin.method === 'CHEQUE' ? 'چک' : 'بیمه'
+        }`,
+        icon: <DollarSign className="w-4 h-4 text-white" />,
+        color: fin.type === 'PAYMENT' ? 'bg-green-500' : 'bg-red-500'
+      });
     });
-  });
+  }
 
   // Sort events by date descending
   events.sort((a, b) => b.date.getTime() - a.date.getTime());
@@ -199,8 +211,8 @@ export function PatientTimeline({ patientId, onOpenSession }: PatientTimelinePro
                 {event.description}
               </p>
 
-              {/* Action Buttons based on state */}
-              {event.type === 'appointment' && event.status === 'BOOKED' && (
+              {/* Action Buttons based on state & RBAC */}
+              {event.type === 'appointment' && event.status === 'BOOKED' && canManageAppointments && (
                 <div className="flex gap-2 mt-3 pt-3 border-t border-gray-200 dark:border-gray-800">
                    <button 
                      onClick={() => handleAction('appointment', event.originalId, 'arrived')}
@@ -227,25 +239,28 @@ export function PatientTimeline({ patientId, onOpenSession }: PatientTimelinePro
                      <Stethoscope className="w-4 h-4" />
                      ورود به فرم درمان و کارها (دیتا کارها)
                    </button>
-                   <div className="flex gap-2">
-                     <button 
-                       onClick={() => handleAction('appointment', event.originalId, 'completed')}
-                       className="flex-1 flex items-center justify-center gap-1 bg-blue-50 dark:bg-blue-900/20 text-blue-600 hover:bg-blue-100 dark:hover:bg-blue-900/40 py-2 rounded-lg text-xs font-bold transition-colors"
-                     >
-                       <CheckCircle className="w-3.5 h-3.5" />
-                       پایان ویزیت
-                     </button>
-                     <button 
-                       onClick={() => {
-                          setSelectedAppointmentId(event.originalId);
-                          setShowPaymentModal(true);
-                       }}
-                       className="flex-1 flex items-center justify-center gap-1 bg-green-50 dark:bg-green-900/20 text-green-600 hover:bg-green-100 dark:hover:bg-green-900/40 py-2 rounded-lg text-xs font-bold transition-colors"
-                     >
-                       <DollarSign className="w-3.5 h-3.5" />
-                       ثبت مالی
-                     </button>
-                   </div>
+                   {(canManageAppointments || canViewFinance) && (
+                     <div className="flex gap-2">
+                       {canManageAppointments && (
+                         <button 
+                           onClick={() => handleAction('appointment', event.originalId, 'completed')}
+                           className="flex-1 flex items-center justify-center gap-1 bg-blue-50 dark:bg-blue-900/20 text-blue-600 hover:bg-blue-100 dark:hover:bg-blue-900/40 py-2 rounded-lg text-xs font-bold transition-colors"
+                         >
+                           <CheckCircle className="w-3.5 h-3.5" />
+                           پایان ویزیت
+                         </button>
+                       )}
+                       {canViewFinance && (
+                         <button 
+                           onClick={() => setShowPaymentModal(true)}
+                           className="flex-1 flex items-center justify-center gap-1 bg-green-50 dark:bg-green-900/20 text-green-600 hover:bg-green-100 dark:hover:bg-green-900/40 py-2 rounded-lg text-xs font-bold transition-colors"
+                         >
+                           <DollarSign className="w-3.5 h-3.5" />
+                           ثبت مالی
+                         </button>
+                       )}
+                     </div>
+                   )}
                 </div>
               )}
             </div>
@@ -253,7 +268,7 @@ export function PatientTimeline({ patientId, onOpenSession }: PatientTimelinePro
         ))}
       </div>
 
-      {showPaymentModal && (
+      {showPaymentModal && canViewFinance && (
         <PaymentModal 
           patientId={patientId}
           onClose={() => setShowPaymentModal(false)}

@@ -31,7 +31,14 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { cn, toPersianDigits, triggerHaptic, getPatientMedicalFlags } from '../utils';
+import {
+  cn,
+  toPersianDigits,
+  toEnglishDigits,
+  normalizePersianSearch,
+  triggerHaptic,
+  getPatientMedicalFlags,
+} from '../utils';
 import { Patient, Appointment, LabOrder, ImplantLifecycle, TreatmentPlanItem, PatientImage } from '../types';
 import { useAppStore } from '../store';
 import { SessionModal } from './SessionModal';
@@ -120,6 +127,7 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
     updateLabOrderStatus,
     updateImplantStage,
     addPatientImage,
+    deletePatientImage,
   } = useAppStore();
 
   const livePatient = patients.find((p) => p.id === patient.id) || patient;
@@ -169,6 +177,8 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const [imageModality, setImageModality] = useState<PatientImage['modality']>('OPG');
   const [imageTitleInput, setImageTitleInput] = useState('');
+  const [imageUploadError, setImageUploadError] = useState<string | null>(null);
+  const [convertingPlanId, setConvertingPlanId] = useState<string | null>(null);
 
   // Manager two-step delete state
   const [confirmDeleteStep, setConfirmDeleteStep] = useState(false);
@@ -333,16 +343,25 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
   const treatmentPlans = livePatient.treatmentPlans || [];
 
   const duplicateCandidates = useMemo(() => {
-    const cleanPhone = livePatient.mobile.replace(/\D/g, '').slice(-9);
-    const cleanNat = (livePatient.nationalId || '').replace(/\D/g, '');
+    const cleanPhone = toEnglishDigits(livePatient.mobile || '').replace(/\D/g, '').slice(-9);
+    const cleanNat = toEnglishDigits(livePatient.nationalId || '').replace(/\D/g, '');
+    const normFirst = normalizePersianSearch(livePatient.firstName || '');
+    const normLast = normalizePersianSearch(livePatient.lastName || '');
     return patients
       .filter((other) => {
         if (other.id === livePatient.id) return false;
-        const otherPhone = other.mobile.replace(/\D/g, '').slice(-9);
-        const otherNat = (other.nationalId || '').replace(/\D/g, '');
-        if (cleanPhone && otherPhone === cleanPhone) return true;
-        if (cleanNat && otherNat === cleanNat) return true;
-        if (other.lastName === livePatient.lastName && other.firstName.includes(livePatient.firstName)) return true;
+        const otherPhone = toEnglishDigits(other.mobile || '').replace(/\D/g, '').slice(-9);
+        const otherNat = toEnglishDigits(other.nationalId || '').replace(/\D/g, '');
+        if (cleanPhone.length === 9 && otherPhone === cleanPhone) return true;
+        if (cleanNat.length === 10 && otherNat === cleanNat) return true;
+        if (
+          normFirst.length >= 2 &&
+          normLast.length >= 2 &&
+          normalizePersianSearch(other.lastName || '') === normLast &&
+          normalizePersianSearch(other.firstName || '').includes(normFirst)
+        ) {
+          return true;
+        }
         return false;
       })
       .slice(0, 4);
@@ -350,6 +369,14 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
 
   const handleSaveEdit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isEditNationalIdInvalid) {
+      triggerHaptic('error');
+      return;
+    }
+    if (!editForm.firstName.trim() || !editForm.lastName.trim() || !editForm.mobile.trim() || !editForm.fileNumber.trim()) {
+      triggerHaptic('error');
+      return;
+    }
     triggerHaptic('success');
     const tags = editForm.patientTagsText
       .split(/[،,]/)
@@ -550,47 +577,66 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
   };
 
   const handleConvertPlanToTreatment = async (plan: TreatmentPlanItem) => {
+    if (plan.status === 'COMPLETED' || convertingPlanId === plan.id) return;
+    setConvertingPlanId(plan.id);
     triggerHaptic('success');
-    const docId = plan.doctorId || quickDoctorId || doctors[0]?.id || 'doc-mehdi';
-    await addTreatmentRecord(
-      {
-        patientId: livePatient.id,
-        doctorId: docId,
-        toothNumber: plan.toothNumber,
-        title: plan.title,
-        category: plan.category,
-        fee: plan.estimatedFee,
-        labCost: 0,
-        date: new Date().toISOString(),
-      },
-      true
-    );
-    const parsedTooth = parsePalmerTooth(plan.toothNumber);
-    if (parsedTooth) {
-      const nextStatus =
-        plan.category === 'ENDO'
-          ? 'ROOT_CANAL'
-          : plan.category === 'IMPLANT'
-            ? 'IMPLANT'
-            : plan.category === 'PROSTHESIS'
-              ? 'CROWN'
-              : plan.category === 'SURGERY' && /کشید|extraction/i.test(plan.title)
-                ? 'EXTRACTED'
-                : 'HEALTHY';
-      updatePatientToothState(livePatient.id, parsedTooth.canonical, nextStatus);
+    try {
+      const docId = plan.doctorId || quickDoctorId || doctors[0]?.id || 'doc-mehdi';
+      await addTreatmentRecord(
+        {
+          patientId: livePatient.id,
+          doctorId: docId,
+          toothNumber: plan.toothNumber,
+          title: plan.title,
+          category: plan.category,
+          fee: plan.estimatedFee,
+          labCost: 0,
+          date: new Date().toISOString(),
+        },
+        true
+      );
+      const parsedTooth = parsePalmerTooth(plan.toothNumber);
+      if (parsedTooth) {
+        const nextStatus =
+          plan.category === 'ENDO'
+            ? 'ROOT_CANAL'
+            : plan.category === 'IMPLANT'
+              ? 'IMPLANT'
+              : plan.category === 'PROSTHESIS'
+                ? 'CROWN'
+                : plan.category === 'SURGERY' && /کشید|extraction/i.test(plan.title)
+                  ? 'EXTRACTED'
+                  : 'HEALTHY';
+        updatePatientToothState(livePatient.id, parsedTooth.canonical, nextStatus);
+      }
+      updatePatient(livePatient.id, {
+        treatmentPlans: treatmentPlans.map((p) => (p.id === plan.id ? { ...p, status: 'COMPLETED' } : p)),
+      });
+    } finally {
+      setConvertingPlanId(null);
     }
-    updatePatient(livePatient.id, {
-      treatmentPlans: treatmentPlans.map((p) => (p.id === plan.id ? { ...p, status: 'COMPLETED' } : p)),
-    });
   };
 
   const handleDirectImageFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setImageUploadError(null);
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      triggerHaptic('error');
+      setImageUploadError('فقط فایل‌های تصویری (JPG, PNG, WebP) قابل بارگذاری هستند.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      triggerHaptic('error');
+      setImageUploadError('حجم تصویر نباید بیشتر از ۵ مگابایت باشد.');
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = async () => {
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-      if (!dataUrl) return;
+      if (!dataUrl || !dataUrl.startsWith('data:image/')) return;
       triggerHaptic('success');
       await addPatientImage({
         patientId: livePatient.id,
@@ -664,7 +710,7 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
             <X className="w-5 h-5 text-gray-700 dark:text-gray-300" />
           </button>
           <div className="w-9 h-9 bg-gradient-to-br from-indigo-500 to-indigo-700 text-white rounded-xl flex items-center justify-center font-bold text-base">
-            {livePatient.firstName[0]}
+            {livePatient.firstName?.trim()?.[0] || livePatient.lastName?.trim()?.[0] || 'ب'}
           </div>
           <div>
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -1877,6 +1923,15 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
                 </button>
               </div>
             </div>
+            {imageUploadError && (
+              <p
+                role="alert"
+                data-testid="profile-image-upload-error"
+                className="text-xs font-bold text-rose-600 bg-rose-50 dark:bg-rose-950/40 px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-800"
+              >
+                {imageUploadError}
+              </p>
+            )}
             {images.length === 0 ? (
               <p className="text-xs text-gray-500">
                 تصویری ثبت نشده است. با دکمه بالا می‌توانید مستقیماً OPG، PA یا مدارک بیمار را بارگذاری کنید.
@@ -1884,13 +1939,29 @@ export function PatientProfile({ patient, appointments, onClose }: Props) {
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 {images.map((img) => (
-                  <div key={img.id} className="rounded-2xl overflow-hidden border border-gray-200 dark:border-gray-700">
+                  <div key={img.id} className="rounded-2xl overflow-hidden border border-gray-200 dark:border-gray-700 relative group">
                     <img src={img.dataUrl} alt={img.title} className="w-full h-32 object-cover bg-slate-900" />
-                    <div className="p-2 text-xs">
-                      <p className="font-bold truncate">{img.title}</p>
-                      <p className="text-[10px] text-gray-500">
-                        {img.modality} • {formatJalaliShort(img.date)}
-                      </p>
+                    <div className="p-2 text-xs flex items-center justify-between gap-1">
+                      <div className="min-w-0">
+                        <p className="font-bold truncate">{img.title}</p>
+                        <p className="text-[10px] text-gray-500">
+                          {img.modality} • {formatJalaliShort(img.date)}
+                        </p>
+                      </div>
+                      {canManageStaff && (
+                        <button
+                          type="button"
+                          data-testid={`profile-delete-image-${img.id}`}
+                          onClick={() => {
+                            triggerHaptic('warning');
+                            deletePatientImage(img.id);
+                          }}
+                          title="حذف تصویر"
+                          className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}

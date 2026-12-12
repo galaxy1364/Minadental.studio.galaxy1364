@@ -33,6 +33,11 @@ import { doc, setDoc, deleteDoc } from 'firebase/firestore';
 import { calculateDoctorShare, getMonthlyDoctorProductionBefore } from './utils/financeEngine';
 import { findAppointmentConflict, normalizeMobile } from './utils/appointmentEngine';
 import { parsePalmerTooth } from './utils/palmer';
+import {
+  computeBackupChecksum,
+  enqueueOfflineMutation,
+  flushOfflineQueue,
+} from './utils/offlineSyncQueue';
 import { addDays, format } from 'date-fns-jalali';
 
 const sanitizeForFirestore = (obj: any): any => JSON.parse(JSON.stringify(obj));
@@ -85,17 +90,26 @@ const FIRESTORE_MIRROR_COLLECTIONS = new Set([
 async function syncDocToCloudSql(collectionName: string, id: string, fullData: any) {
   const endpoint = CLOUD_SQL_ENDPOINT_MAP[collectionName];
   if (!endpoint || !auth.currentUser) return false;
+  const sanitized = sanitizeForFirestore(fullData);
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    enqueueOfflineMutation({ collection: collectionName, id, op: 'UPSERT', payload: sanitized });
+    return false;
+  }
   try {
     const res = await authFetch(`${endpoint}/${encodeURIComponent(id)}`, {
       method: 'PUT',
-      body: JSON.stringify(sanitizeForFirestore(fullData)),
+      body: JSON.stringify(sanitized),
     });
     if (!res.ok) {
+      if (res.status >= 500 || res.status === 429) {
+        enqueueOfflineMutation({ collection: collectionName, id, op: 'UPSERT', payload: sanitized });
+      }
       console.error(`Cloud SQL sync failed [${collectionName}/${id}]:`, res.status);
       return false;
     }
     return true;
   } catch (error) {
+    enqueueOfflineMutation({ collection: collectionName, id, op: 'UPSERT', payload: sanitized });
     console.error(`Cloud SQL sync error [${collectionName}/${id}]:`, error);
     return false;
   }
@@ -124,9 +138,17 @@ async function deleteDocEverywhere(collectionName: string, id: string) {
   }
   const endpoint = CLOUD_SQL_ENDPOINT_MAP[collectionName];
   if (endpoint) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      enqueueOfflineMutation({ collection: collectionName, id, op: 'DELETE' });
+      return;
+    }
     try {
-      await authFetch(`${endpoint}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const res = await authFetch(`${endpoint}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (!res.ok && (res.status >= 500 || res.status === 429)) {
+        enqueueOfflineMutation({ collection: collectionName, id, op: 'DELETE' });
+      }
     } catch (error) {
+      enqueueOfflineMutation({ collection: collectionName, id, op: 'DELETE' });
       console.error(`Cloud SQL delete error [${collectionName}/${id}]:`, error);
     }
   }
@@ -661,7 +683,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return defaultState;
   });
 
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
+
   const idempotencyCacheRef = useRef<{
+    patients: Map<string, Patient>;
+    deletedPatientIds: Set<string>;
     appointments: Map<string, Appointment>;
     treatments: Map<string, TreatmentRecord>;
     transactions: Map<string, FinanceTransaction>;
@@ -674,6 +701,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     inFlightConversions: Map<string, Promise<Patient | null>>;
     inFlightActions: Set<string>;
   }>({
+    patients: new Map(),
+    deletedPatientIds: new Set(),
     appointments: new Map(),
     treatments: new Map(),
     transactions: new Map(),
@@ -773,6 +802,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     });
     return () => unsubscribe();
+  }, []);
+
+  // Automatically replay queued offline mutations when connectivity returns
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnlineReplay = () => {
+      if (!auth.currentUser) return;
+      void flushOfflineQueue(async (item) => {
+        const endpoint = CLOUD_SQL_ENDPOINT_MAP[item.collection];
+        if (!endpoint) return 'DROP';
+        try {
+          const res = await authFetch(`${endpoint}/${encodeURIComponent(item.id)}`, {
+            method: item.op === 'DELETE' ? 'DELETE' : 'PUT',
+            ...(item.op === 'UPSERT' ? { body: JSON.stringify(item.payload) } : {}),
+          });
+          if (res.ok) return 'OK';
+          if (res.status >= 400 && res.status < 500 && res.status !== 429) return 'DROP';
+          return 'RETRY';
+        } catch {
+          return 'RETRY';
+        }
+      });
+    };
+    window.addEventListener('online', handleOnlineReplay);
+    return () => window.removeEventListener('online', handleOnlineReplay);
   }, []);
 
   // Derived RBAC flags
@@ -884,16 +938,49 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   // ================= PATIENTS =================
+  const buildLivePatientsPool = (): Patient[] => {
+    const pool = new Map<string, Patient>();
+    latestStateRef.current.patients.forEach((p) => {
+      if (!idempotencyCacheRef.current.deletedPatientIds.has(p.id)) {
+        pool.set(p.id, p);
+      }
+    });
+    idempotencyCacheRef.current.patients.forEach((p, id) => {
+      if (!idempotencyCacheRef.current.deletedPatientIds.has(id)) {
+        pool.set(id, p);
+      }
+    });
+    return Array.from(pool.values());
+  };
+
+  const getLatestPatient = (id: string): Patient | undefined => {
+    if (idempotencyCacheRef.current.deletedPatientIds.has(id)) return undefined;
+    return (
+      idempotencyCacheRef.current.patients.get(id) ||
+      latestStateRef.current.patients.find((p) => p.id === id)
+    );
+  };
+
   const addPatient = async (
     patientData: Omit<Patient, 'id' | 'createdAt' | 'fileNumber' | 'consents'> & {
       fileNumber?: string;
       consents?: Patient['consents'];
     }
   ) => {
-    let nextFileNumber = patientData.fileNumber;
+    const cleanFirst = (patientData.firstName || '').trim();
+    const cleanLast = (patientData.lastName || '').trim();
+    const rawMobile = (patientData.mobile || '').trim();
+    if (!cleanFirst || !cleanLast || !rawMobile) {
+      throw new Error('نام، نام خانوادگی و شماره موبایل بیمار الزامی است.');
+    }
+
+    const normalizedMobile = normalizeMobile(rawMobile) || rawMobile;
+    const livePatients = buildLivePatientsPool();
+
+    let nextFileNumber = patientData.fileNumber?.trim();
     if (!nextFileNumber) {
       let maxNum = 1000;
-      state.patients.forEach((p) => {
+      livePatients.forEach((p) => {
         if (p.fileNumber) {
           const num = parseInt(p.fileNumber.replace(/\D/g, ''), 10);
           if (!isNaN(num) && num > maxNum) maxNum = num;
@@ -905,28 +992,59 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const newPatient: Patient = {
       ...patientData,
       id: uuidv4(),
+      firstName: cleanFirst,
+      lastName: cleanLast,
+      mobile: normalizedMobile,
       fileNumber: nextFileNumber,
       createdAt: new Date().toISOString(),
     };
 
+    idempotencyCacheRef.current.deletedPatientIds.delete(newPatient.id);
+    idempotencyCacheRef.current.patients.set(newPatient.id, newPatient);
+
     await syncDocEverywhere('patients', newPatient.id, newPatient);
-    setState((prev) => ({ ...prev, patients: [...prev.patients, newPatient] }));
+    setState((prev) => ({
+      ...prev,
+      patients: prev.patients.some((p) => p.id === newPatient.id)
+        ? prev.patients
+        : [...prev.patients, newPatient],
+    }));
     return newPatient;
   };
 
   const updatePatient = (id: string, updates: Partial<Patient>) => {
-    const target = state.patients.find((p) => p.id === id);
+    const target = getLatestPatient(id);
     if (!target) return;
-    const merged = { ...target, ...updates };
+    const sanitizedUpdates: Partial<Patient> = { ...updates };
+    if (typeof sanitizedUpdates.firstName === 'string') {
+      sanitizedUpdates.firstName = sanitizedUpdates.firstName.trim() || target.firstName;
+    }
+    if (typeof sanitizedUpdates.lastName === 'string') {
+      sanitizedUpdates.lastName = sanitizedUpdates.lastName.trim() || target.lastName;
+    }
+    if (typeof sanitizedUpdates.mobile === 'string') {
+      const m = sanitizedUpdates.mobile.trim();
+      sanitizedUpdates.mobile = m ? normalizeMobile(m) || m : target.mobile;
+    }
+    if (typeof sanitizedUpdates.fileNumber === 'string') {
+      sanitizedUpdates.fileNumber = sanitizedUpdates.fileNumber.trim() || target.fileNumber;
+    }
+
+    const merged: Patient = { ...target, ...sanitizedUpdates, id: target.id };
+    idempotencyCacheRef.current.patients.set(id, merged);
     setState((prev) => ({
       ...prev,
-      patients: prev.patients.map((p) => (p.id === id ? merged : p)),
+      patients: prev.patients.map((p) => (p.id === id ? { ...p, ...merged } : p)),
     }));
     syncDocEverywhere('patients', id, merged);
   };
 
   const deletePatient = async (id: string): Promise<boolean> => {
     if (!canManageStaff) return false;
+    if (!getLatestPatient(id)) return false;
+
+    idempotencyCacheRef.current.deletedPatientIds.add(id);
+    idempotencyCacheRef.current.patients.delete(id);
     idempotencyCacheRef.current.appointments.forEach((cached, key) => {
       if (cached.patientId === id) {
         idempotencyCacheRef.current.appointments.delete(key);
@@ -952,8 +1070,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const mergeDuplicatePatients = async (primaryId: string, duplicateId: string): Promise<boolean> => {
     if (!canManageStaff || !primaryId || !duplicateId || primaryId === duplicateId) return false;
-    const primary = state.patients.find((p) => p.id === primaryId);
-    const duplicate = state.patients.find((p) => p.id === duplicateId);
+    const primary = getLatestPatient(primaryId);
+    const duplicate = getLatestPatient(duplicateId);
     if (!primary || !duplicate) return false;
 
     const mergedToothMap = new Map<string, any>();
@@ -967,13 +1085,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const mergedTags = Array.from(new Set([...(primary.patientTags || []), ...(duplicate.patientTags || [])]));
     const mergedConsents = [...(primary.consents || []), ...(duplicate.consents || [])];
 
+    const primaryNormPhone = normalizeMobile(primary.mobile || '');
+    const dupNormPhone = normalizeMobile(duplicate.mobile || '');
+    const fallbackSecondary =
+      duplicate.secondaryPhone ||
+      (duplicate.mobile && dupNormPhone !== primaryNormPhone ? duplicate.mobile : undefined);
+
     const updatedPrimary: Patient = {
       ...primary,
-      secondaryPhone: primary.secondaryPhone || duplicate.secondaryPhone || duplicate.mobile,
+      secondaryPhone: primary.secondaryPhone || fallbackSecondary,
       nationalId: primary.nationalId || duplicate.nationalId,
       address: primary.address || duplicate.address,
       birthDate: primary.birthDate || duplicate.birthDate,
       fatherName: primary.fatherName || duplicate.fatherName,
+      bloodType: primary.bloodType || duplicate.bloodType,
+      bmi: primary.bmi ?? duplicate.bmi,
+      referralSource: primary.referralSource || duplicate.referralSource,
       basicInsuranceName: primary.basicInsuranceName || duplicate.basicInsuranceName,
       insuranceId: primary.insuranceId || duplicate.insuranceId,
       insurancePolicyNumber: primary.insurancePolicyNumber || duplicate.insurancePolicyNumber,
@@ -1007,76 +1134,74 @@ export function AppProvider({ children }: { children: ReactNode }) {
       consents: mergedConsents,
     };
 
-    const touchedAppts: Appointment[] = [];
-    const touchedTreatments: TreatmentRecord[] = [];
-    const touchedTx: FinanceTransaction[] = [];
-    const touchedCheques: ChequeRecord[] = [];
-    const touchedPlans: InstallmentPlan[] = [];
-    const touchedLabs: LabOrder[] = [];
-    const touchedImplants: ImplantLifecycle[] = [];
-    const touchedReminders: CustomReminder[] = [];
-    const touchedImages: PatientImage[] = [];
+    const snap = latestStateRef.current;
+    const touchedAppts = snap.appointments
+      .filter((a) => a.patientId === duplicateId)
+      .map((a) => ({ ...a, patientId: primaryId }));
+    const touchedTreatments = snap.treatmentRecords
+      .filter((t) => t.patientId === duplicateId)
+      .map((t) => ({ ...t, patientId: primaryId }));
+    const touchedTx = snap.financeTransactions
+      .filter((f) => f.patientId === duplicateId)
+      .map((f) => ({ ...f, patientId: primaryId }));
+    const touchedCheques = snap.cheques
+      .filter((c) => c.patientId === duplicateId)
+      .map((c) => ({ ...c, patientId: primaryId }));
+    const touchedPlans = snap.installmentPlans
+      .filter((pl) => pl.patientId === duplicateId)
+      .map((pl) => ({ ...pl, patientId: primaryId }));
+    const touchedLabs = snap.labOrders
+      .filter((l) => l.patientId === duplicateId)
+      .map((l) => ({ ...l, patientId: primaryId }));
+    const touchedImplants = snap.implantCases
+      .filter((im) => im.patientId === duplicateId)
+      .map((im) => ({ ...im, patientId: primaryId }));
+    const touchedReminders = snap.customReminders
+      .filter((r) => r.patientId === duplicateId)
+      .map((r) => ({ ...r, patientId: primaryId }));
+    const touchedImages = snap.patientImages
+      .filter((img) => img.patientId === duplicateId)
+      .map((img) => ({ ...img, patientId: primaryId }));
+
+    idempotencyCacheRef.current.deletedPatientIds.add(duplicateId);
+    idempotencyCacheRef.current.patients.delete(duplicateId);
+    idempotencyCacheRef.current.patients.set(primaryId, updatedPrimary);
 
     setState((prev) => ({
       ...prev,
       patients: prev.patients
         .filter((p) => p.id !== duplicateId)
         .map((p) => (p.id === primaryId ? updatedPrimary : p)),
-      appointments: prev.appointments.map((a) => {
-        if (a.patientId !== duplicateId) return a;
-        const m = { ...a, patientId: primaryId };
-        touchedAppts.push(m);
-        return m;
-      }),
-      treatmentRecords: prev.treatmentRecords.map((t) => {
-        if (t.patientId !== duplicateId) return t;
-        const m = { ...t, patientId: primaryId };
-        touchedTreatments.push(m);
-        return m;
-      }),
-      financeTransactions: prev.financeTransactions.map((f) => {
-        if (f.patientId !== duplicateId) return f;
-        const m = { ...f, patientId: primaryId };
-        touchedTx.push(m);
-        return m;
-      }),
-      cheques: prev.cheques.map((c) => {
-        if (c.patientId !== duplicateId) return c;
-        const m = { ...c, patientId: primaryId };
-        touchedCheques.push(m);
-        return m;
-      }),
-      installmentPlans: prev.installmentPlans.map((pl) => {
-        if (pl.patientId !== duplicateId) return pl;
-        const m = { ...pl, patientId: primaryId };
-        touchedPlans.push(m);
-        return m;
-      }),
-      labOrders: prev.labOrders.map((l) => {
-        if (l.patientId !== duplicateId) return l;
-        const m = { ...l, patientId: primaryId };
-        touchedLabs.push(m);
-        return m;
-      }),
-      implantCases: prev.implantCases.map((im) => {
-        if (im.patientId !== duplicateId) return im;
-        const m = { ...im, patientId: primaryId };
-        touchedImplants.push(m);
-        return m;
-      }),
-      customReminders: prev.customReminders.map((r) => {
-        if (r.patientId !== duplicateId) return r;
-        const m = { ...r, patientId: primaryId };
-        touchedReminders.push(m);
-        return m;
-      }),
-      patientImages: prev.patientImages.map((img) => {
-        if (img.patientId !== duplicateId) return img;
-        const m = { ...img, patientId: primaryId };
-        touchedImages.push(m);
-        return m;
-      }),
-      waitlist: prev.waitlist.map((w) => (w.patientId === duplicateId ? { ...w, patientId: primaryId } : w)),
+      appointments: prev.appointments.map((a) =>
+        a.patientId === duplicateId ? { ...a, patientId: primaryId } : a
+      ),
+      treatmentRecords: prev.treatmentRecords.map((t) =>
+        t.patientId === duplicateId ? { ...t, patientId: primaryId } : t
+      ),
+      financeTransactions: prev.financeTransactions.map((f) =>
+        f.patientId === duplicateId ? { ...f, patientId: primaryId } : f
+      ),
+      cheques: prev.cheques.map((c) =>
+        c.patientId === duplicateId ? { ...c, patientId: primaryId } : c
+      ),
+      installmentPlans: prev.installmentPlans.map((pl) =>
+        pl.patientId === duplicateId ? { ...pl, patientId: primaryId } : pl
+      ),
+      labOrders: prev.labOrders.map((l) =>
+        l.patientId === duplicateId ? { ...l, patientId: primaryId } : l
+      ),
+      implantCases: prev.implantCases.map((im) =>
+        im.patientId === duplicateId ? { ...im, patientId: primaryId } : im
+      ),
+      customReminders: prev.customReminders.map((r) =>
+        r.patientId === duplicateId ? { ...r, patientId: primaryId } : r
+      ),
+      patientImages: prev.patientImages.map((img) =>
+        img.patientId === duplicateId ? { ...img, patientId: primaryId } : img
+      ),
+      waitlist: prev.waitlist.map((w) =>
+        w.patientId === duplicateId ? { ...w, patientId: primaryId } : w
+      ),
     }));
 
     idempotencyCacheRef.current.appointments.forEach((cached, key) => {
@@ -1454,7 +1579,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updatePatientToothState = (patientId: string, toothStateOrCode: any, optionalStatus?: any) => {
-    const target = state.patients.find((p) => p.id === patientId);
+    const target = getLatestPatient(patientId);
     if (!target) return;
 
     const existingStates = target.toothStates || [];
@@ -1484,10 +1609,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       existingIndex >= 0
         ? existingStates.map((ts, idx) => (idx === existingIndex ? normalizedToothState : ts))
         : [...existingStates, normalizedToothState];
-    const merged = { ...target, toothStates: newToothStates };
+    const merged: Patient = { ...target, toothStates: newToothStates };
+    idempotencyCacheRef.current.patients.set(patientId, merged);
     setState((prev) => ({
       ...prev,
-      patients: prev.patients.map((p) => (p.id === patientId ? merged : p)),
+      patients: prev.patients.map((p) => (p.id === patientId ? { ...p, ...merged } : p)),
     }));
     syncDocEverywhere('patients', patientId, merged);
   };
@@ -2371,46 +2497,81 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= BACKUP & CLOUD SYNC =================
   const exportBackupJson = () => {
+    const snap = latestStateRef.current;
+    const data = {
+      patients: snap.patients,
+      doctors: snap.doctors,
+      appointments: snap.appointments,
+      treatmentRecords: snap.treatmentRecords,
+      doctorPayouts: snap.doctorPayouts,
+      cheques: snap.cheques,
+      installmentPlans: snap.installmentPlans,
+      financeTransactions: snap.financeTransactions,
+      customReminders: snap.customReminders,
+      reminderSettings: snap.reminderSettings,
+      labOrders: snap.labOrders,
+      labDirectory: snap.labDirectory,
+      implantCases: snap.implantCases,
+      inventoryItems: snap.inventoryItems,
+      services: snap.services,
+      staffMembers: snap.staffMembers,
+      personalFinance: snap.personalFinance,
+      campaigns: snap.campaigns,
+      insurances: snap.insurances,
+      patientImages: snap.patientImages,
+      waitlist: snap.waitlist,
+    };
     const payload = {
       app: 'MinaDental',
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
-      data: {
-        patients: state.patients,
-        doctors: state.doctors,
-        appointments: state.appointments,
-        treatmentRecords: state.treatmentRecords,
-        doctorPayouts: state.doctorPayouts,
-        cheques: state.cheques,
-        installmentPlans: state.installmentPlans,
-        financeTransactions: state.financeTransactions,
-        customReminders: state.customReminders,
-        reminderSettings: state.reminderSettings,
-        labOrders: state.labOrders,
-        labDirectory: state.labDirectory,
-        implantCases: state.implantCases,
-        inventoryItems: state.inventoryItems,
-        services: state.services,
-        staffMembers: state.staffMembers,
-        personalFinance: state.personalFinance,
-        campaigns: state.campaigns,
-        insurances: state.insurances,
-        patientImages: state.patientImages,
-      },
+      checksum: computeBackupChecksum(data),
+      data,
     };
     return JSON.stringify(payload, null, 2);
   };
 
   const importBackupJson = (jsonText: string): { ok: boolean; error?: string } => {
+    if (!canManageStaff) {
+      return { ok: false, error: 'بازیابی اطلاعات تنها برای مدیر کلینیک مجاز است.' };
+    }
     try {
       const parsed = JSON.parse(jsonText);
       const data = parsed?.data || parsed;
       if (!data || !Array.isArray(data.patients)) {
         return { ok: false, error: 'فرمت فایل پشتیبان معتبر نیست.' };
       }
+      if (typeof parsed?.checksum === 'string' && parsed.checksum.startsWith('MDCHK-')) {
+        const expected = computeBackupChecksum(data);
+        if (parsed.checksum !== expected) {
+          return { ok: false, error: 'فایل پشتیبان دستکاری یا خراب شده است (عدم تطابق امضای یکپارچگی).' };
+        }
+      }
+      const validPatients = data.patients.every(
+        (p: any) =>
+          p &&
+          typeof p === 'object' &&
+          typeof p.id === 'string' &&
+          p.id.trim().length > 0 &&
+          typeof p.firstName === 'string' &&
+          typeof p.lastName === 'string' &&
+          typeof p.mobile === 'string'
+      );
+      if (!validPatients) {
+        return { ok: false, error: 'ساختار رکوردهای بیمار در فایل پشتیبان ناقص یا نامعتبر است.' };
+      }
+
+      // Reset live caches so post-restore mutations never read stale pre-restore records
+      idempotencyCacheRef.current.deletedPatientIds.clear();
+      idempotencyCacheRef.current.patients.clear();
+      idempotencyCacheRef.current.appointments.clear();
+      (data.patients as Patient[]).forEach((p) => {
+        idempotencyCacheRef.current.patients.set(p.id, p);
+      });
+
       setState((prev) => ({
         ...prev,
-        patients: Array.isArray(data.patients) ? data.patients : prev.patients,
+        patients: data.patients,
         doctors: Array.isArray(data.doctors) ? data.doctors : prev.doctors,
         appointments: Array.isArray(data.appointments) ? data.appointments : prev.appointments,
         treatmentRecords: Array.isArray(data.treatmentRecords) ? data.treatmentRecords : prev.treatmentRecords,
@@ -2430,6 +2591,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         campaigns: Array.isArray(data.campaigns) ? data.campaigns : prev.campaigns,
         insurances: Array.isArray(data.insurances) ? data.insurances : prev.insurances,
         patientImages: Array.isArray(data.patientImages) ? data.patientImages : prev.patientImages,
+        waitlist: Array.isArray(data.waitlist) ? data.waitlist : prev.waitlist,
       }));
       return { ok: true };
     } catch {

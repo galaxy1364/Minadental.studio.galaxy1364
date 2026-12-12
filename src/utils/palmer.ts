@@ -125,7 +125,15 @@ export function parsePalmerTooth(raw?: string | null): PalmerParsed | null {
 export function formatPalmerPrintHtml(toothInput?: string | null): string {
   const parsed = parsePalmerTooth(toothInput);
   if (!parsed) {
-    return toothInput ? `<span>${toothInput}</span>` : '<span>—</span>';
+    const safeRaw = toothInput
+      ? String(toothInput)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;')
+      : '';
+    return safeRaw ? `<span>${safeRaw}</span>` : '<span>—</span>';
   }
   const borderStyle =
     parsed.quadrant === 'UR'

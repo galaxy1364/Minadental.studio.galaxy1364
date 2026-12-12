@@ -1,9 +1,16 @@
 import 'dotenv/config';
-import express, { type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { generateClinicAiResponse } from './src/lib/gemini.ts';
+import {
+  createClinicAuditTrail,
+  createSlidingWindowRateLimiter,
+  isSafePatientImageDataUrl,
+  isSafeResourceId,
+  redactClinicalPii,
+} from './src/utils/privacySecurity.ts';
 import {
   deleteCustomReminderById,
   deleteInsuranceProviderById,
@@ -45,16 +52,23 @@ const isNonNegativeNumber = (val: unknown): val is number =>
   typeof val === 'number' && Number.isFinite(val) && val >= 0;
 
 function handleRouteError(res: Response, context: string, error: unknown) {
-  console.error(`API error [${context}]:`, error);
-  const message = error instanceof Error ? error.message : 'Internal server error';
-  res.status(500).json({ error: message });
+  const safeMsg = redactClinicalPii(error instanceof Error ? error.message : 'Internal server error');
+  console.error(`API error [${context}]:`, safeMsg);
+  res.status(500).json({ error: safeMsg });
 }
 
-async function syncAuthenticatedUser(req: AuthRequest) {
-  const uid = req.user!.uid;
-  const email = req.user!.email ?? '';
-  const name = typeof req.user!.name === 'string' ? req.user!.name : undefined;
-  return getOrCreateUser(uid, email, name);
+export interface ServerDeps {
+  authMiddleware?: (req: AuthRequest, res: Response, next: NextFunction) => unknown;
+  getOrCreateUser?: typeof getOrCreateUser;
+  getClinicSnapshot?: typeof getClinicSnapshot;
+  upsertPatient?: typeof upsertPatient;
+  deletePatientById?: typeof deletePatientById;
+  upsertPatientImage?: typeof upsertPatientImage;
+  deletePatientImageById?: typeof deletePatientImageById;
+  generateClinicAiResponse?: typeof generateClinicAiResponse;
+  aiRateLimitMax?: number;
+  mutationRateLimitMax?: number;
+  rateLimitWindowMs?: number;
 }
 
 export type ClinicPermission =
@@ -93,49 +107,136 @@ export function hasClinicPermission(
   return false;
 }
 
-async function ensurePermission(
-  req: AuthRequest,
-  res: Response,
-  permission: ClinicPermission
-): Promise<boolean> {
-  const user = await syncAuthenticatedUser(req);
-  if (user.role === 'ADMIN') return true;
-  const snapshot = await getClinicSnapshot();
-  const staffMatch =
-    snapshot.staffMembers.find(
-      (s) => s.email.toLowerCase() === (user.email || '').toLowerCase()
-    ) || null;
-  if (!hasClinicPermission(user.role, staffMatch, permission)) {
-    res.status(403).json({
-      error: 'دسترسی غیرمجاز: انجام این عملیات تنها برای مدیر یا کاربر دارای مجوز امکان‌پذیر است.',
-    });
-    return false;
-  }
-  return true;
-}
-
-export function createApp() {
+export function createApp(deps: ServerDeps = {}) {
   const app = express();
   app.use(express.json({ limit: '8mb' }));
+
+  const authGate = deps.authMiddleware ?? requireAuth;
+  const dbGetOrCreateUser = deps.getOrCreateUser ?? getOrCreateUser;
+  const dbGetClinicSnapshot = deps.getClinicSnapshot ?? getClinicSnapshot;
+  const dbUpsertPatient = deps.upsertPatient ?? upsertPatient;
+  const dbDeletePatientById = deps.deletePatientById ?? deletePatientById;
+  const dbUpsertPatientImage = deps.upsertPatientImage ?? upsertPatientImage;
+  const dbDeletePatientImageById = deps.deletePatientImageById ?? deletePatientImageById;
+  const aiResponder = deps.generateClinicAiResponse ?? generateClinicAiResponse;
+
+  const auditTrail = createClinicAuditTrail(500);
+  const aiLimiter = createSlidingWindowRateLimiter({
+    maxRequests: deps.aiRateLimitMax ?? 20,
+    windowMs: deps.rateLimitWindowMs ?? 60_000,
+  });
+  const mutationLimiter = createSlidingWindowRateLimiter({
+    maxRequests: deps.mutationRateLimitMax ?? 120,
+    windowMs: deps.rateLimitWindowMs ?? 60_000,
+  });
+
+  const syncAuthenticatedUser = async (req: AuthRequest) => {
+    const uid = req.user!.uid;
+    const email = req.user!.email ?? '';
+    const name = typeof req.user!.name === 'string' ? req.user!.name : undefined;
+    return dbGetOrCreateUser(uid, email, name);
+  };
+
+  const resolveStaffMatch = async (user: { email?: string | null }) => {
+    const snapshot = await dbGetClinicSnapshot();
+    const staffMatch =
+      snapshot.staffMembers.find(
+        (s) => s.email.toLowerCase() === (user.email || '').toLowerCase()
+      ) || null;
+    return { snapshot, staffMatch };
+  };
+
+  const ensurePermission = async (
+    req: AuthRequest,
+    res: Response,
+    permission: ClinicPermission
+  ): Promise<boolean> => {
+    const user = await syncAuthenticatedUser(req);
+    if (user.role === 'ADMIN') return true;
+    const { staffMatch } = await resolveStaffMatch(user);
+    if (!hasClinicPermission(user.role, staffMatch, permission)) {
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'RBAC_DENIED',
+        resourceType: permission,
+        resourceId: String(req.params?.id || req.path),
+        outcome: 'DENIED',
+      });
+      res.status(403).json({
+        error: 'دسترسی غیرمجاز: انجام این عملیات تنها برای مدیر یا کاربر دارای مجوز امکان‌پذیر است.',
+      });
+      return false;
+    }
+    return true;
+  };
+
+  const enforceRateLimit = (
+    req: AuthRequest,
+    res: Response,
+    limiter: ReturnType<typeof createSlidingWindowRateLimiter>,
+    scope: string
+  ): boolean => {
+    const actorKey = `${scope}:${req.user?.uid || req.ip || 'unknown'}`;
+    const check = limiter.check(actorKey);
+    if (!check.allowed) {
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'RATE_LIMITED',
+        resourceType: scope,
+        resourceId: String(req.params?.id || req.path),
+        outcome: 'DENIED',
+      });
+      res.setHeader('Retry-After', String(check.retryAfterSec));
+      res.status(429).json({
+        error: 'تعداد درخواست‌ها بیش از حد مجاز است. لطفاً چند لحظه بعد دوباره تلاش کنید.',
+        retryAfterSec: check.retryAfterSec,
+      });
+      return false;
+    }
+    return true;
+  };
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok' });
   });
 
-  // Protected Bootstrap Route: returns relational snapshot from Cloud SQL
-  app.get('/api/clinic/bootstrap', requireAuth, async (req: AuthRequest, res) => {
+  // Protected Bootstrap Route: returns relational snapshot from Cloud SQL with server-side RBAC filtering
+  app.get('/api/clinic/bootstrap', authGate, async (req: AuthRequest, res) => {
     try {
       const user = await syncAuthenticatedUser(req);
-      const snapshot = await getClinicSnapshot();
-      res.json({ user, ...snapshot });
+      const { snapshot, staffMatch } = await resolveStaffMatch(user);
+      const canSeeFinance = hasClinicPermission(user.role, staffMatch, 'VIEW_FINANCE');
+      const filteredSnapshot = canSeeFinance
+        ? snapshot
+        : {
+            ...snapshot,
+            financeTransactions: [],
+            cheques: [],
+            installmentPlans: [],
+            doctorPayouts: [],
+            personalFinance: [],
+          };
+      res.json({ user, ...filteredSnapshot });
     } catch (error) {
       handleRouteError(res, 'bootstrap', error);
     }
   });
 
-  // Protected Server-Side Gemini AI Assistant
-  app.post('/api/ai/chat', requireAuth, async (req: AuthRequest, res) => {
+  // Immutable PII-Free Security Audit Log (Manager / Admin only)
+  app.get('/api/clinic/audit-log', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!(await ensurePermission(req, res, 'MANAGE_STAFF'))) return;
+      const limit = Number(req.query.limit) || 100;
+      res.json({ entries: auditTrail.list(limit) });
+    } catch (error) {
+      handleRouteError(res, 'auditLog', error);
+    }
+  });
+
+  // Protected Server-Side Gemini AI Assistant (Strict PII Redaction + Rate Limit)
+  app.post('/api/ai/chat', authGate, async (req: AuthRequest, res) => {
+    try {
+      if (!enforceRateLimit(req, res, aiLimiter, 'ai-chat')) return;
       await syncAuthenticatedUser(req);
       const b = req.body ?? {};
       if (!isNonEmptyString(b.prompt, 4000)) {
@@ -144,7 +245,13 @@ export function createApp() {
       }
 
       const ctx = b.context ?? {};
-      const reply = await generateClinicAiResponse(b.prompt.trim(), {
+      const redactedPrompt = redactClinicalPii(b.prompt.trim());
+      const redactedDebtors =
+        typeof ctx.activeDebtorsSummary === 'string'
+          ? redactClinicalPii(ctx.activeDebtorsSummary.slice(0, 1200))
+          : '';
+
+      const reply = await aiResponder(redactedPrompt, {
         patientsCount: Number(ctx.patientsCount) || 0,
         todayAppointmentsCount: Number(ctx.todayAppointmentsCount) || 0,
         pendingChequesCount: Number(ctx.pendingChequesCount) || 0,
@@ -154,8 +261,15 @@ export function createApp() {
         lowStockCount: Number(ctx.lowStockCount) || 0,
         totalRevenue: Number(ctx.totalRevenue) || 0,
         totalDoctorShare: Number(ctx.totalDoctorShare) || 0,
-        activeDebtorsSummary:
-          typeof ctx.activeDebtorsSummary === 'string' ? ctx.activeDebtorsSummary.slice(0, 1200) : '',
+        activeDebtorsSummary: redactedDebtors,
+      });
+
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'AI_CHAT',
+        resourceType: 'ai',
+        resourceId: 'clinic-assistant',
+        outcome: 'SUCCESS',
       });
 
       res.json({ reply });
@@ -165,13 +279,17 @@ export function createApp() {
   });
 
   // Patients
-  app.put('/api/clinic/patients/:id', requireAuth, async (req: AuthRequest, res) => {
+  const ALLOWED_PATIENT_GENDERS = new Set(['MALE', 'FEMALE', 'OTHER']);
+  const ALLOWED_BLOOD_TYPES = new Set(['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-', '']);
+
+  app.put('/api/clinic/patients/:id', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!enforceRateLimit(req, res, mutationLimiter, 'clinic-mutation')) return;
       await syncAuthenticatedUser(req);
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       const b = req.body ?? {};
       if (
-        !isNonEmptyString(id, 128) ||
+        !isSafeResourceId(id, 128) ||
         !isNonEmptyString(b.firstName, 100) ||
         !isNonEmptyString(b.lastName, 100) ||
         !isNonEmptyString(b.mobile, 30) ||
@@ -180,15 +298,54 @@ export function createApp() {
         res.status(400).json({ error: 'Invalid patient payload' });
         return;
       }
+      if (b.gender !== undefined && b.gender !== null && !ALLOWED_PATIENT_GENDERS.has(String(b.gender))) {
+        res.status(400).json({ error: 'Invalid patient gender' });
+        return;
+      }
+      if (b.bloodType !== undefined && b.bloodType !== null && !ALLOWED_BLOOD_TYPES.has(String(b.bloodType))) {
+        res.status(400).json({ error: 'Invalid patient bloodType' });
+        return;
+      }
 
+      // Optimistic Concurrency Control: reject stale multi-device overwrites with 409 Conflict
+      if (typeof b.expectedUpdatedAt === 'string' && b.expectedUpdatedAt.trim()) {
+        const snapshot = await dbGetClinicSnapshot();
+        const existing = snapshot.patients.find((p: any) => p.id === id) as any;
+        const currentUpdatedAt =
+          existing?.updatedAt || existing?.profileMetadata?.updatedAt || null;
+        if (existing && currentUpdatedAt && currentUpdatedAt !== b.expectedUpdatedAt.trim()) {
+          auditTrail.record({
+            actorUid: req.user?.uid || 'unknown',
+            action: 'PATIENT_CONFLICT_409',
+            resourceType: 'patient',
+            resourceId: id,
+            outcome: 'CONFLICT',
+          });
+          res.status(409).json({
+            error: 'این پرونده هم‌زمان در دستگاه دیگری ویرایش شده است. لطفاً آخرین نسخه را بازخوانی کنید.',
+            code: 'VERSION_CONFLICT',
+            latestPatient: existing,
+          });
+          return;
+        }
+      }
+
+      const safeBmi =
+        typeof b.bmi === 'number' && Number.isFinite(b.bmi) && b.bmi > 0 && b.bmi < 100
+          ? Number(b.bmi.toFixed(2))
+          : undefined;
+
+      const updatedAt = new Date().toISOString();
       const profileMetadata = {
-        secondaryPhone: typeof b.secondaryPhone === 'string' ? b.secondaryPhone : undefined,
-        address: typeof b.address === 'string' ? b.address : undefined,
-        medications: typeof b.medications === 'string' ? b.medications : undefined,
-        birthDate: typeof b.birthDate === 'string' ? b.birthDate : undefined,
-        fatherName: typeof b.fatherName === 'string' ? b.fatherName : undefined,
+        updatedAt,
+        secondaryPhone: typeof b.secondaryPhone === 'string' ? b.secondaryPhone.trim().slice(0, 30) : undefined,
+        address: typeof b.address === 'string' ? b.address.trim().slice(0, 1000) : undefined,
+        medications: typeof b.medications === 'string' ? b.medications.trim().slice(0, 1000) : undefined,
+        birthDate: typeof b.birthDate === 'string' ? b.birthDate.trim().slice(0, 32) : undefined,
+        fatherName: typeof b.fatherName === 'string' ? b.fatherName.trim().slice(0, 100) : undefined,
         gender: typeof b.gender === 'string' ? b.gender : undefined,
         bloodType: typeof b.bloodType === 'string' ? b.bloodType : undefined,
+        bmi: safeBmi,
         diabetic: typeof b.diabetic === 'boolean' ? b.diabetic : undefined,
         bloodPressure: typeof b.bloodPressure === 'boolean' ? b.bloodPressure : undefined,
         pregnantOrNursing: typeof b.pregnantOrNursing === 'boolean' ? b.pregnantOrNursing : undefined,
@@ -196,49 +353,66 @@ export function createApp() {
         cardiacProphylaxis: typeof b.cardiacProphylaxis === 'boolean' ? b.cardiacProphylaxis : undefined,
         infectiousRisk: typeof b.infectiousRisk === 'boolean' ? b.infectiousRisk : undefined,
         bisphosphonate: typeof b.bisphosphonate === 'boolean' ? b.bisphosphonate : undefined,
-        basicInsuranceName: typeof b.basicInsuranceName === 'string' ? b.basicInsuranceName : undefined,
-        insurancePolicyNumber: typeof b.insurancePolicyNumber === 'string' ? b.insurancePolicyNumber : undefined,
-        insuranceReferralCode: typeof b.insuranceReferralCode === 'string' ? b.insuranceReferralCode : undefined,
-        insuranceExpiryDate: typeof b.insuranceExpiryDate === 'string' ? b.insuranceExpiryDate : undefined,
-        referralSource: typeof b.referralSource === 'string' ? b.referralSource : undefined,
-        patientTags: Array.isArray(b.patientTags) ? b.patientTags : undefined,
-        treatmentPlans: Array.isArray(b.treatmentPlans) ? b.treatmentPlans : undefined,
-        consents: Array.isArray(b.consents) ? b.consents : undefined,
+        basicInsuranceName: typeof b.basicInsuranceName === 'string' ? b.basicInsuranceName.trim().slice(0, 120) : undefined,
+        insurancePolicyNumber: typeof b.insurancePolicyNumber === 'string' ? b.insurancePolicyNumber.trim().slice(0, 80) : undefined,
+        insuranceReferralCode: typeof b.insuranceReferralCode === 'string' ? b.insuranceReferralCode.trim().slice(0, 80) : undefined,
+        insuranceExpiryDate: typeof b.insuranceExpiryDate === 'string' ? b.insuranceExpiryDate.trim().slice(0, 32) : undefined,
+        referralSource: typeof b.referralSource === 'string' ? b.referralSource.trim().slice(0, 100) : undefined,
+        patientTags: Array.isArray(b.patientTags)
+          ? b.patientTags.filter((t: unknown) => typeof t === 'string').map((t: string) => t.trim().slice(0, 40)).filter(Boolean).slice(0, 30)
+          : undefined,
+        treatmentPlans: Array.isArray(b.treatmentPlans) ? b.treatmentPlans.slice(0, 200) : undefined,
+        consents: Array.isArray(b.consents) ? b.consents.slice(0, 50) : undefined,
       };
 
-      const saved = await upsertPatient({
+      const saved = await dbUpsertPatient({
         id,
-        fileNumber: b.fileNumber,
-        nationalId: typeof b.nationalId === 'string' ? b.nationalId : null,
-        firstName: b.firstName,
-        lastName: b.lastName,
-        mobile: b.mobile,
-        medicalHistory: typeof b.medicalHistory === 'string' ? b.medicalHistory : null,
-        allergies: typeof b.allergies === 'string' ? b.allergies : null,
-        notes: typeof b.notes === 'string' ? b.notes : null,
-        insuranceId: typeof b.insuranceId === 'string' ? b.insuranceId : null,
-        toothStates: Array.isArray(b.toothStates) ? b.toothStates : null,
+        fileNumber: b.fileNumber.trim(),
+        nationalId: typeof b.nationalId === 'string' ? b.nationalId.trim().slice(0, 20) : null,
+        firstName: b.firstName.trim(),
+        lastName: b.lastName.trim(),
+        mobile: b.mobile.trim(),
+        medicalHistory: typeof b.medicalHistory === 'string' ? b.medicalHistory.trim().slice(0, 2000) : null,
+        allergies: typeof b.allergies === 'string' ? b.allergies.trim().slice(0, 1000) : null,
+        notes: typeof b.notes === 'string' ? b.notes.trim().slice(0, 2000) : null,
+        insuranceId: typeof b.insuranceId === 'string' ? b.insuranceId.trim().slice(0, 128) : null,
+        toothStates: Array.isArray(b.toothStates) ? b.toothStates.slice(0, 64) : null,
         profileMetadata,
       });
       const hydrated = {
         ...profileMetadata,
         ...saved,
       };
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'PATIENT_UPSERT',
+        resourceType: 'patient',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ patient: hydrated });
     } catch (error) {
       handleRouteError(res, 'upsertPatient', error);
     }
   });
 
-  app.delete('/api/clinic/patients/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.delete('/api/clinic/patients/:id', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!enforceRateLimit(req, res, mutationLimiter, 'clinic-mutation')) return;
       if (!(await ensurePermission(req, res, 'MANAGE_STAFF'))) return;
-      const id = String(req.params.id);
-      if (!isNonEmptyString(id, 128)) {
+      const id = String(req.params.id).trim();
+      if (!isSafeResourceId(id, 128)) {
         res.status(400).json({ error: 'Invalid patient id' });
         return;
       }
-      await deletePatientById(id);
+      await dbDeletePatientById(id);
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'PATIENT_DELETE',
+        resourceType: 'patient',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
       res.json({ deleted: true, id });
     } catch (error) {
       handleRouteError(res, 'deletePatient', error);
@@ -932,33 +1106,40 @@ export function createApp() {
     }
   });
 
-  // Patient Images (PACS / Radiographs)
-  app.put('/api/clinic/images/:id', requireAuth, async (req: AuthRequest, res) => {
+  // Patient Images (PACS / Radiographs — strict raster MIME + size + safe ID validation)
+  app.put('/api/clinic/images/:id', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!enforceRateLimit(req, res, mutationLimiter, 'clinic-mutation')) return;
       await syncAuthenticatedUser(req);
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       const b = req.body ?? {};
       if (
-        !isNonEmptyString(id, 128) ||
-        !isNonEmptyString(b.patientId, 128) ||
+        !isSafeResourceId(id, 128) ||
+        !isSafeResourceId(b.patientId, 128) ||
         !isNonEmptyString(b.title, 160) ||
         !['OPG', 'PA', 'CBCT', 'INTRAORAL', 'DOCUMENT'].includes(b.modality) ||
         !isNonEmptyString(b.date, 64) ||
-        typeof b.dataUrl !== 'string' ||
-        !b.dataUrl.startsWith('data:image/')
+        !isSafePatientImageDataUrl(b.dataUrl)
       ) {
         res.status(400).json({ error: 'Invalid patient image payload' });
         return;
       }
-      const saved = await upsertPatientImage({
+      const saved = await dbUpsertPatientImage({
         id,
-        patientId: b.patientId,
-        title: b.title,
+        patientId: b.patientId.trim(),
+        title: b.title.trim(),
         modality: b.modality,
-        toothNumber: typeof b.toothNumber === 'string' ? b.toothNumber : null,
+        toothNumber: typeof b.toothNumber === 'string' ? b.toothNumber.trim().slice(0, 20) : null,
         date: b.date,
         dataUrl: b.dataUrl,
-        notes: typeof b.notes === 'string' ? b.notes : null,
+        notes: typeof b.notes === 'string' ? b.notes.trim().slice(0, 1000) : null,
+      });
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'IMAGE_UPSERT',
+        resourceType: 'patient_image',
+        resourceId: id,
+        outcome: 'SUCCESS',
       });
       res.json({ image: saved });
     } catch (error) {
@@ -966,11 +1147,24 @@ export function createApp() {
     }
   });
 
-  app.delete('/api/clinic/images/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.delete('/api/clinic/images/:id', authGate, async (req: AuthRequest, res) => {
     try {
-      await syncAuthenticatedUser(req);
-      await deletePatientImageById(String(req.params.id));
-      res.json({ deleted: true });
+      if (!enforceRateLimit(req, res, mutationLimiter, 'clinic-mutation')) return;
+      if (!(await ensurePermission(req, res, 'MANAGE_STAFF'))) return;
+      const id = String(req.params.id).trim();
+      if (!isSafeResourceId(id, 128)) {
+        res.status(400).json({ error: 'Invalid patient image id' });
+        return;
+      }
+      await dbDeletePatientImageById(id);
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'IMAGE_DELETE',
+        resourceType: 'patient_image',
+        resourceId: id,
+        outcome: 'SUCCESS',
+      });
+      res.json({ deleted: true, id });
     } catch (error) {
       handleRouteError(res, 'deletePatientImage', error);
     }
