@@ -232,6 +232,26 @@ export function createApp(deps: ServerDeps = {}) {
     return true;
   };
 
+  const ensureActiveUser = async (req: AuthRequest, res: Response): Promise<boolean> => {
+    const user = await syncAuthenticatedUser(req);
+    if (user.role === 'ADMIN') return true;
+    const { staffMatch } = await resolveStaffMatch(user);
+    if (staffMatch && staffMatch.active === false) {
+      auditTrail.record({
+        actorUid: req.user?.uid || 'unknown',
+        action: 'RBAC_DENIED',
+        resourceType: 'inactive-account',
+        resourceId: String(req.params?.id || req.path),
+        outcome: 'DENIED',
+      });
+      res.status(403).json({
+        error: 'حساب کاربری شما توسط مدیر کلینیک غیرفعال شده است.',
+      });
+      return false;
+    }
+    return true;
+  };
+
   const enforceRateLimit = (
     req: AuthRequest,
     res: Response,
@@ -315,7 +335,7 @@ export function createApp(deps: ServerDeps = {}) {
   app.post('/api/ai/chat', authGate, async (req: AuthRequest, res) => {
     try {
       if (!enforceRateLimit(req, res, aiLimiter, 'ai-chat')) return;
-      await syncAuthenticatedUser(req);
+      if (!(await ensureActiveUser(req, res))) return;
       const b = req.body ?? {};
       if (!isNonEmptyString(b.prompt, 4000)) {
         res.status(400).json({ error: 'متن پیام معتبر نیست.' });
@@ -363,7 +383,7 @@ export function createApp(deps: ServerDeps = {}) {
   app.put('/api/clinic/patients/:id', authGate, async (req: AuthRequest, res) => {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'clinic-mutation')) return;
-      await syncAuthenticatedUser(req);
+      if (!(await ensureActiveUser(req, res))) return;
       const id = String(req.params.id).trim();
       const b = req.body ?? {};
       if (
@@ -498,13 +518,14 @@ export function createApp(deps: ServerDeps = {}) {
   });
 
   // Doctors
-  app.put('/api/clinic/doctors/:id', requireAuth, async (req: AuthRequest, res) => {
+  app.put('/api/clinic/doctors/:id', authGate, async (req: AuthRequest, res) => {
     try {
+      if (!enforceRateLimit(req, res, mutationLimiter, 'doctors')) return;
       if (!(await ensurePermission(req, res, 'MANAGE_STAFF'))) return;
-      const id = String(req.params.id);
+      const id = String(req.params.id).trim();
       const b = req.body ?? {};
       if (
-        !isNonEmptyString(id, 128) ||
+        !isSafeResourceId(id, 128) ||
         !isNonEmptyString(b.name, 120) ||
         !isNonEmptyString(b.specialty, 120) ||
         ![
@@ -926,7 +947,7 @@ export function createApp(deps: ServerDeps = {}) {
   app.put('/api/clinic/reminders/:id', authGate, async (req: AuthRequest, res) => {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'reminders')) return;
-      await syncAuthenticatedUser(req);
+      if (!(await ensureActiveUser(req, res))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
       if (
@@ -937,6 +958,12 @@ export function createApp(deps: ServerDeps = {}) {
         !['HIGH', 'MEDIUM', 'LOW'].includes(b.priority)
       ) {
         res.status(400).json({ error: 'Invalid reminder payload' });
+        return;
+      }
+      if (
+        ['CHEQUE', 'INSTALLMENT', 'DEBT'].includes(b.category) &&
+        !(await ensurePermission(req, res, 'VIEW_FINANCE'))
+      ) {
         return;
       }
 
@@ -960,7 +987,7 @@ export function createApp(deps: ServerDeps = {}) {
   app.delete('/api/clinic/reminders/:id', authGate, async (req: AuthRequest, res) => {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'reminders')) return;
-      await syncAuthenticatedUser(req);
+      if (!(await ensureActiveUser(req, res))) return;
       const id = String(req.params.id);
       if (!isSafeResourceId(id)) {
         res.status(400).json({ error: 'Invalid reminder id' });
@@ -1070,7 +1097,7 @@ export function createApp(deps: ServerDeps = {}) {
   app.put('/api/clinic/inventory/:id', authGate, async (req: AuthRequest, res) => {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'inventory')) return;
-      await syncAuthenticatedUser(req);
+      if (!(await ensureActiveUser(req, res))) return;
       const id = String(req.params.id);
       const b = req.body ?? {};
       if (
@@ -1112,7 +1139,7 @@ export function createApp(deps: ServerDeps = {}) {
   app.delete('/api/clinic/inventory/:id', authGate, async (req: AuthRequest, res) => {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'inventory')) return;
-      await syncAuthenticatedUser(req);
+      if (!(await ensureActiveUser(req, res))) return;
       const id = String(req.params.id);
       if (!isSafeResourceId(id)) {
         res.status(400).json({ error: 'Invalid inventory item id' });
@@ -1404,7 +1431,7 @@ export function createApp(deps: ServerDeps = {}) {
   app.put('/api/clinic/images/:id', authGate, async (req: AuthRequest, res) => {
     try {
       if (!enforceRateLimit(req, res, mutationLimiter, 'clinic-mutation')) return;
-      await syncAuthenticatedUser(req);
+      if (!(await ensureActiveUser(req, res))) return;
       const id = String(req.params.id).trim();
       const b = req.body ?? {};
       if (

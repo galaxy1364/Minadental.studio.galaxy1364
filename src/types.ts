@@ -442,3 +442,81 @@ export interface PatientImage {
   dataUrl: string;
   notes?: string;
 }
+
+export type DriveBackupMode = 'REALTIME_DEBOUNCED' | 'INTERVAL' | 'MANUAL';
+
+export interface DriveBackupPolicy {
+  enabled: boolean;
+  mode: DriveBackupMode;
+  debounceSeconds: number;
+  intervalMinutes: number;
+  folderName: string;
+  immutableAppendOnly: true;
+  preRestoreSafetySnapshot: boolean;
+  retentionAuditVisible: boolean;
+  includeAuditLogInSnapshot: boolean;
+  notifyOnFailure: boolean;
+  allowedManagerEmails: string[];
+  lastUpdatedAt?: string;
+  lastUpdatedBy?: string;
+}
+
+export interface DriveSnapshotMetadata {
+  id: string;
+  name: string;
+  createdTime: string;
+  sizeBytes: number;
+  webViewLink?: string;
+  checksum?: string;
+  mode?: 'REALTIME' | 'SCHEDULED' | 'MANUAL' | 'PRE_RESTORE_SAFETY';
+  actorEmail?: string;
+  patientCount?: number;
+  treatmentCount?: number;
+  financeCount?: number;
+  immutable?: boolean;
+}
+
+export type DriveAuditOutcome = 'SUCCESS' | 'DENIED' | 'ERROR';
+
+export interface DriveAuditEntry {
+  id: string;
+  timestamp: string;
+  actorId: string;
+  actorName: string;
+  actorRole: Role;
+  actorEmail?: string;
+  action:
+    | 'DRIVE_AUTH_CONNECT'
+    | 'DRIVE_AUTH_DISCONNECT'
+    | 'DRIVE_POLICY_UPDATE'
+    | 'DRIVE_BACKUP_UPLOAD'
+    | 'DRIVE_BACKUP_PRE_RESTORE_SAFETY'
+    | 'DRIVE_BACKUP_RESTORE'
+    | 'DRIVE_BACKUP_VERIFY'
+    | 'DRIVE_RBAC_DENIED';
+  targetId: string;
+  checksum?: string;
+  outcome: DriveAuditOutcome;
+  details: string;
+}
+
+export interface DriveSyncStatus {
+  connected: boolean;
+  accountEmail: string | null;
+  syncing: boolean;
+  pendingOfflineSnapshot: boolean;
+  lastBackupAt: string | null;
+  lastBackupFileId: string | null;
+  lastBackupFileName: string | null;
+  lastChecksum: string | null;
+  lastError: string | null;
+}
+
+export interface PreRestoreSafetySnapshot {
+  id: string;
+  createdAt: string;
+  reason: string;
+  checksum: string;
+  payloadJson: string;
+}
+

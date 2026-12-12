@@ -5,6 +5,7 @@ import { useAppStore } from '../store';
 import { PersianCalendar } from '../components/PersianCalendar';
 import { findAppointmentConflict, normalizeMobile } from '../utils/appointmentEngine';
 import type { Appointment } from '../types';
+import { AnimatedToothLogo } from '../AnimatedToothLogo';
 
 export default function PublicBookingFlow() {
   const { addAppointment, patients, doctors, appointments } = useAppStore();
@@ -112,8 +113,8 @@ export default function PublicBookingFlow() {
       <div className="max-w-md w-full bg-white dark:bg-slate-800 rounded-3xl shadow-xl ring-1 ring-slate-900/5 p-6">
         {/* Header */}
         <div className="text-center mb-8">
-          <div className="w-16 h-16 bg-gradient-to-br from-purple-500 to-teal-500 text-white rounded-2xl flex items-center justify-center mx-auto mb-4 text-2xl font-black shadow-lg">
-            M
+          <div className="flex justify-center mb-3">
+            <AnimatedToothLogo size="xl" />
           </div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white">مینادنتال</h1>
           <p className="text-slate-500 mt-1">رزرو آنلاین نوبت دندانپزشکی</p>

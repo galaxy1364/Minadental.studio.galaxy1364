@@ -183,6 +183,17 @@
     transform-origin: top center;
     animation: bellSwing 2.8s ease-in-out infinite;
   }
+
+  .logo-3d-float {
+    animation: logoFloat3D 4.8s ease-in-out infinite;
+    transform-style: preserve-3d;
+    will-change: transform;
+  }
+
+  .logo-3d-sheen {
+    animation: logoSheen3D 5.2s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
 }
 
 @keyframes geminiFluidDrift {
@@ -191,6 +202,26 @@
   }
   50% {
     background-position: 100% 50%;
+  }
+}
+
+@keyframes logoFloat3D {
+  0%, 100% {
+    transform: translateY(0px) rotateX(0deg) rotateY(0deg);
+  }
+  50% {
+    transform: translateY(-2.5px) rotateX(4deg) rotateY(-5deg);
+  }
+}
+
+@keyframes logoSheen3D {
+  0%, 100% {
+    transform: translateX(-18%) translateY(-6%);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translateX(18%) translateY(6%);
+    opacity: 0.92;
   }
 }
 
@@ -217,7 +248,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .gemini-fluid-backdrop,
-  .animate-bell-swing {
+  .animate-bell-swing,
+  .logo-3d-float,
+  .logo-3d-sheen {
     animation: none;
   }
 }

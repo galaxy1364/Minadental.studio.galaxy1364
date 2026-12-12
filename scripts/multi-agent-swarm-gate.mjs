@@ -18,6 +18,8 @@ export const AGENT_GROUPS = [
       'src/__tests__/clinic360.api.test.ts',
       'src/__tests__/mdWp0028.patientsPentestDbConcurrencyOffline.test.ts',
       'src/__tests__/mdWp0033.multiUserRbacOfflineCloudThousandsFuzzAgents360.test.tsx',
+      'src/__tests__/mdWp0036.googleDriveImmutableRealtimeBackupRbacAudit360.test.tsx',
+      'src/__tests__/mdWp0037.totalClinicRbacSyncBatchShareChaosUnboundedLock360.test.tsx',
     ],
   },
   {
@@ -29,6 +31,7 @@ export const AGENT_GROUPS = [
       'src/__tests__/mdWp0008.test.tsx',
       'src/__tests__/mdWp0032.treatmentsAppointmentsPatientsEcosystemUltraHeavy360.test.tsx',
       'src/__tests__/mdWp0034.allModulesOneByOneBatchTeethPaymentsFuzzAgents360.test.tsx',
+      'src/__tests__/mdWp0035.frameless3dLogoAllModulesRbacCloudLocalScale360.test.tsx',
     ],
   },
   {

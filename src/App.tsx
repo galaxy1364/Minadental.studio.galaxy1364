@@ -34,6 +34,7 @@ import Imaging from './pages/Imaging';
 import Insurances from './pages/Insurances';
 import Reminders from './pages/Reminders';
 import PublicBookingFlow from './pages/PublicBookingFlow';
+import { GoogleSignInButton } from './components/GoogleSignInButton';
 
 function AuthGuard({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, login, loginWithGoogleAccount } = useAppStore();
@@ -74,13 +75,12 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
           )}
 
           <div className="space-y-2.5 pt-2">
-            <button
+            <GoogleSignInButton
               onClick={handleGoogleLogin}
               disabled={authLoading}
-              className="w-full py-3 px-4 bg-gradient-to-l from-purple-600 to-violet-600 hover:from-purple-700 hover:to-violet-700 disabled:opacity-60 text-white rounded-xl font-bold shadow-lg shadow-purple-600/20 transition-all text-sm"
-            >
-              {authLoading ? 'در حال اتصال...' : 'ورود با حساب گوگل (همگام‌سازی ابری)'}
-            </button>
+              label={authLoading ? 'در حال اتصال...' : 'ورود با حساب گوگل (همگام‌سازی ابری)'}
+              className="w-full"
+            />
 
             <button
               onClick={() => login('09120000000', '1234')}

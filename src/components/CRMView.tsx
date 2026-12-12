@@ -31,6 +31,8 @@ export function CRMView() {
     implantCases,
     addCampaign,
     markCampaignSent,
+    canViewFinance,
+    canManageAppointments,
   } = useAppStore();
 
   const [isAddOpen, setIsAddOpen] = useState(false);
@@ -74,6 +76,7 @@ export function CRMView() {
         });
       }
       if (audience === 'DEBTORS') {
+        if (!canViewFinance) return [];
         return patients.filter(
           (p) =>
             getPatientFinancialSummary(p.id, treatmentRecords, financeTransactions, cheques, installmentPlans)
@@ -81,6 +84,7 @@ export function CRMView() {
         );
       }
       if (audience === 'OVERDUE_INSTALLMENTS') {
+        if (!canViewFinance) return [];
         const ids = new Set(
           installmentPlans
             .filter((pl) => pl.items.some((i) => i.status !== 'PAID' && new Date(i.dueDate).getTime() <= Date.now()))
@@ -94,7 +98,7 @@ export function CRMView() {
       }
       return patients;
     },
-    [patients, appointments, treatmentRecords, financeTransactions, cheques, installmentPlans, implantCases]
+    [patients, appointments, treatmentRecords, financeTransactions, cheques, installmentPlans, implantCases, canViewFinance]
   );
 
   const selectedCampaign = campaigns.find((c) => c.id === selectedCampaignId) || campaigns[0];
@@ -113,6 +117,8 @@ export function CRMView() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageAppointments) return;
+    if ((form.audience === 'DEBTORS' || form.audience === 'OVERDUE_INSTALLMENTS') && !canViewFinance) return;
     if (creatingRef.current) return;
     if (!form.title.trim() || !form.messageTemplate.trim()) return;
     creatingRef.current = true;
@@ -157,14 +163,16 @@ export function CRMView() {
             مسیریاب پیامکی فوق هوشمند، قالب‌های پویای شخصی‌سازی‌شده و پیگیری خودکار بیماران
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setIsAddOpen(true)}
-          className="bg-pink-600 hover:bg-pink-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg shadow-pink-600/20"
-        >
-          <Plus className="w-4 h-4" />
-          کمپین پیامکی جدید
-        </button>
+        {canManageAppointments && (
+          <button
+            type="button"
+            onClick={() => setIsAddOpen(true)}
+            className="bg-pink-600 hover:bg-pink-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg shadow-pink-600/20"
+          >
+            <Plus className="w-4 h-4" />
+            کمپین پیامکی جدید
+          </button>
+        )}
       </div>
 
       {/* KPIs */}
@@ -228,7 +236,7 @@ export function CRMView() {
                     {toPersianDigits(allRecipients.length)} بیمار مطابق فیلتر «{audienceLabel[selectedCampaign.audience]}»
                   </p>
                 </div>
-                {selectedCampaign.status !== 'SENT' && (
+                {selectedCampaign.status !== 'SENT' && canManageAppointments && (
                   <button
                     type="button"
                     onClick={() => {
@@ -242,6 +250,14 @@ export function CRMView() {
                   </button>
                 )}
               </div>
+              {!canViewFinance && (selectedCampaign.audience === 'DEBTORS' || selectedCampaign.audience === 'OVERDUE_INSTALLMENTS') && (
+                <div
+                  data-testid="crm-finance-rbac-locked"
+                  className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-xs font-bold text-amber-800 dark:text-amber-200"
+                >
+                  فهرست مخاطبین مالی (بدهکاران و اقساط معوق) تنها برای کاربران دارای مجوز مالی قابل مشاهده است.
+                </div>
+              )}
 
               <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                 {selectedCampaign.messageTemplate}
@@ -329,8 +345,8 @@ export function CRMView() {
                   className="px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
                 >
                   <option value="ALL">همه بیماران</option>
-                  <option value="DEBTORS">بیماران بدهکار</option>
-                  <option value="OVERDUE_INSTALLMENTS">اقساط سررسید شده</option>
+                  {canViewFinance && <option value="DEBTORS">بیماران بدهکار</option>}
+                  {canViewFinance && <option value="OVERDUE_INSTALLMENTS">اقساط سررسید شده</option>}
                   <option value="IMPLANT_FOLLOWUP">پیگیری ایمپلنت</option>
                   <option value="RECALL">چکاپ ۶ ماهه</option>
                 </select>

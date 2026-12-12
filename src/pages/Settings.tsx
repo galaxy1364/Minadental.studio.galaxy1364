@@ -38,6 +38,7 @@ import {
   sendTestPhoneNotification,
 } from '../utils/phoneNotifications';
 import { PWAInstallButton } from '../components/PWAInstallPrompt';
+import { GoogleDriveBackupPanel } from '../components/GoogleDriveBackupPanel';
 import { ServiceTariff } from '../types';
 
 const SERVICE_CATEGORIES: { id: ServiceTariff['category']; label: string }[] = [
@@ -704,6 +705,7 @@ export default function Settings() {
       {/* BACKUP & EXPORT TAB */}
       {activeTab === 'BACKUP_EXPORT' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <GoogleDriveBackupPanel onToast={showToast} />
           {/* Backup & Restore */}
           <div className="bg-white dark:bg-slate-800 p-5 rounded-3xl border border-slate-100 dark:border-slate-700 space-y-3">
             <h3 className="font-black text-sm text-slate-900 dark:text-white">پشتیبان‌گیری و همگام‌سازی</h3>

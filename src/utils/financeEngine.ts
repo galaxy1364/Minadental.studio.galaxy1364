@@ -533,6 +533,7 @@ export function buildLiveReminders(params: {
   inventoryItems?: InventoryItem[];
   personalFinance?: PersonalFinanceItem[];
   treatmentRecords?: TreatmentRecord[];
+  canViewFinance?: boolean;
   now?: Date;
 }): LiveReminderItem[] {
   const {
@@ -547,6 +548,7 @@ export function buildLiveReminders(params: {
     inventoryItems = [],
     personalFinance = [],
     treatmentRecords = [],
+    canViewFinance = true,
     now: nowOverride,
   } = params;
   const nowDate = nowOverride || new Date();
@@ -1044,8 +1046,9 @@ export function buildLiveReminders(params: {
     }
   });
 
-  // Filter out actively snoozed reminders
+  // Filter out actively snoozed reminders & enforce financial RBAC if canViewFinance === false
   const activeResults = results.filter((item) => {
+    if (!canViewFinance && isFinancialReminderItem(item)) return false;
     const snoozeIso = snoozedMap[item.id];
     if (!snoozeIso) return true;
     const snoozeUntil = safeValidDate(snoozeIso);

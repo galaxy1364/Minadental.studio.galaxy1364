@@ -436,12 +436,12 @@ describe('MD-WP-0022 — Exhaustive Real-World 360° Appointments Testing Across
     // Verify success screen shows preserved tracking code and NO duplicate appointment was created
     await waitFor(() => {
       expect(screen.getByTestId('appointment-tracking-code')).toBeTruthy();
+      expect(latestStore.appointments.length).toBe(initialCount);
+      const updated = latestStore.appointments.find((a) => a.id === targetAppt!.id)!;
+      expect(updated.trackingCode).toBe(originalTrackingCode);
+      expect(new Date(updated.date).getHours()).toBe(19);
+      expect(new Date(updated.date).getMinutes()).toBe(30);
     });
-    expect(latestStore.appointments.length).toBe(initialCount);
-    const updated = latestStore.appointments.find((a) => a.id === targetAppt!.id)!;
-    expect(updated.trackingCode).toBe(originalTrackingCode);
-    expect(new Date(updated.date).getHours()).toBe(19);
-    expect(new Date(updated.date).getMinutes()).toBe(30);
 
     // Also verify conflicting reschedule via updateAppointment is rejected
     const anotherSlot = makeIsoAt(6, 11, 0);

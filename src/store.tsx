@@ -25,6 +25,10 @@ import {
   MarketingCampaign,
   InsuranceProvider,
   PatientImage,
+  DriveBackupPolicy,
+  DriveSnapshotMetadata,
+  DriveAuditEntry,
+  DriveSyncStatus,
 } from './types';
 import { v4 as uuidv4 } from 'uuid';
 import { db, auth, authFetch, signInWithGoogle, signOutUser, OperationType, handleFirestoreError } from './lib/firebase';
@@ -39,6 +43,19 @@ import {
   enqueueOfflineMutation,
   flushOfflineQueue,
 } from './utils/offlineSyncQueue';
+import {
+  DEFAULT_DRIVE_BACKUP_POLICY,
+  clearDriveMemorySession,
+  connectGoogleDriveSession,
+  downloadAndVerifyDriveSnapshot,
+  fetchDriveActivityAudit,
+  getDriveMemorySession,
+  listDriveSnapshots,
+  sanitizeDrivePolicyPatch,
+  savePreRestoreSafetySnapshot,
+  uploadImmutableDriveSnapshot,
+  type RemoteDriveActivityItem,
+} from './lib/googleDriveBackup';
 import { addDays, format } from 'date-fns-jalali';
 
 const sanitizeForFirestore = (obj: any): any => JSON.parse(JSON.stringify(obj));
@@ -178,6 +195,13 @@ interface AppState {
   campaigns: MarketingCampaign[];
   insurances: InsuranceProvider[];
   patientImages: PatientImage[];
+  driveBackupPolicy: DriveBackupPolicy;
+  driveAuditLogs: DriveAuditEntry[];
+  drivePendingOfflineSnapshot?: boolean;
+  lastDriveBackupAt?: string;
+  lastDriveBackupFileId?: string;
+  lastDriveBackupFileName?: string;
+  lastDriveBackupChecksum?: string;
   lastCloudSyncAt?: string;
   isAuthenticated: boolean;
   theme: 'light' | 'dark';
@@ -298,6 +322,22 @@ interface AppContextType extends AppState {
   exportBackupJson: () => string;
   importBackupJson: (jsonText: string) => { ok: boolean; error?: string };
   syncAllToCloudSql: () => Promise<{ ok: boolean; syncedCount: number; error?: string }>;
+  // Google Drive Immutable Real-Time Backup & Audit
+  driveStatus: DriveSyncStatus;
+  driveSnapshots: DriveSnapshotMetadata[];
+  remoteDriveActivity: RemoteDriveActivityItem[];
+  connectGoogleDriveBackup: () => Promise<{ ok: boolean; error?: string }>;
+  disconnectGoogleDriveBackup: () => void;
+  updateDriveBackupPolicy: (updates: Partial<DriveBackupPolicy>) => { ok: boolean; error?: string };
+  triggerGoogleDriveBackupNow: (
+    mode?: 'REALTIME' | 'SCHEDULED' | 'MANUAL'
+  ) => Promise<{ ok: boolean; snapshot?: DriveSnapshotMetadata; error?: string }>;
+  refreshGoogleDriveSnapshots: () => Promise<{
+    ok: boolean;
+    snapshots: DriveSnapshotMetadata[];
+    error?: string;
+  }>;
+  restoreFromGoogleDriveSnapshot: (fileId: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const now = Date.now();
@@ -646,6 +686,9 @@ const defaultState: AppState = {
   campaigns: defaultCampaigns,
   insurances: defaultInsurances,
   patientImages: [],
+  driveBackupPolicy: DEFAULT_DRIVE_BACKUP_POLICY,
+  driveAuditLogs: [],
+  drivePendingOfflineSnapshot: false,
   isAuthenticated: false,
   theme: 'light',
 };
@@ -676,6 +719,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
           insurances: parsed.insurances?.length ? parsed.insurances : defaultInsurances,
           labDirectory: parsed.labDirectory?.length ? parsed.labDirectory : defaultLabDirectory,
           patientImages: Array.isArray(parsed.patientImages) ? parsed.patientImages : [],
+          driveBackupPolicy: {
+            ...DEFAULT_DRIVE_BACKUP_POLICY,
+            ...(parsed.driveBackupPolicy || {}),
+            immutableAppendOnly: true,
+          },
+          driveAuditLogs: Array.isArray(parsed.driveAuditLogs) ? parsed.driveAuditLogs : [],
+          drivePendingOfflineSnapshot: Boolean(parsed.drivePendingOfflineSnapshot),
         };
       } catch (e) {
         console.error('Failed to parse state', e);
@@ -683,6 +733,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     return defaultState;
   });
+
+  const [driveSyncing, setDriveSyncing] = useState(false);
+  const [driveLastError, setDriveLastError] = useState<string | null>(null);
+  const [driveSnapshots, setDriveSnapshots] = useState<DriveSnapshotMetadata[]>([]);
+  const [remoteDriveActivity, setRemoteDriveActivity] = useState<RemoteDriveActivityItem[]>([]);
+  const [driveSessionVersion, setDriveSessionVersion] = useState(0);
 
   const latestStateRef = useRef(state);
   latestStateRef.current = state;
@@ -844,34 +900,42 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('online', handleOnlineReplay);
   }, [state.isAuthenticated]);
 
+  const resolvePermissionsFromState = (s: AppState) => {
+    const role = s.currentUser?.role || 'MANAGER';
+    const emailLower = s.currentUser?.email?.toLowerCase();
+    const mobileNorm = s.currentUser?.mobile ? normalizeMobile(s.currentUser.mobile) : '';
+    const staffMatch =
+      (s.currentUser?.id && s.staffMembers.find((st) => st.id === s.currentUser!.id)) ||
+      (emailLower && s.staffMembers.find((st) => st.email.toLowerCase() === emailLower)) ||
+      (mobileNorm && s.staffMembers.find((st) => normalizeMobile(st.mobile) === mobileNorm)) ||
+      s.staffMembers.find((st) => st.role === role);
+    const inactive = Boolean(staffMatch && staffMatch.active === false && role !== 'MANAGER');
+    return {
+      activeRole: role,
+      matchedStaffRecord: staffMatch,
+      isInactiveStaff: inactive,
+      canEditPrices: !inactive && (role === 'MANAGER' || Boolean(staffMatch?.canEditPrices)),
+      canViewFinance:
+        !inactive &&
+        (role === 'MANAGER' || role === 'ACCOUNTANT' || Boolean(staffMatch?.canViewFinance)),
+      canManageStaff: !inactive && (role === 'MANAGER' || Boolean(staffMatch?.canManageStaff)),
+      canRecordTreatments: !inactive && (role === 'MANAGER' || role === 'DOCTOR'),
+      canManageAppointments:
+        !inactive && (role === 'MANAGER' || role === 'DOCTOR' || role === 'SECRETARY'),
+    };
+  };
+
   // Derived RBAC flags with strict identity precedence (id -> email -> mobile -> role fallback)
-  const activeRole = state.currentUser?.role || 'MANAGER';
-  const currentEmailLower = state.currentUser?.email?.toLowerCase();
-  const currentMobileNorm = state.currentUser?.mobile ? normalizeMobile(state.currentUser.mobile) : '';
-  const matchedStaffRecord =
-    (state.currentUser?.id && state.staffMembers.find((s) => s.id === state.currentUser!.id)) ||
-    (currentEmailLower &&
-      state.staffMembers.find((s) => s.email.toLowerCase() === currentEmailLower)) ||
-    (currentMobileNorm &&
-      state.staffMembers.find((s) => normalizeMobile(s.mobile) === currentMobileNorm)) ||
-    state.staffMembers.find((s) => s.role === activeRole);
-  const isInactiveStaff = Boolean(matchedStaffRecord && matchedStaffRecord.active === false && activeRole !== 'MANAGER');
-  const canEditPrices =
-    !isInactiveStaff && (activeRole === 'MANAGER' || Boolean(matchedStaffRecord?.canEditPrices));
-  const canViewFinance =
-    !isInactiveStaff &&
-    (activeRole === 'MANAGER' ||
-      activeRole === 'ACCOUNTANT' ||
-      Boolean(matchedStaffRecord?.canViewFinance));
-  const canManageStaff =
-    !isInactiveStaff && (activeRole === 'MANAGER' || Boolean(matchedStaffRecord?.canManageStaff));
-  const canRecordTreatments =
-    !isInactiveStaff && (activeRole === 'MANAGER' || activeRole === 'DOCTOR');
-  const canManageAppointments =
-    !isInactiveStaff &&
-    (activeRole === 'MANAGER' || activeRole === 'DOCTOR' || activeRole === 'SECRETARY');
+  const {
+    canEditPrices,
+    canViewFinance,
+    canManageStaff,
+    canRecordTreatments,
+    canManageAppointments,
+  } = resolvePermissionsFromState(state);
 
   const setTheme = (theme: 'light' | 'dark') => {
+    latestStateRef.current = { ...latestStateRef.current, theme };
     setState((prev) => ({ ...prev, theme }));
   };
 
@@ -889,24 +953,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
       throw new Error('حساب کاربری این پرسنل توسط مدیر کلینیک غیرفعال شده است.');
     }
     const staffMatch = anyStaffMatch && anyStaffMatch.active ? anyStaffMatch : undefined;
+    const nextUser = staffMatch
+      ? {
+          id: staffMatch.id,
+          name: staffMatch.name,
+          role: staffMatch.role,
+          email: staffMatch.email,
+          mobile: staffMatch.mobile,
+        }
+      : {
+          id: 'doc-mehdi',
+          name: 'دکتر مهدی امیری',
+          role: 'MANAGER' as Role,
+          email: 'galaxy.mehdi1364@gmail.com',
+          mobile: cleanPhone || '09120000000',
+        };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      isAuthenticated: true,
+      currentUser: nextUser,
+    };
     setState((prev) => ({
       ...prev,
       isAuthenticated: true,
-      currentUser: staffMatch
-        ? {
-            id: staffMatch.id,
-            name: staffMatch.name,
-            role: staffMatch.role,
-            email: staffMatch.email,
-            mobile: staffMatch.mobile,
-          }
-        : {
-            id: 'doc-mehdi',
-            name: 'دکتر مهدی امیری',
-            role: 'MANAGER',
-            email: 'galaxy.mehdi1364@gmail.com',
-            mobile: cleanPhone || '09120000000',
-          },
+      currentUser: nextUser,
     }));
   };
 
@@ -975,7 +1045,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = () => {
+    clearDriveMemorySession();
+    setDriveSessionVersion((v) => v + 1);
     signOutUser().catch(() => {});
+    latestStateRef.current = { ...latestStateRef.current, isAuthenticated: false, currentUser: null };
     setState((prev) => ({ ...prev, isAuthenticated: false, currentUser: null }));
   };
 
@@ -1043,6 +1116,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     idempotencyCacheRef.current.deletedPatientIds.delete(newPatient.id);
     idempotencyCacheRef.current.patients.set(newPatient.id, newPatient);
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      patients: latestStateRef.current.patients.some((p) => p.id === newPatient.id)
+        ? latestStateRef.current.patients
+        : [...latestStateRef.current.patients, newPatient],
+    };
 
     await syncDocEverywhere('patients', newPatient.id, newPatient);
     setState((prev) => ({
@@ -1074,6 +1153,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     const merged: Patient = { ...target, ...sanitizedUpdates, id: target.id };
     idempotencyCacheRef.current.patients.set(id, merged);
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      patients: latestStateRef.current.patients.map((p) => (p.id === id ? { ...p, ...merged } : p)),
+    };
     setState((prev) => ({
       ...prev,
       patients: prev.patients.map((p) => (p.id === id ? { ...p, ...merged } : p)),
@@ -1082,7 +1165,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deletePatient = async (id: string): Promise<boolean> => {
-    if (!canManageStaff) return false;
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageStaff) return false;
     if (!getLatestPatient(id)) return false;
 
     idempotencyCacheRef.current.deletedPatientIds.add(id);
@@ -1092,7 +1175,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         idempotencyCacheRef.current.appointments.delete(key);
       }
     });
-    setState((prev) => ({
+    const filterDeleted = (prev: AppState): AppState => ({
       ...prev,
       patients: prev.patients.filter((p) => p.id !== id),
       appointments: prev.appointments.filter((a) => a.patientId !== id),
@@ -1105,13 +1188,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       implantCases: prev.implantCases.filter((im) => im.patientId !== id),
       customReminders: prev.customReminders.filter((r) => r.patientId !== id),
       patientImages: prev.patientImages.filter((im) => im.patientId !== id),
-    }));
+    });
+    latestStateRef.current = filterDeleted(latestStateRef.current);
+    setState(filterDeleted);
     await deleteDocEverywhere('patients', id);
     return true;
   };
 
   const mergeDuplicatePatients = async (primaryId: string, duplicateId: string): Promise<boolean> => {
-    if (!canManageStaff || !primaryId || !duplicateId || primaryId === duplicateId) return false;
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageStaff || !primaryId || !duplicateId || primaryId === duplicateId) return false;
     const primary = getLatestPatient(primaryId);
     const duplicate = getLatestPatient(duplicateId);
     if (!primary || !duplicate) return false;
@@ -1200,7 +1285,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             : a.notes;
         return { ...a, patientId: primaryId, notes: nextNotes };
       });
-    const touchedApptsMap = new Map(touchedAppts.map((a) => [a.id, a]));
+    const touchedApptsMap = new Map<string, Appointment>(touchedAppts.map((a) => [a.id, a]));
     const touchedTreatments = snap.treatmentRecords
       .filter((t) => t.patientId === duplicateId)
       .map((t) => ({ ...t, patientId: primaryId }));
@@ -1230,7 +1315,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     idempotencyCacheRef.current.patients.delete(duplicateId);
     idempotencyCacheRef.current.patients.set(primaryId, updatedPrimary);
 
-    setState((prev) => ({
+    const applyMergeState = (prev: AppState): AppState => ({
       ...prev,
       patients: prev.patients
         .filter((p) => p.id !== duplicateId)
@@ -1265,7 +1350,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       waitlist: prev.waitlist.map((w) =>
         w.patientId === duplicateId ? { ...w, patientId: primaryId } : w
       ),
-    }));
+    });
+    latestStateRef.current = applyMergeState(latestStateRef.current);
+    setState(applyMergeState);
 
     idempotencyCacheRef.current.appointments.forEach((cached, key) => {
       if (cached.patientId === duplicateId) {
@@ -1367,6 +1454,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } else {
       idempotencyCacheRef.current.appointments.set(newAppt.id, newAppt);
     }
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      appointments: latestStateRef.current.appointments.some((a) => a.id === newAppt.id)
+        ? latestStateRef.current.appointments
+        : [...latestStateRef.current.appointments, newAppt],
+    };
 
     await syncDocEverywhere('appointments', newAppt.id, newAppt);
     setState((prev) => ({
@@ -1379,8 +1472,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateAppointmentStatus = (id: string, status: Appointment['status']) => {
+    const liveManageAppts = resolvePermissionsFromState(latestStateRef.current).canManageAppointments;
     if (
-      !canManageAppointments &&
+      !liveManageAppts &&
       (status === 'COMPLETED' || status === 'PENDING_PAYMENT' || status === 'CANCELLED')
     ) {
       return;
@@ -1389,6 +1483,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!target) return;
     const merged = { ...target, status };
     syncAppointmentCacheEntry(merged);
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      appointments: latestStateRef.current.appointments.map((app) =>
+        app.id === id ? { ...app, status } : app
+      ),
+    };
     setState((prev) => ({
       ...prev,
       appointments: prev.appointments.map((app) => (app.id === id ? { ...app, status } : app)),
@@ -1397,8 +1497,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateAppointment = async (id: string, data: Partial<Appointment>): Promise<Appointment | null> => {
+    const liveManageAppts = resolvePermissionsFromState(latestStateRef.current).canManageAppointments;
     if (
-      !canManageAppointments &&
+      !liveManageAppts &&
       data.status &&
       (data.status === 'COMPLETED' || data.status === 'PENDING_PAYMENT' || data.status === 'CANCELLED')
     ) {
@@ -1439,6 +1540,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     syncAppointmentCacheEntry(merged);
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      appointments: latestStateRef.current.appointments.map((app) =>
+        app.id === id
+          ? { ...app, ...data, durationMinutes: merged.durationMinutes, trackingCode: merged.trackingCode }
+          : app
+      ),
+    };
     await syncDocEverywhere('appointments', id, merged);
     setState((prev) => ({
       ...prev,
@@ -1521,6 +1630,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       updatedAppointments.forEach((merged) => syncAppointmentCacheEntry(merged));
       const updatedMap = new Map(updatedAppointments.map((u) => [u.id, u]));
 
+      latestStateRef.current = {
+        ...latestStateRef.current,
+        appointments: latestStateRef.current.appointments.map((app) => updatedMap.get(app.id) || app),
+      };
       setState((prev) => ({
         ...prev,
         appointments: prev.appointments.map((app) => updatedMap.get(app.id) || app),
@@ -1597,6 +1710,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const addLabDirectoryEntry = (entry: Omit<LabDirectoryEntry, 'id'>) => {
     const newEntry: LabDirectoryEntry = { ...entry, id: uuidv4() };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      labDirectory: [...latestStateRef.current.labDirectory, newEntry],
+    };
     setState((prev) => ({ ...prev, labDirectory: [...prev.labDirectory, newEntry] }));
   };
 
@@ -1608,11 +1725,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       createdAt: new Date().toISOString(),
       status: 'WAITING',
     };
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      waitlist: [...latestStateRef.current.waitlist, newItem],
+    };
     setState((prev) => ({ ...prev, waitlist: [...prev.waitlist, newItem] }));
     return newItem;
   };
 
   const updateWaitlistStatus = (id: string, status: WaitlistItem['status']) => {
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      waitlist: latestStateRef.current.waitlist.map((w) => (w.id === id ? { ...w, status } : w)),
+    };
     setState((prev) => ({
       ...prev,
       waitlist: prev.waitlist.map((w) => (w.id === id ? { ...w, status } : w)),
@@ -1705,6 +1830,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         : [...existingStates, normalizedToothState];
     const merged: Patient = { ...target, toothStates: newToothStates };
     idempotencyCacheRef.current.patients.set(patientId, merged);
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      patients: latestStateRef.current.patients.map((p) =>
+        p.id === patientId ? { ...p, ...merged } : p
+      ),
+    };
     setState((prev) => ({
       ...prev,
       patients: prev.patients.map((p) => (p.id === patientId ? { ...p, ...merged } : p)),
@@ -1732,8 +1863,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (idemKey) {
       idempotencyCacheRef.current.implants.set(idemKey, newImplant);
     }
+    let updatedPatientForSync: Patient | null = null;
+    let nextPatientsSnapshot = latestStateRef.current.patients;
+    if (newImplant.patientId && newImplant.toothNumber) {
+      const res = upsertPatientToothStateInList(
+        nextPatientsSnapshot,
+        newImplant.patientId,
+        newImplant.toothNumber,
+        'IMPLANT'
+      );
+      nextPatientsSnapshot = res.nextPatients;
+      updatedPatientForSync = res.updatedPatient;
+      if (updatedPatientForSync) {
+        idempotencyCacheRef.current.patients.set(updatedPatientForSync.id, updatedPatientForSync);
+      }
+    }
     latestStateRef.current = {
       ...latestStateRef.current,
+      patients: nextPatientsSnapshot,
       implantCases: [
         newImplant,
         ...latestStateRef.current.implantCases.filter((i) => i.id !== newImplant.id),
@@ -1741,7 +1888,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
     await syncDocEverywhere('implantCases', newImplant.id, newImplant);
 
-    let updatedPatientForSync: Patient | null = null;
     setState((prev) => {
       let nextPatients = prev.patients;
       if (newImplant.patientId && newImplant.toothNumber) {
@@ -1776,11 +1922,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
       stage,
       ...(nextStageDate !== undefined ? { nextStageDate } : {}),
     };
+    let updatedPatientForSync: Patient | null = null;
+    let nextPatientsSnapshot = latestStateRef.current.patients;
+    if (merged.patientId && merged.toothNumber) {
+      const res = upsertPatientToothStateInList(
+        nextPatientsSnapshot,
+        merged.patientId,
+        merged.toothNumber,
+        'IMPLANT'
+      );
+      nextPatientsSnapshot = res.nextPatients;
+      updatedPatientForSync = res.updatedPatient;
+      if (updatedPatientForSync) {
+        idempotencyCacheRef.current.patients.set(updatedPatientForSync.id, updatedPatientForSync);
+      }
+    }
     latestStateRef.current = {
       ...latestStateRef.current,
+      patients: nextPatientsSnapshot,
       implantCases: latestStateRef.current.implantCases.map((i) => (i.id === id ? merged : i)),
     };
-    let updatedPatientForSync: Patient | null = null;
     setState((prev) => {
       let nextPatients = prev.patients;
       if (merged.patientId && merged.toothNumber) {
@@ -1822,6 +1983,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= FINANCE TRANSACTIONS =================
   const addFinanceTransaction = async (transaction: Omit<FinanceTransaction, 'id' | 'createdAt'>) => {
+    const livePerms = resolvePermissionsFromState(latestStateRef.current);
+    const isClinicalTreatmentDebt =
+      transaction.type === 'DEBT' && Boolean(transaction.treatmentId) && livePerms.canRecordTreatments;
+    if (!livePerms.canViewFinance && !isClinicalTreatmentDebt) {
+      throw new Error('ثبت تراکنش مالی تنها برای کاربران دارای مجوز مالی امکان‌پذیر است.');
+    }
     const idemKey = transaction.idempotencyKey?.trim();
     if (idemKey) {
       const cached =
@@ -1865,6 +2032,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= CHEQUES =================
   const addCheque = async (chequeData: Omit<ChequeRecord, 'id' | 'createdAt'>) => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canViewFinance) {
+      throw new Error('ثبت چک صیادی و ضمانت تنها برای کاربران دارای مجوز مالی امکان‌پذیر است.');
+    }
     const idemKey = chequeData.idempotencyKey?.trim();
     if (idemKey) {
       const cached =
@@ -1928,6 +2098,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateChequeStatus = async (id: string, status: ChequeStatus) => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canViewFinance) {
+      throw new Error('تغییر وضعیت چک صیادی تنها برای کاربران دارای مجوز مالی امکان‌پذیر است.');
+    }
     const liveSnap = latestStateRef.current;
     const target = liveSnap.cheques.find((c) => c.id === id);
     if (!target) return;
@@ -1984,6 +2157,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateChequeReminder = (id: string, reminderDaysBefore: number, reminderEnabled: boolean) => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canViewFinance) return;
     const target = latestStateRef.current.cheques.find((c) => c.id === id);
     if (!target) return;
     const updated = { ...target, reminderDaysBefore: Math.max(0, Math.round(Number(reminderDaysBefore) || 0)), reminderEnabled };
@@ -2000,6 +2174,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= INSTALLMENT PLANS =================
   const addInstallmentPlan = async (input: AddInstallmentPlanInput) => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canViewFinance) {
+      throw new Error('تعریف طرح اقساط تنها برای کاربران دارای مجوز مالی امکان‌پذیر است.');
+    }
     const idemKey = input.idempotencyKey?.trim();
     if (idemKey) {
       const cached =
@@ -2126,6 +2303,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     itemId: string,
     method: 'CASH' | 'CARD' | 'TRANSFER' | 'CHEQUE'
   ) => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canViewFinance) {
+      throw new Error('ثبت پرداخت قسط تنها برای کاربران دارای مجوز مالی امکان‌پذیر است.');
+    }
     const liveSnap = latestStateRef.current;
     const plan = liveSnap.installmentPlans.find((p) => p.id === planId);
     if (!plan) return;
@@ -2202,6 +2382,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateInstallmentReminder = (planId: string, reminderDaysBefore: number) => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canViewFinance) return;
     const plan = latestStateRef.current.installmentPlans.find((p) => p.id === planId);
     if (!plan) return;
     const updatedPlan: InstallmentPlan = {
@@ -2224,6 +2405,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= DOCTOR PRODUCTION SHARE =================
   const addDoctorProfile = async (doctorData: Omit<DoctorProfile, 'id'>) => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageStaff) {
+      throw new Error('تعریف پروفایل پزشک تنها برای مدیر کلینیک مجاز است.');
+    }
     const newDoctor: DoctorProfile = { ...doctorData, id: `doc-${uuidv4().slice(0, 8)}` };
     latestStateRef.current = {
       ...latestStateRef.current,
@@ -2240,6 +2424,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateDoctorProfile = (id: string, updates: Partial<DoctorProfile>) => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageStaff) return;
     const liveSnap = latestStateRef.current;
     const existing = liveSnap.doctors.find((d) => d.id === id);
     if (!existing) return;
@@ -2312,7 +2497,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     recordData: Omit<TreatmentRecord, 'id' | 'calculatedDoctorShare' | 'createdAt'>,
     alsoAddPatientDebt = false
   ) => {
-    if (!canRecordTreatments) {
+    if (!resolvePermissionsFromState(latestStateRef.current).canRecordTreatments) {
       throw new Error('ثبت درمان بالینی فقط برای پزشک یا مدیر مجاز است.');
     }
     const liveSnap = latestStateRef.current;
@@ -2374,14 +2559,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (idemKey) {
       idempotencyCacheRef.current.treatments.set(idemKey, newRecord);
     }
-    // Synchronously reflect newRecord in latestStateRef so back-to-back tiered treatments in same tick see accurate production!
+    let updatedPatientForSync: Patient | null = null;
+    let nextPatientsSnapshot = latestStateRef.current.patients;
+    if (newRecord.patientId && newRecord.toothNumber) {
+      const pt = nextPatientsSnapshot.find((p) => p.id === newRecord.patientId);
+      const parsedTooth = parsePalmerTooth(newRecord.toothNumber);
+      const currentToothState = pt?.toothStates?.find(
+        (ts) => ts.toothNumber === (parsedTooth ? parsedTooth.canonical : newRecord.toothNumber)
+      );
+      const resolvedStatus = resolveToothStatusFromTreatment(
+        newRecord.category,
+        newRecord.title,
+        currentToothState?.status
+      );
+      const res = upsertPatientToothStateInList(
+        nextPatientsSnapshot,
+        newRecord.patientId,
+        newRecord.toothNumber,
+        resolvedStatus
+      );
+      nextPatientsSnapshot = res.nextPatients;
+      updatedPatientForSync = res.updatedPatient;
+      if (updatedPatientForSync) {
+        idempotencyCacheRef.current.patients.set(updatedPatientForSync.id, updatedPatientForSync);
+      }
+    }
+    // Synchronously reflect newRecord & updated toothState in latestStateRef
     latestStateRef.current = {
       ...latestStateRef.current,
+      patients: nextPatientsSnapshot,
       treatmentRecords: [newRecord, ...latestStateRef.current.treatmentRecords],
     };
 
     await syncDocEverywhere('treatmentRecords', newRecord.id, newRecord);
-    let updatedPatientForSync: Patient | null = null;
     setState((prev) => {
       let nextPatients = prev.patients;
       if (newRecord.patientId && newRecord.toothNumber) {
@@ -2435,7 +2645,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const addDoctorPayout = async (payoutData: Omit<DoctorPayout, 'id' | 'createdAt'>) => {
-    if (!canViewFinance) {
+    if (!resolvePermissionsFromState(latestStateRef.current).canViewFinance) {
       throw new Error('ثبت تسویه حساب پزشک فقط برای کاربران دارای مجوز مالی امکان‌پذیر است.');
     }
     const safeAmount = safeMoneyInt(payoutData.amount);
@@ -2582,7 +2792,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= SERVICES / TARIFFS =================
   const addServiceTariff = async (service: Omit<ServiceTariff, 'id'>) => {
-    if (!canEditPrices) {
+    if (!resolvePermissionsFromState(latestStateRef.current).canEditPrices) {
       throw new Error('ثبت و ویرایش تعرفه خدمات فقط برای مدیر یا کاربر دارای مجوز تعرفه امکان‌پذیر است.');
     }
     const created: ServiceTariff = {
@@ -2604,7 +2814,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateServiceTariff = (id: string, updates: Partial<ServiceTariff>) => {
-    if (!canEditPrices) return;
+    if (!resolvePermissionsFromState(latestStateRef.current).canEditPrices) return;
     const target = latestStateRef.current.services.find((s) => s.id === id);
     if (!target) return;
     const merged = { ...target, ...updates };
@@ -2617,7 +2827,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteServiceTariff = (id: string) => {
-    if (!canEditPrices) return;
+    if (!resolvePermissionsFromState(latestStateRef.current).canEditPrices) return;
     latestStateRef.current = {
       ...latestStateRef.current,
       services: latestStateRef.current.services.filter((s) => s.id !== id),
@@ -2680,7 +2890,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= STAFF / RBAC =================
   const addStaffMember = async (member: Omit<StaffMember, 'id' | 'createdAt'>) => {
-    if (!canManageStaff) {
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageStaff) {
       throw new Error('افزودن پرسنل و تعیین سطح دسترسی فقط برای مدیر کلینیک مجاز است.');
     }
     const created: StaffMember = {
@@ -2703,7 +2913,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const updateStaffMember = (id: string, updates: Partial<StaffMember>) => {
-    if (!canManageStaff) return;
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageStaff) return;
     const target = latestStateRef.current.staffMembers.find((s) => s.id === id);
     if (!target) return;
     const merged = { ...target, ...updates };
@@ -2719,7 +2929,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteStaffMember = (id: string) => {
-    if (!canManageStaff) return;
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageStaff) return;
     latestStateRef.current = {
       ...latestStateRef.current,
       staffMembers: latestStateRef.current.staffMembers.filter((s) => s.id !== id),
@@ -2730,7 +2940,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // ================= PERSONAL FINANCE =================
   const addPersonalFinanceItem = async (item: Omit<PersonalFinanceItem, 'id' | 'createdAt'>) => {
-    if (!canViewFinance) {
+    if (!resolvePermissionsFromState(latestStateRef.current).canViewFinance) {
       throw new Error('دسترسی غیرمجاز: ثبت امور مالی شخصی تنها برای مدیر مجاز است.');
     }
     const created: PersonalFinanceItem = {
@@ -2755,7 +2965,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const payPersonalFinanceInstallment = (id: string, amount?: number) => {
-    if (!canViewFinance) return;
+    if (!resolvePermissionsFromState(latestStateRef.current).canViewFinance) return;
     const target = latestStateRef.current.personalFinance.find((i) => i.id === id);
     if (!target) return;
     const payAmt = Math.max(0, amount ?? target.monthlyInstallment ?? target.remainingAmount);
@@ -2778,7 +2988,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const deletePersonalFinanceItem = (id: string) => {
-    if (!canViewFinance) return;
+    if (!resolvePermissionsFromState(latestStateRef.current).canViewFinance) return;
     latestStateRef.current = {
       ...latestStateRef.current,
       personalFinance: latestStateRef.current.personalFinance.filter((i) => i.id !== id),
@@ -2889,7 +3099,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // ================= BACKUP & CLOUD SYNC =================
   const exportBackupJson = () => {
     const snap = latestStateRef.current;
-    const data = {
+    const data: Record<string, any> = {
       patients: snap.patients,
       doctors: snap.doctors,
       appointments: snap.appointments,
@@ -2912,6 +3122,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       patientImages: snap.patientImages,
       waitlist: snap.waitlist,
     };
+    if (snap.driveBackupPolicy?.includeAuditLogInSnapshot !== false) {
+      data.driveBackupPolicy = snap.driveBackupPolicy;
+      data.driveAuditLogs = snap.driveAuditLogs;
+    }
     const payload = {
       app: 'MinaDental',
       version: 3,
@@ -2923,7 +3137,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const importBackupJson = (jsonText: string): { ok: boolean; error?: string } => {
-    if (!canManageStaff) {
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageStaff) {
       return { ok: false, error: 'بازیابی اطلاعات تنها برای مدیر کلینیک مجاز است.' };
     }
     try {
@@ -2967,30 +3181,45 @@ export function AppProvider({ children }: { children: ReactNode }) {
         idempotencyCacheRef.current.patients.set(p.id, p);
       });
 
-      setState((prev) => ({
-        ...prev,
+      // Audit logs are strictly append-only even across restores (zero audit tampering)
+      const incomingAuditLogs: DriveAuditEntry[] = Array.isArray(data.driveAuditLogs)
+        ? data.driveAuditLogs
+        : [];
+      const mergedAuditMap = new Map<string, DriveAuditEntry>();
+      [...latestStateRef.current.driveAuditLogs, ...incomingAuditLogs].forEach((entry) => {
+        if (entry?.id) mergedAuditMap.set(entry.id, entry);
+      });
+      const mergedAuditLogs = Array.from(mergedAuditMap.values())
+        .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+        .slice(0, 500);
+
+      const nextState = {
+        ...latestStateRef.current,
         patients: data.patients,
-        doctors: Array.isArray(data.doctors) ? data.doctors : prev.doctors,
-        appointments: Array.isArray(data.appointments) ? data.appointments : prev.appointments,
-        treatmentRecords: Array.isArray(data.treatmentRecords) ? data.treatmentRecords : prev.treatmentRecords,
-        doctorPayouts: Array.isArray(data.doctorPayouts) ? data.doctorPayouts : prev.doctorPayouts,
-        cheques: Array.isArray(data.cheques) ? data.cheques : prev.cheques,
-        installmentPlans: Array.isArray(data.installmentPlans) ? data.installmentPlans : prev.installmentPlans,
-        financeTransactions: Array.isArray(data.financeTransactions) ? data.financeTransactions : prev.financeTransactions,
-        customReminders: Array.isArray(data.customReminders) ? data.customReminders : prev.customReminders,
-        reminderSettings: data.reminderSettings ? { ...prev.reminderSettings, ...data.reminderSettings } : prev.reminderSettings,
-        labOrders: Array.isArray(data.labOrders) ? data.labOrders : prev.labOrders,
-        labDirectory: Array.isArray(data.labDirectory) ? data.labDirectory : prev.labDirectory,
-        implantCases: Array.isArray(data.implantCases) ? data.implantCases : prev.implantCases,
-        inventoryItems: Array.isArray(data.inventoryItems) ? data.inventoryItems : prev.inventoryItems,
-        services: Array.isArray(data.services) ? data.services : prev.services,
-        staffMembers: Array.isArray(data.staffMembers) ? data.staffMembers : prev.staffMembers,
-        personalFinance: Array.isArray(data.personalFinance) ? data.personalFinance : prev.personalFinance,
-        campaigns: Array.isArray(data.campaigns) ? data.campaigns : prev.campaigns,
-        insurances: Array.isArray(data.insurances) ? data.insurances : prev.insurances,
-        patientImages: Array.isArray(data.patientImages) ? data.patientImages : prev.patientImages,
-        waitlist: Array.isArray(data.waitlist) ? data.waitlist : prev.waitlist,
-      }));
+        doctors: Array.isArray(data.doctors) ? data.doctors : latestStateRef.current.doctors,
+        appointments: Array.isArray(data.appointments) ? data.appointments : latestStateRef.current.appointments,
+        treatmentRecords: Array.isArray(data.treatmentRecords) ? data.treatmentRecords : latestStateRef.current.treatmentRecords,
+        doctorPayouts: Array.isArray(data.doctorPayouts) ? data.doctorPayouts : latestStateRef.current.doctorPayouts,
+        cheques: Array.isArray(data.cheques) ? data.cheques : latestStateRef.current.cheques,
+        installmentPlans: Array.isArray(data.installmentPlans) ? data.installmentPlans : latestStateRef.current.installmentPlans,
+        financeTransactions: Array.isArray(data.financeTransactions) ? data.financeTransactions : latestStateRef.current.financeTransactions,
+        customReminders: Array.isArray(data.customReminders) ? data.customReminders : latestStateRef.current.customReminders,
+        reminderSettings: data.reminderSettings ? { ...latestStateRef.current.reminderSettings, ...data.reminderSettings } : latestStateRef.current.reminderSettings,
+        labOrders: Array.isArray(data.labOrders) ? data.labOrders : latestStateRef.current.labOrders,
+        labDirectory: Array.isArray(data.labDirectory) ? data.labDirectory : latestStateRef.current.labDirectory,
+        implantCases: Array.isArray(data.implantCases) ? data.implantCases : latestStateRef.current.implantCases,
+        inventoryItems: Array.isArray(data.inventoryItems) ? data.inventoryItems : latestStateRef.current.inventoryItems,
+        services: Array.isArray(data.services) ? data.services : latestStateRef.current.services,
+        staffMembers: Array.isArray(data.staffMembers) ? data.staffMembers : latestStateRef.current.staffMembers,
+        personalFinance: Array.isArray(data.personalFinance) ? data.personalFinance : latestStateRef.current.personalFinance,
+        campaigns: Array.isArray(data.campaigns) ? data.campaigns : latestStateRef.current.campaigns,
+        insurances: Array.isArray(data.insurances) ? data.insurances : latestStateRef.current.insurances,
+        patientImages: Array.isArray(data.patientImages) ? data.patientImages : latestStateRef.current.patientImages,
+        waitlist: Array.isArray(data.waitlist) ? data.waitlist : latestStateRef.current.waitlist,
+        driveAuditLogs: mergedAuditLogs,
+      };
+      latestStateRef.current = nextState;
+      setState(nextState);
       return { ok: true };
     } catch {
       return { ok: false, error: 'خطا در خواندن فایل JSON پشتیبان.' };
@@ -3033,6 +3262,466 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     setState((prev) => ({ ...prev, lastCloudSyncAt: new Date().toISOString() }));
     return { ok: true, syncedCount };
+  };
+
+  // ================= GOOGLE DRIVE IMMUTABLE BACKUP & AUDIT (MANAGER-ONLY) =================
+  const appendDriveAudit = (
+    action: DriveAuditEntry['action'],
+    outcome: DriveAuditEntry['outcome'],
+    targetId: string,
+    details: string,
+    checksum?: string
+  ) => {
+    const actor = latestStateRef.current.currentUser;
+    const entry: DriveAuditEntry = {
+      id: `DRA-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      timestamp: new Date().toISOString(),
+      actorId: actor?.id || 'unknown',
+      actorName: actor?.name || 'کاربر کلینیک',
+      actorRole: actor?.role || 'SECRETARY',
+      actorEmail: actor?.email,
+      action,
+      targetId,
+      checksum,
+      outcome,
+      details,
+    };
+    const nextLogs = [entry, ...(latestStateRef.current.driveAuditLogs || [])].slice(0, 500);
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      driveAuditLogs: nextLogs,
+    };
+    setState((prev) => ({
+      ...prev,
+      driveAuditLogs: [entry, ...(prev.driveAuditLogs || []).filter((l) => l.id !== entry.id)].slice(0, 500),
+    }));
+  };
+
+  const driveUploadLockRef = useRef(false);
+
+  const triggerGoogleDriveBackupNow = async (
+    mode: 'REALTIME' | 'SCHEDULED' | 'MANUAL' = 'MANUAL'
+  ): Promise<{ ok: boolean; snapshot?: DriveSnapshotMetadata; error?: string }> => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageStaff) {
+      appendDriveAudit(
+        'DRIVE_RBAC_DENIED',
+        'DENIED',
+        'drive-backup',
+        'تلاش غیرمجاز کاربر غیردسترسی مدیر برای تهیه نسخه پشتیبان گوگل درایو'
+      );
+      return { ok: false, error: 'پشتیبان‌گیری گوگل درایو تنها برای مدیر کلینیک مجاز است.' };
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      latestStateRef.current = { ...latestStateRef.current, drivePendingOfflineSnapshot: true };
+      setState((prev) => ({ ...prev, drivePendingOfflineSnapshot: true }));
+      const msg = 'اتصال اینترنت قطع است؛ تغییرها علامت‌گذاری شد و به محض اتصال در گوگل درایو ذخیره می‌شود.';
+      setDriveLastError(msg);
+      return { ok: false, error: msg };
+    }
+    const session = getDriveMemorySession();
+    if (!session.accessToken) {
+      latestStateRef.current = { ...latestStateRef.current, drivePendingOfflineSnapshot: true };
+      setState((prev) => ({ ...prev, drivePendingOfflineSnapshot: true }));
+      const msg = 'ابتدا با دکمه رسمی گوگل به حساب Google Drive متصل شوید.';
+      setDriveLastError(msg);
+      return { ok: false, error: msg };
+    }
+    if (driveUploadLockRef.current) {
+      return { ok: false, error: 'یک عملیات پشتیبان‌گیری گوگل درایو هم‌اکنون در حال اجرا است.' };
+    }
+
+    driveUploadLockRef.current = true;
+    setDriveSyncing(true);
+    setDriveLastError(null);
+    try {
+      const jsonText = exportBackupJson();
+      const snapshot = await uploadImmutableDriveSnapshot({
+        accessToken: session.accessToken,
+        folderName: latestStateRef.current.driveBackupPolicy.folderName,
+        backupJsonText: jsonText,
+        mode,
+        actorEmail: session.accountEmail || latestStateRef.current.currentUser?.email,
+      });
+
+      latestStateRef.current = {
+        ...latestStateRef.current,
+        drivePendingOfflineSnapshot: false,
+        lastDriveBackupAt: snapshot.createdTime,
+        lastDriveBackupFileId: snapshot.id,
+        lastDriveBackupFileName: snapshot.name,
+        lastDriveBackupChecksum: snapshot.checksum,
+      };
+      setState((prev) => ({
+        ...prev,
+        drivePendingOfflineSnapshot: false,
+        lastDriveBackupAt: snapshot.createdTime,
+        lastDriveBackupFileId: snapshot.id,
+        lastDriveBackupFileName: snapshot.name,
+        lastDriveBackupChecksum: snapshot.checksum,
+      }));
+      setDriveSnapshots((prev) => [snapshot, ...prev.filter((s) => s.id !== snapshot.id)].slice(0, 50));
+      appendDriveAudit(
+        'DRIVE_BACKUP_UPLOAD',
+        'SUCCESS',
+        snapshot.id,
+        `ثبت نسخه پشتیبان تغییرناپذیر (${mode}) در گوگل درایو: ${snapshot.name}`,
+        snapshot.checksum
+      );
+      return { ok: true, snapshot };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'خطا در آپلود نسخه پشتیبان گوگل درایو.';
+      setDriveLastError(msg);
+      setDriveSessionVersion((v) => v + 1);
+      latestStateRef.current = { ...latestStateRef.current, drivePendingOfflineSnapshot: true };
+      setState((prev) => ({ ...prev, drivePendingOfflineSnapshot: true }));
+      appendDriveAudit('DRIVE_BACKUP_UPLOAD', 'ERROR', 'drive-backup', msg);
+      return { ok: false, error: msg };
+    } finally {
+      driveUploadLockRef.current = false;
+      setDriveSyncing(false);
+    }
+  };
+
+  const refreshGoogleDriveSnapshots = async (): Promise<{
+    ok: boolean;
+    snapshots: DriveSnapshotMetadata[];
+    error?: string;
+  }> => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageStaff) {
+      appendDriveAudit(
+        'DRIVE_RBAC_DENIED',
+        'DENIED',
+        'drive-snapshots',
+        'تلاش غیرمجاز برای مشاهده فهرست نسخه‌های پشتیبان گوگل درایو'
+      );
+      return { ok: false, snapshots: [], error: 'دسترسی به تاریخچه گوگل درایو فقط برای مدیر کلینیک است.' };
+    }
+    const session = getDriveMemorySession();
+    if (!session.accessToken) {
+      return { ok: false, snapshots: [], error: 'برای مشاهده نسخه‌ها ابتدا با گوگل متصل شوید.' };
+    }
+    setDriveSyncing(true);
+    try {
+      const res = await listDriveSnapshots(
+        session.accessToken,
+        latestStateRef.current.driveBackupPolicy.folderName
+      );
+      setDriveSnapshots(res.snapshots);
+      const activity = await fetchDriveActivityAudit(session.accessToken, res.folderId);
+      setRemoteDriveActivity(activity);
+      setDriveLastError(null);
+      return { ok: true, snapshots: res.snapshots };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'خطا در دریافت فهرست نسخه‌های گوگل درایو.';
+      setDriveLastError(msg);
+      setDriveSessionVersion((v) => v + 1);
+      return { ok: false, snapshots: [], error: msg };
+    } finally {
+      setDriveSyncing(false);
+    }
+  };
+
+  const connectGoogleDriveBackup = async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageStaff) {
+      appendDriveAudit(
+        'DRIVE_RBAC_DENIED',
+        'DENIED',
+        'drive-oauth',
+        'تلاش غیرمجاز کاربر غیرمدیر برای اتصال گوگل درایو'
+      );
+      return { ok: false, error: 'اتصال گوگل درایو فقط توسط مدیر کلینیک مجاز است.' };
+    }
+    const res = await connectGoogleDriveSession(latestStateRef.current.driveBackupPolicy);
+    setDriveSessionVersion((v) => v + 1);
+    if (!res.ok) {
+      setDriveLastError(res.error || 'اتصال گوگل درایو برقرار نشد.');
+      appendDriveAudit(
+        'DRIVE_AUTH_CONNECT',
+        'ERROR',
+        'drive-oauth',
+        res.error || 'خطای اتصال گوگل درایو'
+      );
+      return { ok: false, error: res.error };
+    }
+    setDriveLastError(null);
+    appendDriveAudit(
+      'DRIVE_AUTH_CONNECT',
+      'SUCCESS',
+      res.accountEmail || 'google-drive',
+      `اتصال ایمن گوگل درایو برقرار شد (نشست حافظه موقت؛ بدون ذخیره توکن)`
+    );
+    await refreshGoogleDriveSnapshots();
+    if (latestStateRef.current.drivePendingOfflineSnapshot) {
+      await triggerGoogleDriveBackupNow('REALTIME');
+    }
+    return { ok: true };
+  };
+
+  const disconnectGoogleDriveBackup = () => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageStaff) return;
+    const prevEmail = getDriveMemorySession().accountEmail;
+    clearDriveMemorySession();
+    setDriveSessionVersion((v) => v + 1);
+    appendDriveAudit(
+      'DRIVE_AUTH_DISCONNECT',
+      'SUCCESS',
+      prevEmail || 'google-drive',
+      'نشست گوگل درایو با پاک‌سازی کامل توکن از حافظه قطع شد'
+    );
+  };
+
+  const updateDriveBackupPolicy = (
+    updates: Partial<DriveBackupPolicy>
+  ): { ok: boolean; error?: string } => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageStaff) {
+      appendDriveAudit(
+        'DRIVE_RBAC_DENIED',
+        'DENIED',
+        'drive-policy',
+        'تلاش غیرمجاز برای تغییر تنظیمات و سیاست بکاپ گوگل درایو'
+      );
+      return { ok: false, error: 'سفارشی‌سازی تنظیمات گوگل درایو تنها توسط مدیر مجاز است.' };
+    }
+    const nextPolicy = sanitizeDrivePolicyPatch(
+      latestStateRef.current.driveBackupPolicy,
+      updates,
+      latestStateRef.current.currentUser?.name
+    );
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      driveBackupPolicy: nextPolicy,
+    };
+    setState((prev) => ({
+      ...prev,
+      driveBackupPolicy: nextPolicy,
+    }));
+    appendDriveAudit(
+      'DRIVE_POLICY_UPDATE',
+      'SUCCESS',
+      nextPolicy.folderName,
+      `به‌روزرسانی سیاست بکاپ: فعال=${nextPolicy.enabled ? 'بله' : 'خیر'} | حالت=${nextPolicy.mode} | قفل ضدحذف=فعال`
+    );
+    return { ok: true };
+  };
+
+  const restoreFromGoogleDriveSnapshot = async (
+    fileId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!resolvePermissionsFromState(latestStateRef.current).canManageStaff) {
+      appendDriveAudit(
+        'DRIVE_RBAC_DENIED',
+        'DENIED',
+        fileId,
+        'تلاش غیرمجاز کاربر غیرمدیر برای بازیابی نسخه گوگل درایو'
+      );
+      return { ok: false, error: 'بازیابی نسخه گوگل درایو تنها برای مدیر کلینیک مجاز است.' };
+    }
+    const session = getDriveMemorySession();
+    if (!session.accessToken) {
+      return { ok: false, error: 'ابتدا به حساب گوگل درایو متصل شوید.' };
+    }
+    setDriveSyncing(true);
+    try {
+      const verified = await downloadAndVerifyDriveSnapshot(session.accessToken, fileId);
+      if (!verified.ok || !verified.jsonText) {
+        appendDriveAudit(
+          'DRIVE_BACKUP_VERIFY',
+          'ERROR',
+          fileId,
+          verified.error || 'خطا در راستی‌آزمایی بکاپ گوگل درایو'
+        );
+        return { ok: false, error: verified.error || 'فایل بکاپ معتبر نیست.' };
+      }
+
+      appendDriveAudit(
+        'DRIVE_BACKUP_VERIFY',
+        'SUCCESS',
+        fileId,
+        'امضای یکپارچگی بکاپ گوگل درایو با موفقیت تأیید شد',
+        verified.checksum
+      );
+
+      // Zero-deletion safeguard: capture a pre-restore safety snapshot locally and on Drive BEFORE applying restore
+      if (latestStateRef.current.driveBackupPolicy.preRestoreSafetySnapshot !== false) {
+        const preRestoreJson = exportBackupJson();
+        const safeLocal = savePreRestoreSafetySnapshot(
+          preRestoreJson,
+          `پیش از بازیابی فایل ${fileId}`
+        );
+        let remoteSafetyId = safeLocal.id;
+        try {
+          const uploadedSafety = await uploadImmutableDriveSnapshot({
+            accessToken: session.accessToken,
+            folderName: latestStateRef.current.driveBackupPolicy.folderName,
+            backupJsonText: preRestoreJson,
+            mode: 'PRE_RESTORE_SAFETY',
+            actorEmail: session.accountEmail || latestStateRef.current.currentUser?.email,
+          });
+          remoteSafetyId = uploadedSafety.id;
+          setDriveSnapshots((prev) => [uploadedSafety, ...prev.filter((s) => s.id !== uploadedSafety.id)].slice(0, 50));
+        } catch {
+          // Local safety snapshot is already secured even if remote safety upload fails
+        }
+        appendDriveAudit(
+          'DRIVE_BACKUP_PRE_RESTORE_SAFETY',
+          'SUCCESS',
+          remoteSafetyId,
+          `ذخیره خودکار نسخه ایمنی پیش از بازیابی (${safeLocal.id})`,
+          safeLocal.checksum
+        );
+      }
+
+      const applied = importBackupJson(verified.jsonText);
+      if (!applied.ok) {
+        appendDriveAudit(
+          'DRIVE_BACKUP_RESTORE',
+          'ERROR',
+          fileId,
+          applied.error || 'خطا در اعمال داده‌های بازیابی'
+        );
+        return { ok: false, error: applied.error };
+      }
+
+      appendDriveAudit(
+        'DRIVE_BACKUP_RESTORE',
+        'SUCCESS',
+        fileId,
+        `بازیابی کامل کلینیک از نسخه تغییرناپذیر گوگل درایو (${fileId}) انجام شد`,
+        verified.checksum
+      );
+      setDriveLastError(null);
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'خطای غیرمنتظره در بازیابی از گوگل درایو.';
+      setDriveLastError(msg);
+      return { ok: false, error: msg };
+    } finally {
+      setDriveSyncing(false);
+    }
+  };
+
+  // Real-time debounced & offline-reconnect Drive auto-backup watcher
+  const lastClinicalFingerprintRef = useRef<string | null>(null);
+  const clinicalDataFingerprint = computeBackupChecksum({
+    patients: state.patients,
+    doctors: state.doctors,
+    appointments: state.appointments,
+    treatmentRecords: state.treatmentRecords,
+    doctorPayouts: state.doctorPayouts,
+    cheques: state.cheques,
+    installmentPlans: state.installmentPlans,
+    financeTransactions: state.financeTransactions,
+    customReminders: state.customReminders,
+    reminderSettings: state.reminderSettings,
+    labOrders: state.labOrders,
+    labDirectory: state.labDirectory,
+    implantCases: state.implantCases,
+    inventoryItems: state.inventoryItems,
+    services: state.services,
+    staffMembers: state.staffMembers,
+    personalFinance: state.personalFinance,
+    campaigns: state.campaigns,
+    insurances: state.insurances,
+    patientImages: state.patientImages,
+    waitlist: state.waitlist,
+  });
+
+  useEffect(() => {
+    if (lastClinicalFingerprintRef.current === null) {
+      lastClinicalFingerprintRef.current = clinicalDataFingerprint;
+      return;
+    }
+    if (lastClinicalFingerprintRef.current === clinicalDataFingerprint) {
+      return;
+    }
+    lastClinicalFingerprintRef.current = clinicalDataFingerprint;
+
+    if (!state.driveBackupPolicy.enabled || !canManageStaff) return;
+
+    const session = getDriveMemorySession();
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (isOffline || !session.accessToken) {
+      if (!latestStateRef.current.drivePendingOfflineSnapshot) {
+        latestStateRef.current = { ...latestStateRef.current, drivePendingOfflineSnapshot: true };
+        setState((prev) => ({ ...prev, drivePendingOfflineSnapshot: true }));
+      }
+      return;
+    }
+
+    if (state.driveBackupPolicy.mode !== 'REALTIME_DEBOUNCED') {
+      if (!latestStateRef.current.drivePendingOfflineSnapshot) {
+        latestStateRef.current = { ...latestStateRef.current, drivePendingOfflineSnapshot: true };
+        setState((prev) => ({ ...prev, drivePendingOfflineSnapshot: true }));
+      }
+      return;
+    }
+
+    const delayMs = Math.max(3, state.driveBackupPolicy.debounceSeconds || 8) * 1000;
+    const timer = window.setTimeout(() => {
+      void triggerGoogleDriveBackupNow('REALTIME');
+    }, delayMs);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    clinicalDataFingerprint,
+    state.driveBackupPolicy.enabled,
+    state.driveBackupPolicy.mode,
+    state.driveBackupPolicy.debounceSeconds,
+    canManageStaff,
+  ]);
+
+  // Interval scheduled Drive backup & online-reconnect flush
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnlineDriveFlush = () => {
+      if (
+        latestStateRef.current.driveBackupPolicy.enabled &&
+        latestStateRef.current.drivePendingOfflineSnapshot &&
+        canManageStaff &&
+        getDriveMemorySession().accessToken
+      ) {
+        void triggerGoogleDriveBackupNow('REALTIME');
+      }
+    };
+    window.addEventListener('online', handleOnlineDriveFlush);
+
+    let intervalId: number | undefined;
+    if (
+      state.driveBackupPolicy.enabled &&
+      state.driveBackupPolicy.mode === 'INTERVAL' &&
+      canManageStaff
+    ) {
+      const intervalMs = Math.max(1, state.driveBackupPolicy.intervalMinutes || 15) * 60 * 1000;
+      intervalId = window.setInterval(() => {
+        if (getDriveMemorySession().accessToken && navigator.onLine !== false) {
+          void triggerGoogleDriveBackupNow('SCHEDULED');
+        }
+      }, intervalMs);
+    }
+
+    return () => {
+      window.removeEventListener('online', handleOnlineDriveFlush);
+      if (intervalId !== undefined) window.clearInterval(intervalId);
+    };
+  }, [
+    state.driveBackupPolicy.enabled,
+    state.driveBackupPolicy.mode,
+    state.driveBackupPolicy.intervalMinutes,
+    canManageStaff,
+    driveSessionVersion,
+  ]);
+
+  const liveDriveSession = getDriveMemorySession();
+  const driveStatus: DriveSyncStatus = {
+    connected: Boolean(liveDriveSession.accessToken),
+    accountEmail: liveDriveSession.accountEmail,
+    syncing: driveSyncing,
+    pendingOfflineSnapshot: Boolean(state.drivePendingOfflineSnapshot),
+    lastBackupAt: state.lastDriveBackupAt || null,
+    lastBackupFileId: state.lastDriveBackupFileId || null,
+    lastBackupFileName: state.lastDriveBackupFileName || null,
+    lastChecksum: state.lastDriveBackupChecksum || null,
+    lastError: driveLastError,
   };
 
   return (
@@ -3105,6 +3794,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         exportBackupJson,
         importBackupJson,
         syncAllToCloudSql,
+        driveStatus,
+        driveSnapshots,
+        remoteDriveActivity,
+        connectGoogleDriveBackup,
+        disconnectGoogleDriveBackup,
+        updateDriveBackupPolicy,
+        triggerGoogleDriveBackupNow,
+        refreshGoogleDriveSnapshots,
+        restoreFromGoogleDriveSnapshot,
       }}
     >
       {children}
