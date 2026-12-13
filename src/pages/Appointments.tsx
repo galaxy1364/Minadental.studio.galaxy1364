@@ -968,160 +968,55 @@ export default function Appointments() {
                   <div
                     key={appt.id}
                     data-testid={`appointment-card-${appt.id}`}
-                    className="group flex flex-col bg-white dark:bg-gray-800 rounded-2xl shadow-2xs ring-1 ring-gray-900/5 dark:ring-gray-100/10 hover:shadow-md transition-all cursor-pointer overflow-hidden"
+                    className="group flex flex-col bg-white dark:bg-gray-800 rounded-2xl shadow-sm ring-1 ring-gray-900/5 dark:ring-gray-100/10 hover:shadow-md transition-all cursor-pointer overflow-hidden relative border-r-4"
+                    style={{
+                      borderRightColor: appt.unitId === 'BLUE' ? '#3b82f6' : appt.unitId === 'YELLOW' ? '#eab308' : appt.unitId === 'PURPLE' ? '#a855f7' : '#94a3b8'
+                    }}
                     onClick={() => {
                       triggerHaptic('light');
                       setExpandedApptId(isExpanded ? null : appt.id);
                     }}
                   >
-                    <div className="flex items-center justify-between gap-2 p-2.5">
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        {/* Time & Unit Indicator */}
-                        <div className="flex flex-col items-center justify-center w-13 bg-sky-50/80 dark:bg-gray-700/60 rounded-xl py-1.5 border border-sky-100 dark:border-gray-700 shrink-0">
-                          <span className="text-xs font-black text-sky-950 dark:text-white font-mono tabular-nums">
-                            {toPersianDigits(time)}
-                          </span>
-                          <span className="text-[9px] font-bold text-gray-500 dark:text-gray-400">
-                            {toPersianDigits(appt.durationMinutes)}د
-                          </span>
+                    {/* Top Header Row of Card: Time & Tracking Code (Right) vs Status & Unit (Left) */}
+                    <div className="flex items-center justify-between px-3.5 pt-3 pb-2 border-b border-gray-100 dark:border-gray-700/60 bg-gray-50/50 dark:bg-gray-900/30">
+                      <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1 bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 px-2.5 py-1 rounded-xl text-xs font-black font-mono">
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>{toPersianDigits(time)}</span>
+                          <span className="text-[10px] opacity-75">({toPersianDigits(appt.durationMinutes)} دقیقه)</span>
                         </div>
-
-                        <div className="flex flex-col min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <Link
-                              to={patient ? `/patients/${patient.id}` : '#'}
-                              onClick={(e) => e.stopPropagation()}
-                              className="font-black text-xs sm:text-sm text-gray-900 dark:text-white truncate hover:text-sky-600 transition-colors flex items-center gap-1.5"
-                            >
-                              {patient
-                                ? `${patient.firstName} ${patient.lastName}`
-                                : appt.tempPatient
-                                  ? `${appt.tempPatient.firstName} ${appt.tempPatient.lastName} (موقت)`
-                                  : 'بیمار ناشناس'}
-                            </Link>
-
-                            {/* Medical Safety Alert Badge */}
-                            {medicalFlags.length > 0 && (
-                              <span
-                                data-testid={`appt-medical-alert-${appt.id}`}
-                                className="inline-flex items-center gap-0.5 text-[10px] font-bold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 px-1.5 py-0.5 rounded-md border border-red-200 dark:border-red-800/50"
-                                title={`هشدار پزشکی: ${medicalFlags.join('، ')}`}
-                              >
-                                <AlertTriangle className="w-3 h-3 text-red-600 shrink-0" />
-                                <span>حساسیت پزشکی</span>
-                              </span>
-                            )}
-
-                            {/* Financial Debt Badge (Strictly Gated by canViewFinance) */}
-                            {canViewFinance && patientDebt > 0 && (
-                              <span
-                                data-testid={`appt-debt-badge-${appt.id}`}
-                                className="text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 px-1.5 py-0.5 rounded-md border border-rose-200/70 dark:border-rose-800/40 tabular-nums"
-                              >
-                                مانده بدهی: {toPersianDigits(patientDebt.toLocaleString())} ت
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Clean Metadata Line: Procedure · Doctor · Unit · Tracking Code · Phone */}
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400 mt-1">
-                            <span className="font-bold text-gray-700 dark:text-gray-300">{appt.type}</span>
-                            <span aria-hidden="true">·</span>
-                            <span
-                              data-testid={`appt-doctor-badge-${appt.id}`}
-                              className="text-sky-700 dark:text-sky-300 font-bold"
-                            >
-                              {doctor?.name || 'پزشک شیفت'}
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span>{unitNames[appt.unitId] || appt.unitId}</span>
-                            {appt.trackingCode && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span dir="ltr" className="font-mono font-bold text-sky-700 dark:text-sky-300">
-                                  {appt.trackingCode}
-                                </span>
-                              </>
-                            )}
-                            {(patient?.mobile || appt.tempPatient?.mobile) && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span dir="ltr" className="font-mono tabular-nums">
-                                  {toPersianDigits(patient?.mobile || appt.tempPatient?.mobile || '')}
-                                </span>
-                              </>
-                            )}
-                          </div>
-                        </div>
+                        {appt.trackingCode && (
+                          <span dir="ltr" className="text-[11px] font-mono font-bold text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800 px-2 py-0.5 rounded-md">
+                            {appt.trackingCode}
+                          </span>
+                        )}
                       </div>
 
-                      {/* Right Action Cluster: 1-Click Reschedule + 1-Click Palmer Chart + 1-Click Next Stage + Status */}
-                      <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          data-testid={`appt-reschedule-btn-${appt.id}`}
-                          onClick={() => {
-                            triggerHaptic('light');
-                            setPendingWaitlistId(null);
-                            setEditingAppointment(appt);
-                            setModalInitialPatientId(appt.patientId || null);
-                            setModalInitialCallerPhone(appt.tempPatient?.mobile || '');
-                            setPrefilledSlot({ unitId: appt.unitId, time });
-                            setIsModalOpen(true);
-                          }}
-                          className="tactile-key inline-flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-100 hover:bg-sky-50 dark:bg-gray-700 dark:hover:bg-sky-900/40 text-slate-700 dark:text-slate-200 text-[10px] font-bold transition-colors"
-                          title="تغییر سریع ساعت یا روز نوبت با غربیلک"
-                        >
-                          <Clock className="w-3 h-3 text-sky-600" />
-                          <span className="hidden sm:inline">تغییر ساعت</span>
-                        </button>
-
-                        {patient && (
-                          <Link
-                            to={`/treatments?patientId=${patient.id}`}
-                            data-testid={`appt-chart-link-${appt.id}`}
-                            onClick={() => triggerHaptic('light')}
-                            className="tactile-key hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold transition-colors"
-                            title="ورود مستقیم به چارت پالمر بیمار"
-                          >
-                            <Stethoscope className="w-3.5 h-3.5" />
-                            <span>چارت درمان</span>
-                          </Link>
-                        )}
-
-                        {nextTransition && (
-                          <button
-                            type="button"
-                            data-testid={`appt-next-stage-btn-${appt.id}`}
-                            onClick={() => handleAdvanceStatus(appt.id, nextTransition.nextStatus)}
-                            className="tactile-key inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold shadow-2xs transition-all"
-                          >
-                            <span>{nextTransition.label}</span>
-                            <ArrowLeft className="w-3 h-3" />
-                          </button>
-                        )}
-
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-bold text-gray-600 dark:text-gray-300 bg-white dark:bg-gray-800 px-2.5 py-1 rounded-xl border border-gray-200/80 dark:border-gray-700">
+                          {unitNames[appt.unitId] || appt.unitId}
+                        </span>
                         <span
                           className={cn(
-                            'px-2 py-1 text-[10px] font-bold rounded-lg flex items-center gap-1',
+                            'px-2.5 py-1 text-[11px] font-black rounded-xl flex items-center gap-1 shadow-2xs',
                             appt.status === 'BOOKED'
-                              ? 'bg-amber-100 text-amber-800'
+                              ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200'
                               : appt.status === 'CONFIRMED'
-                                ? 'bg-blue-100 text-blue-800'
+                                ? 'bg-blue-100 text-blue-900 dark:bg-blue-950/60 dark:text-blue-200'
                                 : appt.status === 'ARRIVED'
-                                  ? 'bg-teal-100 text-teal-800'
+                                  ? 'bg-teal-100 text-teal-900 dark:bg-teal-950/60 dark:text-teal-200'
                                   : appt.status === 'IN_UNIT'
-                                    ? 'bg-purple-100 text-purple-800'
+                                    ? 'bg-purple-100 text-purple-900 dark:bg-purple-950/60 dark:text-purple-200'
                                     : appt.status === 'TREATED'
-                                      ? 'bg-emerald-100 text-emerald-800'
+                                      ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200'
                                       : appt.status === 'PENDING_PAYMENT'
-                                        ? 'bg-orange-100 text-orange-800'
+                                        ? 'bg-orange-100 text-orange-900 dark:bg-orange-950/60 dark:text-orange-200'
                                         : appt.status === 'COMPLETED'
-                                          ? 'bg-gray-200 text-gray-700'
-                                          : 'bg-red-100 text-red-700'
+                                          ? 'bg-gray-200 text-gray-800 dark:bg-gray-700 dark:text-gray-200'
+                                          : 'bg-rose-100 text-rose-900 dark:bg-rose-950/60 dark:text-rose-200'
                           )}
                         >
-                          {appt.status === 'COMPLETED' && <CheckCircle2 className="w-3 h-3" />}
+                          {appt.status === 'COMPLETED' && <CheckCircle2 className="w-3.5 h-3.5" />}
                           {appt.status === 'BOOKED'
                             ? 'در انتظار'
                             : appt.status === 'CONFIRMED'
@@ -1142,91 +1037,188 @@ export default function Appointments() {
                                             ? 'عدم حضور'
                                             : appt.status}
                         </span>
-
-                        <div
-                          className={cn(
-                            'w-1.5 h-7 rounded-full',
-                            appt.unitId === 'BLUE'
-                              ? 'bg-blue-500'
-                              : appt.unitId === 'YELLOW'
-                                ? 'bg-yellow-500'
-                                : appt.unitId === 'PURPLE'
-                                  ? 'bg-purple-500'
-                                  : 'bg-gray-300'
-                          )}
-                        />
                       </div>
                     </div>
 
-                    {isExpanded && (
-                      <div
-                        className="bg-gray-50/70 dark:bg-gray-800/70 p-2.5 border-t border-gray-100 dark:border-gray-700 flex flex-col gap-2"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="flex flex-wrap items-center gap-2">
-                          {patient && (
+                    {/* Card Body: Patient Info & Doctor / Service */}
+                    <div className="p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <div className="w-9 h-9 rounded-xl bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 flex items-center justify-center font-bold text-xs shrink-0">
+                            <User className="w-4 h-4" />
+                          </div>
+                          <div>
                             <Link
-                              to={`/treatments?patientId=${patient.id}`}
-                              className="flex items-center justify-center gap-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors"
+                              to={patient ? `/patients/${patient.id}` : '#'}
+                              onClick={(e) => e.stopPropagation()}
+                              className="font-black text-sm text-gray-900 dark:text-white hover:text-sky-600 transition-colors flex items-center gap-1.5"
                             >
-                              <Stethoscope className="w-3.5 h-3.5" />
-                              <span>باز کردن چارت پالمر</span>
+                              {patient
+                                ? `${patient.firstName} ${patient.lastName}`
+                                : appt.tempPatient
+                                  ? `${appt.tempPatient.firstName} ${appt.tempPatient.lastName} (مهمان)`
+                                  : 'بیمار ناشناس'}
                             </Link>
+                            <p className="text-[11px] text-gray-500 font-mono mt-0.5">
+                              {toPersianDigits(patient?.mobile || appt.tempPatient?.mobile || '')}
+                              {patient?.fileNumber && ` · پرونده: ${toPersianDigits(patient.fileNumber)}`}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {medicalFlags.length > 0 && (
+                            <span
+                              data-testid={`appt-medical-alert-${appt.id}`}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 px-2 py-1 rounded-xl border border-rose-200 dark:border-rose-800/50"
+                              title={`هشدار پزشکی: ${medicalFlags.join('، ')}`}
+                            >
+                              <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                              <span>هشدار پزشکی</span>
+                            </span>
                           )}
+
+                          {canViewFinance && patientDebt > 0 && (
+                            <span
+                              data-testid={`appt-debt-badge-${appt.id}`}
+                              className="text-[11px] font-black text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 px-2 py-1 rounded-xl border border-rose-200 dark:border-rose-800/50 tabular-nums"
+                            >
+                              بدهی: {toPersianDigits(patientDebt.toLocaleString())} ت
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Doctor & Service Row */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-gray-100 dark:border-gray-700/50 text-xs">
+                        <div className="flex items-center gap-1.5 text-gray-700 dark:text-gray-300">
+                          <Stethoscope className="w-4 h-4 text-sky-600 shrink-0" />
+                          <span className="font-bold">خدمت:</span>
+                          <span className="font-black text-gray-900 dark:text-white">{appt.type}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-gray-700 dark:text-gray-300">
+                          <User className="w-4 h-4 text-teal-600 shrink-0" />
+                          <span className="font-bold">پزشک معالج:</span>
+                          <span data-testid={`appt-doctor-badge-${appt.id}`} className="font-black text-sky-700 dark:text-sky-300">
+                            {doctor?.name || 'پزشک شیفت'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Card Footer Actions Row */}
+                    <div
+                      className="px-3 py-2.5 bg-gray-50 dark:bg-gray-900/50 border-t border-gray-100 dark:border-gray-700/60 flex items-center justify-between gap-2"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid={`appt-reschedule-btn-${appt.id}`}
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setPendingWaitlistId(null);
+                            setEditingAppointment(appt);
+                            setModalInitialPatientId(appt.patientId || null);
+                            setModalInitialCallerPhone(appt.tempPatient?.mobile || '');
+                            setPrefilledSlot({ unitId: appt.unitId, time });
+                            setIsModalOpen(true);
+                          }}
+                          className="tactile-key inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white dark:bg-gray-800 hover:bg-sky-50 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 text-xs font-bold border border-gray-200 dark:border-gray-700 transition-colors"
+                          title="تغییر ساعت یا روز"
+                        >
+                          <Clock className="w-3.5 h-3.5 text-sky-600" />
+                          <span>تغییر ساعت</span>
+                        </button>
+
+                        {patient && (
+                          <Link
+                            to={`/treatments?patientId=${patient.id}`}
+                            data-testid={`appt-chart-link-${appt.id}`}
+                            onClick={() => triggerHaptic('light')}
+                            className="tactile-key inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-xs font-bold border border-indigo-200 dark:border-indigo-800 transition-colors"
+                            title="چارت پالمر"
+                          >
+                            <Stethoscope className="w-3.5 h-3.5" />
+                            <span>چارت پالمر</span>
+                          </Link>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        {nextTransition && (
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleShareAppointment(appt, patient);
-                            }}
-                            className="flex items-center justify-center gap-1 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors shrink-0"
+                            data-testid={`appt-next-stage-btn-${appt.id}`}
+                            onClick={() => handleAdvanceStatus(appt.id, nextTransition.nextStatus)}
+                            className="tactile-key inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black shadow-sm transition-all"
                           >
-                            <Share2 className="w-3.5 h-3.5" />
-                            <span>ارسال کارت نوبت</span>
+                            <span>{nextTransition.label}</span>
+                            <ArrowLeft className="w-3.5 h-3.5" />
                           </button>
+                        )}
+                      </div>
+                    </div>
 
-                          {!patient && appt.tempPatient && (
-                            <button
-                              type="button"
-                              disabled={convertingApptId === appt.id}
-                              onClick={() => handleCreatePatient(appt)}
-                              className="flex items-center justify-center gap-1 flex-1 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-700 px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors"
-                            >
-                              <UserPlus className="w-3.5 h-3.5" />
-                              {convertingApptId === appt.id ? 'در حال ثبت...' : 'تشکیل پرونده'}
-                            </button>
-                          )}
+                    {/* Expanded Extra Actions */}
+                    {isExpanded && (
+                      <div
+                        className="bg-sky-50/50 dark:bg-gray-900/80 p-3 border-t border-sky-100 dark:border-gray-700 flex flex-wrap items-center justify-between gap-2"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleShareAppointment(appt, patient);
+                          }}
+                          className="flex items-center justify-center gap-1 bg-white dark:bg-gray-800 hover:bg-gray-100 text-gray-700 dark:text-gray-200 px-3 py-1.5 rounded-xl text-xs font-bold border border-gray-200 dark:border-gray-700 transition-colors"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>ارسال کارت نوبت</span>
+                        </button>
 
-                          <div className="relative flex-1 min-w-[140px]">
-                            <select
-                              data-testid={`appt-status-select-${appt.id}`}
-                              className="opacity-0 absolute inset-0 w-full h-full cursor-pointer z-10"
-                              value={appt.status}
-                              onChange={(e) => {
-                                triggerHaptic('light');
-                                updateAppointmentStatus(appt.id, e.target.value as any);
-                              }}
-                              dir="rtl"
-                            >
-                              <option value="BOOKED">در انتظار</option>
-                              <option value="CONFIRMED">تایید شده</option>
-                              <option value="ARRIVED">پذیرش شده (لابی)</option>
-                              <option value="IN_UNIT">درمانگاه (روی یونیت)</option>
-                              <option value="CONSULTATION_ONLY">فقط مشاوره</option>
-                              <option value="TREATED">درمان انجام شد</option>
-                              {canManageAppointments && <option value="PENDING_PAYMENT">ارجاع به صندوق</option>}
-                              {canManageAppointments && <option value="COMPLETED">تسویه و بایگانی</option>}
-                              {canManageAppointments && <option value="CANCELLED">کنسل شده</option>}
-                              <option value="NO_SHOW">عدم حضور</option>
-                            </select>
-                            <button
-                              type="button"
-                              className="flex items-center justify-center w-full gap-1 text-sky-700 bg-sky-50 px-2.5 py-1.5 rounded-xl hover:bg-sky-100 transition-colors text-xs font-bold border border-sky-200"
-                            >
-                              تغییر دستی وضعیت
-                              <ChevronLeft className="w-3.5 h-3.5 -rotate-90" />
-                            </button>
-                          </div>
+                        {!patient && appt.tempPatient && (
+                          <button
+                            type="button"
+                            disabled={convertingApptId === appt.id}
+                            onClick={() => handleCreatePatient(appt)}
+                            className="flex items-center justify-center gap-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-3 py-1.5 rounded-xl text-xs font-bold transition-colors"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            {convertingApptId === appt.id ? 'در حال ثبت...' : 'تشکیل پرونده بیمار'}
+                          </button>
+                        )}
+
+                        <div className="relative">
+                          <select
+                            data-testid={`appt-status-select-${appt.id}`}
+                            className="opacity-0 absolute inset-0 w-full h-full cursor-pointer z-10"
+                            value={appt.status}
+                            onChange={(e) => {
+                              triggerHaptic('light');
+                              updateAppointmentStatus(appt.id, e.target.value as any);
+                            }}
+                            dir="rtl"
+                          >
+                            <option value="BOOKED">در انتظار</option>
+                            <option value="CONFIRMED">تایید شده</option>
+                            <option value="ARRIVED">پذیرش شده (لابی)</option>
+                            <option value="IN_UNIT">درمانگاه (روی یونیت)</option>
+                            <option value="CONSULTATION_ONLY">فقط مشاوره</option>
+                            <option value="TREATED">درمان انجام شد</option>
+                            {canManageAppointments && <option value="PENDING_PAYMENT">ارجاع به صندوق</option>}
+                            {canManageAppointments && <option value="COMPLETED">تسویه و بایگانی</option>}
+                            {canManageAppointments && <option value="CANCELLED">کنسل شده</option>}
+                            <option value="NO_SHOW">عدم حضور</option>
+                          </select>
+                          <button
+                            type="button"
+                            className="flex items-center justify-center gap-1 text-sky-700 bg-white dark:bg-gray-800 px-3 py-1.5 rounded-xl hover:bg-sky-50 transition-colors text-xs font-bold border border-sky-200 dark:border-gray-700"
+                          >
+                            تغییر دستی وضعیت
+                            <ChevronLeft className="w-3.5 h-3.5 -rotate-90" />
+                          </button>
                         </div>
                       </div>
                     )}
